@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <new>
 #include <string_view>
 
@@ -145,6 +146,7 @@ struct View {
     bool               door_light_valid{};
     bool               door_light_on{};
     LightControlStatus door_light_control{};
+    DoorCommandReceipt door_receipt{};
     bool               door_error{}, door_error_valid{};
     int64_t            door_age_ms = -1;
 };
@@ -421,6 +423,7 @@ void publish_view() {
                           now_us, bus_max_age_us);
     view.door_light_on      = observation.garage.light_on;
     view.door_light_control = read_light_control_status();
+    view.door_receipt       = observation.door_receipt;
     // The owner may have settled against a newer sample than this mailbox read.
     if (observation.garage.last_light_us < view.door_light_control.feedback_us)
         view.door_light_control.pending = true;
@@ -585,7 +588,7 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
     const int ssid_len = mcp::emit_json_string(ssid, sizeof(ssid), view.network.ssid);
     if (!view.connected || ssid_len < 0 || !json::json_syntax_valid(ssid, ssid_len))
         std::strcpy(ssid, "null");
-    char door_pos[16]{}, door_light[16]{}, door_age[32]{};
+    char door_pos[16]{}, door_light[16]{}, door_age[32]{}, door_receipt[96] = "null";
     if (view.door_position >= 0)
         std::snprintf(door_pos, sizeof(door_pos), "%d", view.door_position);
     else
@@ -598,6 +601,20 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
         std::snprintf(door_age, sizeof(door_age), "%lld", static_cast<long long>(view.door_age_ms));
     else
         std::strcpy(door_age, "null");
+    if (view.door_receipt.revision) {
+        constexpr const char* states[] = {
+            "unknown",         "planning", "staged",  "direction_observed",
+            "target_observed", "expired",  "rejected"};
+        const auto& receipt = view.door_receipt;
+        const auto  state   = static_cast<unsigned>(receipt.state);
+        const auto* command = receipt.command == DoorCommand::Open    ? "open"
+                              : receipt.command == DoorCommand::Close ? "close"
+                                                                      : "stop";
+        std::snprintf(door_receipt, sizeof(door_receipt),
+                      "{\"revision\":%u,\"command\":\"%s\",\"state\":\"%s\"}",
+                      static_cast<unsigned>(receipt.revision), command,
+                      state < std::size(states) ? states[state] : "unknown");
+    }
     const int count = std::snprintf(
         body, sizeof(body),
         "{\"connected\":%s,\"pending\":%s,\"storage_error\":%s,\"hap_ready\":%s,"
@@ -608,7 +625,7 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
         "\"matter_fault\":\"%s\",\"matter_fault_code\":%u,"
         "\"door\":{\"state\":\"%s\",\"position_200\":%s,\"light\":%s,"
         "\"light_pending\":%s,\"light_target\":%s,\"light_revision\":\"%llu\",\"error\":%s,\"age_"
-        "ms\":%s},"
+        "ms\":%s,\"command_receipt\":%s},"
         "\"network\":{\"associated\":%s,\"rssi\":%s,\"channel\":%u,\"ssid\":%s,\"standard\":\"%s\","
         "\"reconnects\":%u,\"lease_losses\":%u,\"last_disconnect_reason\":%d,"
         "\"dhcp_restarts\":%u,\"recovery_requests\":%u,\"recovery_failures\":%u,"
@@ -628,7 +645,7 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
                                         : "null",
         static_cast<unsigned long long>(view.door_light_control.revision),
         view.door_error_valid ? (view.door_error ? "true" : "false") : "null", door_age,
-        view.network.associated ? "true" : "false", rssi,
+        door_receipt, view.network.associated ? "true" : "false", rssi,
         static_cast<unsigned>(view.network.channel), ssid,
         view.connected && view.network.wifi_standard ? view.network.wifi_standard : "",
         static_cast<unsigned>(view.network.reconnects),
@@ -794,20 +811,18 @@ esp_err_t handle(httpd_req_t* req) {
                 }
             }
             if (!token_ok) return error(req, 403, "Invalid session token");
-            if (std::strcmp(cmd_str, "open") == 0) {
-                if (!submit_door_command(DoorCommand::Open))
+            const auto door_command = std::strcmp(cmd_str, "open") == 0    ? DoorCommand::Open
+                                      : std::strcmp(cmd_str, "close") == 0 ? DoorCommand::Close
+                                      : std::strcmp(cmd_str, "stop") == 0  ? DoorCommand::Stop
+                                                                           : DoorCommand::None;
+            if (door_command != DoorCommand::None) {
+                uint32_t revision{};
+                if (!submit_door_command(door_command, &revision))
                     return error(req, 409, "Befehl abgelehnt");
-                return reply(req, 200, "{\"ok\":true}");
-            }
-            if (std::strcmp(cmd_str, "close") == 0) {
-                if (!submit_door_command(DoorCommand::Close))
-                    return error(req, 409, "Befehl abgelehnt");
-                return reply(req, 200, "{\"ok\":true}");
-            }
-            if (std::strcmp(cmd_str, "stop") == 0) {
-                if (!submit_door_command(DoorCommand::Stop))
-                    return error(req, 409, "Befehl abgelehnt");
-                return reply(req, 200, "{\"ok\":true}");
+                char body[64]{};
+                std::snprintf(body, sizeof(body), "{\"ok\":true,\"door_revision\":%u}",
+                              static_cast<unsigned>(revision));
+                return reply(req, 200, body);
             }
             if (std::strcmp(cmd_str, "light") == 0 || std::strcmp(cmd_str, "light_on") == 0 ||
                 std::strcmp(cmd_str, "light_off") == 0) {

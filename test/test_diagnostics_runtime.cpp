@@ -25,6 +25,7 @@ unsigned       memory_reads{};
 bool           syslog_enabled{};
 int64_t        now_us = 10'000'000;
 vprintf_like_t hook{};
+constexpr char test_digest[] = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 int            console(const char*, va_list) { return 7; }
 void           sdk_log(const char* format, ...) {
     va_list args;
@@ -38,11 +39,14 @@ vprintf_like_t esp_log_set_vprintf(vprintf_like_t replacement) {
     hook = replacement;
     return console;
 }
-int64_t               esp_timer_get_time() { return now_us; }
-esp_reset_reason_t    esp_reset_reason() { return ESP_RST_PANIC; }
+int64_t            esp_timer_get_time() { return now_us; }
+esp_reset_reason_t esp_reset_reason() {
+    return scenario == "retained" ? ESP_RST_POWERON : ESP_RST_PANIC;
+}
 const esp_app_desc_t* esp_app_get_description() {
     static esp_app_desc_t app{"test"};
-    for (unsigned i = 0; i < 32; ++i) app.app_elf_sha256[i] = static_cast<uint8_t>(i);
+    if (scenario != "running_digest_unset")
+        for (unsigned i = 0; i < 32; ++i) app.app_elf_sha256[i] = static_cast<uint8_t>(i);
     return &app;
 }
 void esp_app_get_elf_sha256(char* destination, size_t size) {
@@ -118,9 +122,18 @@ esp_err_t esp_core_dump_image_get(size_t* address, size_t* bytes) {
 esp_err_t esp_core_dump_get_summary(esp_core_dump_summary_t* summary) {
     ++summaries;
     if (scenario == "summary_error") return ESP_FAIL;
-    // Non-terminated SDK fields must not leak adjacent memory through JSON strings.
+    // Neither field should leak adjacent memory if its terminator is missing.
     std::memset(summary->exc_task, 'T', sizeof(summary->exc_task));
-    std::memset(summary->app_elf_sha256, 'a', sizeof(summary->app_elf_sha256));
+    std::memcpy(summary->app_elf_sha256, test_digest, sizeof(test_digest));
+    if (scenario == "foreign") summary->app_elf_sha256[63] = 'e';
+    if (scenario == "legacy_prefix") summary->app_elf_sha256[9] = '\0';
+    if (scenario == "legacy_foreign_prefix") {
+        summary->app_elf_sha256[0] = 'f';
+        summary->app_elf_sha256[9] = '\0';
+    }
+    if (scenario == "bad_digest") summary->app_elf_sha256[6] = 'g';
+    if (scenario == "unterminated_digest") summary->app_elf_sha256[64] = 'a';
+    if (scenario == "zero_digest") std::memset(summary->app_elf_sha256, '0', 64);
     summary->exc_pc            = 0x42001000;
     summary->exc_bt_info.depth = 2;
     summary->exc_bt_info.bt[0] = 0x42001000;

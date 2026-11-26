@@ -137,6 +137,31 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 .pairing-code { display:grid; justify-items:center; gap:10px; text-align:center; }
 .qr svg { display:block; width:144px; height:144px; border-radius:8px; }
 #code,#matterCode { color:var(--fg); font:600 1rem ui-monospace,monospace; }
+.support-tools { display:flex; justify-content:flex-end; margin-top:6px; }
+.support-tools button { color:var(--accent); }
+.support-tools button:hover,#diagnosisPanel summary:hover { background:#93c5fd12; }
+.diagnosis-values { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:6px 12px; margin:0; font-size:.9rem; }
+.diagnosis-values dt { color:var(--muted); }
+.diagnosis-values dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.heap-plot { display:grid; gap:4px; margin:0; }
+.heap-plot canvas { display:block; width:100%; height:74px; background:var(--bg); border-radius:6px; }
+.heap-plot figcaption { display:flex; flex-wrap:wrap; gap:4px 14px; color:var(--muted); font-size:.78rem; }
+.heap-plot figcaption span::before { content:""; display:inline-block; width:.65rem; height:.18rem;
+ margin-right:.3rem; vertical-align:middle; background:var(--accent); }
+.heap-plot figcaption span:last-child::before { background:var(--amber); }
+#diagnosisPanel summary { min-height:44px; padding:10px; border-radius:10px; color:var(--accent); cursor:pointer; }
+#diagnosisPanel summary:focus-visible,#supportPreview:focus-visible,.report-download:focus-visible {
+ outline:2px solid var(--accent); outline-offset:2px;
+}
+.report-actions { margin-top:10px; }
+.report-download { display:grid; place-items:center; min-height:44px; padding:8px; border-radius:10px;
+ background:#202c40; color:var(--fg); font-weight:650; text-align:center; text-decoration:none; }
+.report-download:hover { filter:brightness(1.38); }
+#supportPreview { display:block; width:100%; min-height:9em; margin-top:8px; padding:8px;
+ border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg);
+ font:inherit; font-size:.82rem; resize:vertical; }
+#supportFeedback { margin-top:8px; }
+#supportFeedback:empty { display:none; }
 @media (prefers-reduced-motion:reduce) {
  *,*::before,*::after { transition:none!important; animation:none!important; }
 }
@@ -201,6 +226,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
    </div>
   </div>
  </section>
+ <div class="support-tools"><button id="settingDiagnosis" type="button" aria-haspopup="dialog">Diagnose</button></div>
 </main>
 <dialog id="settingsDialog" aria-labelledby="popupTitle">
  <div class="dialog-content">
@@ -239,12 +265,45 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
     </div>
    </form>
   </div>
+  <div id="diagnosisPanel" class="dialog-body" hidden>
+   <p id="diagnosisMessage" role="status"></p>
+   <dl class="diagnosis-values">
+    <dt>Firmware</dt><dd id="diagnosisVersion">Nicht verfügbar</dd>
+    <dt>WLAN</dt><dd id="diagnosisWifi">Nicht verfügbar</dd>
+    <dt>HomeKit</dt><dd id="diagnosisHomeKit">Nicht verfügbar</dd>
+    <dt>Matter</dt><dd id="diagnosisMatter">Nicht verfügbar</dd>
+    <dt>HCP-Bus</dt><dd id="diagnosisHcp">Nicht verfügbar</dd>
+    <dt>Interner Heap</dt><dd id="diagnosisHeap">Nicht verfügbar</dd>
+    <dt>Heap-Verlauf</dt><dd id="diagnosisHeapHistory">Nicht verfügbar</dd>
+    <dt>Letzter Neustart</dt><dd id="diagnosisReset">Nicht verfügbar</dd>
+    <dt>Gespeicherter Crashdump</dt><dd id="diagnosisCrash">Nicht verfügbar</dd>
+   </dl>
+   <figure id="diagnosisHeapPlot" class="heap-plot" hidden>
+    <canvas id="diagnosisHeapGraph" width="432" height="74" role="img" aria-label="Heap-Messwerte von alt nach neu" aria-describedby="diagnosisHeapHistory"></canvas>
+    <figcaption><span>Freier Heap</span><span>Größter freier Block</span></figcaption>
+   </figure>
+   <p id="diagnosisCrashHint" hidden>Ein gespeicherter Dump kann aus einem früheren Neustart stammen.</p>
+   <details id="supportDetails" hidden>
+    <summary>Supportbericht ansehen</summary>
+    <textarea id="supportPreview" readonly spellcheck="false" aria-label="Vorschau des Supportberichts"></textarea>
+    <div class="dialog-actions report-actions">
+     <button id="supportCopy" type="button">Kopieren</button>
+     <a id="supportDownload" class="report-download" download="supramatic-hcp-esp32-support.txt">Download</a>
+    </div>
+    <p id="supportFeedback" role="status"></p>
+   </details>
+   <div class="dialog-actions">
+    <button id="diagnosisClose" type="button">Schließen</button>
+    <button id="diagnosisReload" type="button">Neu laden</button>
+   </div>
+  </div>
  </div>
 </dialog>
 <script>
 'use strict';
 let state=null, statusAt=null, token='', busy=false, reading=null, pair=null, matterPair=null;
 let connectionError=false, doorMessage='';
+let doorReceiptWatch=null;
 const el=id=>document.getElementById(id);
 function update(id,key,value){
  const element=el(id);
@@ -356,7 +415,30 @@ function cancelDrag(){
  renderDoor();
 }
 function renderDoorMessage(door){
- text('message',doorMessage||(door?.error?'Antriebsfehler':state&&!door?'Tor nicht verfügbar':''));
+ text('message',doorMessage||(door?.error?'Antriebsfehler':state&&!door?'Tor nicht verfügbar':receiptMessage(door)));
+}
+function receiptMessage(door){
+ const watch=doorReceiptWatch;
+ const now=performance.now();
+ if(!door||!watch||token!==watch.session||now>=watch.showUntil)return '';
+ const receipt=watch.receipt;
+ if(receipt?.revision!==watch.revision||receipt.command!==watch.command){
+  if(watch.matched)return '';
+  return now<watch.waitUntil?'Auftrag angenommen. Rückmeldung offen.':'Keine passende Rückmeldung zum Auftrag.';
+ }
+ watch.matched=true;
+ switch(receipt.state){
+  case 'planning':return 'Auftrag angenommen. Busverarbeitung offen.';
+  case 'staged':return 'Für den HCP-Bus eingeplant. Rückmeldung offen.';
+  case 'direction_observed':
+   return watch.command==='open'?'Öffnungsbewegung beobachtet.':watch.command==='close'?'Schließbewegung beobachtet.':'';
+  case 'target_observed':
+   return watch.command==='open'?'Tor als offen gemeldet.':watch.command==='close'?'Tor als geschlossen gemeldet.':'Stillstand beobachtet.';
+  case 'expired':return 'Auftrag abgelaufen. Ausführung nicht bestätigt.';
+  case 'rejected':return 'Auftrag vom HCP-Adapter abgelehnt.';
+  case 'unknown':return 'Ausführung nicht bestätigt.';
+  default:return '';
+ }
 }
 function renderDoor(){
  const door=freshDoor();
@@ -520,6 +602,7 @@ function refresh(){
    if(typeof next.connected!=='boolean'||typeof next.storage_error!=='boolean'||
       !Number.isInteger(next.paired_controllers)||next.paired_controllers<0)throw Error('Ungültiger Status.');
    const previousDoor=freshDoor();
+   if(typeof next.uptime_ms==='number'&&next.uptime_ms<state?.uptime_ms)doorReceiptWatch=null;
    state=next;statusAt=performance.now();
    rememberTravel(previousDoor,freshDoor());
    observeLight(state.door);
@@ -530,6 +613,7 @@ function refresh(){
    if(state.hap_ready&&!state.storage_error){
     const session=await api('/session');
     if(!/^[0-9a-f]{32}$/.test(session.token))throw Error('Sitzung noch nicht bereit.');
+    if(doorReceiptWatch&&doorReceiptWatch.session!==session.token)doorReceiptWatch=null;
     let nextPair=null,nextMatter=null;
     if(state.paired_controllers===0){
      try{
@@ -547,12 +631,15 @@ function refresh(){
     }
     if(statusFresh()&&!document.hidden){
      pair=nextPair;matterPair=nextMatter;token=session.token;
+     // Wait for this poll's session before advancing the receipt from /status.
+     if(doorReceiptWatch?.session===session.token)doorReceiptWatch.receipt=next.door?.command_receipt;
      showPairing();showMatter();
     }
    }
    if(connectionError)message('');
   }catch(error){
    cancelLightWatch();
+   doorReceiptWatch=null;
    state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
    render();message(error.message);connectionError=true;
   }finally{
@@ -585,7 +672,7 @@ async function mutate(path,fields,stillAllowed,onAccepted){
 }
 
 const settings=el('settingsDialog');
-const panels={Homekit:'HomeKit',Matter:'Matter',Syslog:'Syslog'};
+const panels={Homekit:'HomeKit',Matter:'Matter',Syslog:'Syslog',Diagnosis:'Diagnose'};
 let activePanel=null;
 function openSettings(key){
  if(settings.open)return;
@@ -611,9 +698,11 @@ function openSettings(key){
   focusSyslogOnDesktop();
   refreshSyslog();
  }
+ if(key==='Diagnosis')void refreshDiagnosis();
 }
 for(const key of Object.keys(panels))el('setting'+key).addEventListener('click',()=>openSettings(key));
 el('syslogCancel').addEventListener('click',()=>{if(!busy)settings.close();});
+el('diagnosisClose').addEventListener('click',()=>settings.close());
 settings.addEventListener('close',()=>{
  if(settings.open)return;
  if(activePanel)el('setting'+activePanel).focus({preventScroll:true});
@@ -643,6 +732,185 @@ el('newCode').addEventListener('click',()=>{
 el('matterOpen').addEventListener('click',()=>{
  if(!el('matterOpen').disabled)mutate('/matter/open',{confirm:'MOPEN'},
   ()=>['commissioning','closed'].includes(state.matter));
+});
+
+const diagnosisOpen=()=>settings.open&&activePanel==='Diagnosis';
+const unavailable='Nicht verfügbar';
+const resetLabels={
+ power_on:'Einschalten',external:'Externer Reset',software:'Software-Reset',panic:'Firmware-Absturz',
+ interrupt_watchdog:'Interrupt-Watchdog',task_watchdog:'Task-Watchdog',watchdog:'Watchdog',
+ deep_sleep:'Aufwachen aus Tiefschlaf',brownout:'Unterspannung',sdio:'SDIO',usb:'USB',jtag:'JTAG',
+ efuse:'eFuse',power_glitch:'Spannungsstörung',cpu_lockup:'CPU-Stillstand',unknown:'Unbekannt'
+};
+const crashLabels={
+ none:'Keiner gefunden',valid:'Lesbarer Dump',corrupt:'Beschädigter Dump',
+ read_error:'Lesefehler',summary_unavailable:'Zusammenfassung fehlt'
+};
+const buildLabels={matching:'gleiche Firmware',foreign:'andere Firmware',unknown:'Firmware unbekannt'};
+const diagnosisMatterLabels={disabled:'Deaktiviert',commissioning:'Einrichtung läuft',active:'Verbunden',
+ closed:'Nicht verbunden',error:'Einrichtungsfehler'};
+const diagnosticUint=value=>Number.isInteger(value)&&value>=0&&value<=0xffffffff;
+const diagnosticNumber=(value,unit='')=>diagnosticUint(value)?value.toLocaleString('de-DE')+unit:unavailable;
+const diagnosticLabel=(labels,value)=>typeof value==='string'&&Object.hasOwn(labels,value)?labels[value]:unavailable;
+const diagnosticFlag=(value,yes,no)=>value===true?yes:value===false?no:unavailable;
+function diagnosticVersion(value){
+ const match=typeof value==='string'&&value.match(/^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-dev(?:\.\d{1,6})?)?$/);
+ return match&&match[0]===value?value:unavailable;
+}
+function heapHistorySummary(history){
+ if(history?.bucket_seconds!==300||!diagnosticUint(history.first_bucket)||
+    !Array.isArray(history.samples)||history.samples.length>288)return unavailable;
+ const {samples}=history;
+ let count=0,first=0,last=0,free=Infinity,largest=Infinity;
+ for(const [index,point] of samples.entries()){
+  if(point===null)continue;
+  if(!Array.isArray(point)||point.length!==2)return unavailable;
+  const [freeBytes,largestBytes]=point;
+  if(!diagnosticUint(freeBytes)||!diagnosticUint(largestBytes)||largestBytes>freeBytes)return unavailable;
+  if(count===0)first=index;
+  last=index;
+  count++;
+  free=Math.min(free,freeBytes);
+  largest=Math.min(largest,largestBytes);
+ }
+ if(!count)return 'Noch keine Messwerte';
+ const sinceBoot=index=>((history.first_bucket+index)*5).toLocaleString('de-DE');
+ const intervalStarts=first===last?sinceBoot(first):sinceBoot(first)+'–'+sinceBoot(last);
+ return diagnosticNumber(free,' B frei')+' · '+diagnosticNumber(largest,' B größter Block')+
+   ' · Minima aus '+count+'/'+samples.length+' 5-Min.-Intervallen · Intervallstarts nach '+intervalStarts+' min Laufzeit';
+}
+function plotHeapHistory(samples){
+ const canvas=el('diagnosisHeapGraph'),context=canvas.getContext?.('2d');
+ const visible=!!context&&!!samples?.some(Boolean);
+ update('diagnosisHeapPlot','hidden',!visible);
+ if(!visible)return;
+ const {width,height}=canvas;
+ const ceiling=Math.max(1,...samples.map(point=>point?.[0]??0));
+ context.clearRect(0,0,width,height);
+ for(const [series,color] of [[0,'#a7cdff'],[1,'#fbbf24']]){
+  context.strokeStyle=context.fillStyle=color;
+  context.lineWidth=2;
+  let connected=false;
+  context.beginPath();
+  for(const [index,point] of samples.entries()){
+   if(!point){connected=false;continue;}
+   const x=(index+.5)*width/samples.length;
+   const y=height-3-point[series]*(height-6)/ceiling;
+   if(connected)context.lineTo(x,y);
+   else context.moveTo(x,y);
+   context.fillRect(x-1,y-1,2,2);
+   connected=true;
+  }
+  context.stroke();
+ }
+}
+let diagnosisRead=null,diagnosisGeneration=0,diagnosisCollected=false;
+function renderDiagnosis(report,liveStatus){
+ const {heap,hcp,crash,monitoring}=report??{};
+ const version=diagnosticVersion(report?.version??liveStatus?.version);
+ const wifi=diagnosticFlag(liveStatus?.connected,'Verbunden','Getrennt');
+ const homekit=liveStatus?.storage_error===true?'Speicherfehler':diagnosticFlag(liveStatus?.hap_ready,'Bereit','Wird vorbereitet');
+ const matter=diagnosticLabel(diagnosisMatterLabels,liveStatus?.matter);
+ const bus=diagnosticFlag(hcp?.connected,'Frischer Buskontakt','Kein frischer Buskontakt');
+ const memory=diagnosticNumber(heap?.free_internal,' B frei');
+ const largest=diagnosticNumber(heap?.largest_internal,' B größter freier Block');
+ const trend=monitoring?.heap?.history;
+ const history=heapHistorySummary(trend);
+ const reset=diagnosticLabel(resetLabels,report?.reset_reason);
+ const dump=diagnosticLabel(crashLabels,crash?.status);
+ const match=diagnosticLabel(buildLabels,crash?.build_match);
+ const crashSummary=crash?.status==='valid'&&match!==unavailable?dump+' · '+match:dump;
+ text('diagnosisVersion',version);
+ text('diagnosisWifi',wifi);
+ text('diagnosisHomeKit',homekit);
+ text('diagnosisMatter',matter);
+ text('diagnosisHcp',bus);
+ text('diagnosisHeap',memory+(largest===unavailable?'':' · '+largest));
+ text('diagnosisHeapHistory',history);
+ plotHeapHistory(history===unavailable?null:trend.samples);
+ text('diagnosisReset',reset);
+ text('diagnosisCrash',crashSummary);
+ update('diagnosisCrashHint','hidden',crash?.status!=='valid'&&crash?.status!=='summary_unavailable');
+
+ // The public snapshot is built from typed fields. No raw response text enters the preview.
+ const uptime=report?.uptime_ms;
+ const support=[
+  'supramatic-hcp-esp32 – Supportbericht',
+  'Gerätediagnose: '+(report?'Abgerufen':unavailable),
+  'Firmware: '+version,
+  'Build (ELF SHA-256): '+(typeof report?.elf_sha256==='string'&&/^[a-f0-9]{64}$/.test(report.elf_sha256)?report.elf_sha256:unavailable),
+  'Board: '+((report?.board??liveStatus?.board)==='atoms3_lite_a131'?'AtomS3 Lite + A131':unavailable),
+  'Laufzeit: '+diagnosticNumber(Number.isSafeInteger(uptime)&&uptime>=0?Math.floor(uptime/1000):null,' s'),
+  'Letzter Neustart: '+reset,
+  'Gespeicherter Crashdump: '+dump,
+  'Firmwareabgleich des Dumps: '+match,
+  'Ein gespeicherter Dump kann aus einem früheren Neustart stammen.',
+  'WLAN beim letzten frischen Statusabruf: '+wifi,
+  'WLAN-Neuverbindungen: '+diagnosticNumber(liveStatus?.network?.reconnects),
+  'WLAN-Verluste der IP-Adresse: '+diagnosticNumber(liveStatus?.network?.lease_losses),
+  'HCP-Bus: '+bus,
+  'Alter des letzten Buskontakts: '+diagnosticNumber(hcp?.contact_age_ms,' ms'),
+  'HCP-Statusanfragen: '+diagnosticNumber(hcp?.counters?.status_polls),
+  'HCP-CRC-Fehler: '+diagnosticNumber(hcp?.counters?.crc_errors),
+  'HCP-Formatfehler: '+diagnosticNumber(hcp?.counters?.malformed_frames),
+  'Interner Heap: '+memory,
+  'Seit Start minimal freier interner Heap: '+diagnosticNumber(heap?.minimum_internal,' B'),
+  'Größter freier interner Block: '+diagnosticNumber(heap?.largest_internal,' B'),
+  'Heap-Verlauf dieses Starts: '+history,
+  'Überwachung meldet Einschränkung: '+diagnosticFlag(monitoring?.limited,'Ja','Nein')
+ ].join('\n')+'\n';
+ update('supportPreview','value',support);
+ attribute('supportDownload','href','data:text/plain;charset=utf-8,'+encodeURIComponent(support));
+ text('supportFeedback','');
+ update('supportDetails','hidden',false);
+}
+async function readDiagnosis(){
+ // The current token precedes these reads. A matching token afterwards binds both to one boot.
+ const knownSession=token;
+ const [report,liveStatus]=await Promise.all([
+  api('/diagnostics').catch(()=>null),
+  knownSession?api('/status').catch(()=>null):null
+ ]);
+ if(report?.schema!==1)return {report:null,liveStatus};
+ if(!liveStatus)return {report,liveStatus:null};
+ const session=await api('/session').catch(()=>null);
+ return {report,liveStatus:session?.token===knownSession?liveStatus:null};
+}
+async function refreshDiagnosis(){
+ if(!diagnosisOpen())return;
+ const generation=++diagnosisGeneration;
+ update('diagnosisReload','disabled',true);
+ text('diagnosisMessage',diagnosisCollected?'Diagnose wird neu abgerufen. Sichtbar ist der letzte Bericht.':'Diagnose wird abgerufen …');
+ diagnosisRead??=readDiagnosis().finally(()=>{diagnosisRead=null;});
+ const {report,liveStatus}=await diagnosisRead;
+ if(!diagnosisOpen()||generation!==diagnosisGeneration)return;
+ if(report){
+  renderDiagnosis(report,liveStatus);
+  diagnosisCollected=true;
+  text('diagnosisMessage','Momentaufnahme vom letzten Abruf.');
+ }else if(diagnosisCollected){
+  text('diagnosisMessage','Diagnose konnte nicht aktualisiert werden. Sichtbar ist der letzte Bericht.');
+ }else{
+  renderDiagnosis(null,liveStatus);
+  text('diagnosisMessage','Gerätediagnose konnte nicht abgerufen werden. Der Bericht enthält nur verfügbare Statusdaten.');
+ }
+ update('diagnosisReload','disabled',false);
+}
+el('diagnosisReload').addEventListener('click',refreshDiagnosis);
+el('supportCopy').addEventListener('click',async()=>{
+ const preview=el('supportPreview');
+ const content=preview.value;
+ const generation=diagnosisGeneration;
+ if(!diagnosisOpen()||!content)return;
+ try{
+  await navigator.clipboard.writeText(content);
+  if(diagnosisOpen()&&generation===diagnosisGeneration)text('supportFeedback','Bericht kopiert.');
+ }catch{
+  if(!diagnosisOpen()||generation!==diagnosisGeneration)return;
+  preview.focus();
+  preview.select();
+  text('supportFeedback','Bericht markiert. Kopiere ihn über das Browsermenü oder lade ihn herunter.');
+ }
 });
 
 let syslogRead=null,syslogConfig=null,syslogPrefilled=false;
@@ -757,8 +1025,14 @@ function sendDoor(command,guard=()=>true){
   const door=freshDoor();
   return commandAllowed(door,command)&&guard(door);
  };
- if(!allowed())return;
- return mutate('/motion',{command},allowed);
+ if(busy||!token||!allowed())return;
+ doorReceiptWatch=null;
+ return mutate('/motion',{command},allowed,response=>{
+  const revision=response?.door_revision;
+  if(document.hidden||response?.ok!==true||!diagnosticUint(revision)||!revision)return;
+  const now=performance.now();
+  doorReceiptWatch={revision,command,session:token,matched:false,waitUntil:now+3500,showUntil:now+8000};
+ });
 }
 function sendLight(target){
  const door=freshBusFeedback();
@@ -798,7 +1072,7 @@ setInterval(poll,3000);
 window.addEventListener('online',poll);
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
-  statusAt=null;lastTravel=null;cancelLightWatch();cancelDrag();controls();
+  statusAt=null;lastTravel=null;doorReceiptWatch=null;cancelLightWatch();cancelDrag();controls();
  }else poll();
 });
 </script>

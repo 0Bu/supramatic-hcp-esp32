@@ -19,7 +19,8 @@ struct SystemInfo {
     bool        owner_seen{};
 };
 struct CrashInfo {
-    const char* status = "none";
+    const char* status      = "none";
+    const char* build_match = "unknown";
     int         error{};
     uint32_t    bytes{}, pc{}, backtrace[16]{};
     size_t      depth{};
@@ -281,6 +282,8 @@ inline bool write_report(JsonWriter& out, const SystemInfo& system,
     }
     out.text("}}},\"crash\":{\"status\":");
     out.string(crash.status);
+    out.text(",\"build_match\":");
+    out.string(crash.build_match);
     out.format(",\"error\":%d,\"bytes\":%u,\"pc\":%u,\"backtrace_corrupt\":%s,\"task\":",
                crash.error, static_cast<unsigned>(crash.bytes), static_cast<unsigned>(crash.pc),
                crash.backtrace_corrupt ? "true" : "false");

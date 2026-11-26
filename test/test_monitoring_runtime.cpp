@@ -179,6 +179,8 @@ int main(int argc, char** argv) {
     monitoring::beat(monitoring::Service::Bus);
     monitoring::beat(monitoring::Service::Io);
     run(2);
+    assert(status().find("\"history\":{\"bucket_seconds\":300,\"first_bucket\":0,"
+                         "\"samples\":[[64000,32000]]}") != std::string::npos);
 #if CONFIG_SUPRAMATIC_MATTER_SETUP
     // The boot trace observes the reserve crossing without setting a watchdog fault.
     diagnostics::LogWindow boot_log{};

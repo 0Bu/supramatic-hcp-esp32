@@ -1,6 +1,6 @@
 # supramatic-hcp-esp32
 
-Hörmann HCP2 bridge for **AtomS3 Lite + Atomic RS485 Base A131**. Native HomeKit controls the garage door. A permanent Matter OnOff endpoint controls the drive lamp.
+Hörmann HCP2 bridge for **[AtomS3 Lite](https://shop.m5stack.com/products/atoms3-lite-esp32s3-dev-kit) + [Atomic RS485 Base A131](https://shop.m5stack.com/products/atomic-rs485-base)**. Native HomeKit controls the garage door. A permanent Matter OnOff endpoint controls the drive lamp.
 
 1. Check the [wiring and supply limits](docs/BOARDS.md).
 2. [Build and install](docs/BUILD.md), then [scan the Matter and HomeKit QR codes](docs/PROVISIONING.md).

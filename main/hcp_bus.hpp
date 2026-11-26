@@ -32,6 +32,7 @@ public:
     const hcp::PauseReport& pause() const { return responder_.pause(); }
     void                    rx_error(uint64_t now_us);
     const GarageSnapshot&   snapshot() const { return responder_.snapshot(); }
+    uint64_t                raw_broadcast_us() const { return snapshot().last_broadcast_us; }
     const hcp::Counters&    counters() const { return responder_.counters(); }
     const BusDiagnostics&   diagnostics() const { return diagnostics_; }
     // Action word inserted into the last processed frame; diagnostics only.

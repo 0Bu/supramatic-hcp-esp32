@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <algorithm>
+#include <string_view>
 
 namespace supramatic::diagnostics {
 namespace {
@@ -126,8 +127,20 @@ void read_crash() {
     crash.status = "valid";
     crash.pc     = summary.exc_pc;
     std::memcpy(crash.task, summary.exc_task, sizeof(summary.exc_task));
-    const auto sha_bytes = std::min(sizeof(crash.elf_sha256) - 1, sizeof(summary.app_elf_sha256));
-    std::memcpy(crash.elf_sha256, summary.app_elf_sha256, sha_bytes);
+    // ESP-IDF 5.5.4 stores the configured lowercase app ELF SHA string in the dump note.
+    // Older builds stored only a prefix. Preserve it for triage without attributing the crash.
+    const auto*            sha = reinterpret_cast<const char*>(summary.app_elf_sha256);
+    const std::string_view stored(sha, strnlen(sha, sizeof(summary.app_elf_sha256)));
+    if (stored.size() >= 8 && stored.size() < sizeof(summary.app_elf_sha256) &&
+        stored.size() < sizeof(crash.elf_sha256) &&
+        stored.find_first_not_of("0123456789abcdef") == std::string_view::npos &&
+        stored.find_first_not_of('0') != std::string_view::npos) {
+        std::memcpy(crash.elf_sha256, stored.data(), stored.size());
+        const std::string_view running(elf_sha256);
+        if (stored.size() == running.size() &&
+            running.find_first_not_of('0') != std::string_view::npos)
+            crash.build_match = stored == running ? "matching" : "foreign";
+    }
     crash.depth             = std::min(static_cast<size_t>(summary.exc_bt_info.depth), size_t{16});
     crash.backtrace_corrupt = summary.exc_bt_info.corrupted;
     for (size_t i = 0; i < crash.depth; ++i) crash.backtrace[i] = summary.exc_bt_info.bt[i];
@@ -140,8 +153,7 @@ void initialize() {
     if (console_output.load(std::memory_order_relaxed)) return;
     log_clock_ms = clock_ms;
     console_output.store(esp_log_set_vprintf(capture_sdk_log), std::memory_order_relaxed);
-    // The SDK string helper truncates to CONFIG_APP_RETRIEVE_LEN_ELF_SHA (nine here).
-    // Encode the descriptor's full hash without changing the pinned SDK configuration.
+    // Use the running descriptor as the full hash independently of the stored dump.
     constexpr char hex[]  = "0123456789abcdef";
     const auto*    digest = esp_app_get_description()->app_elf_sha256;
     for (size_t i = 0; i < 32; ++i) {
@@ -149,7 +161,9 @@ void initialize() {
         elf_sha256[2 * i + 1] = hex[digest[i] & 15];
     }
     read_crash();
-    print("DIAGNOSTICS reset=%s crash=%s\n", reset_name(esp_reset_reason()), crash.status);
+    print("DIAGNOSTICS reset=%s crash=%s crash_build=%s version=%.31s elf=%s\n",
+          reset_name(esp_reset_reason()), crash.status, crash.build_match,
+          esp_app_get_description()->version, elf_sha256);
 }
 
 uint32_t owner_stack_free() { return owner_stack.load(std::memory_order_relaxed); }

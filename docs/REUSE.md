@@ -14,6 +14,9 @@
 - Tesla Key ESP32 contributes AGPL-3.0 SDK, tests, supervision, web UI, Syslog
   and repository guard patterns. Revisions include `930b6967b296dab8a08c72890eb4e9662344621a`
   and `8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5`.
+- Support reporting and crash attribution draw on Daikin Altherma ESP32
+  `0b68a8ddf80cf7442b49bebe729e89b085cefea2`. Heap history and command
+  observations draw on Tesla Key ESP32 `78423d3cb3fdadf50b0e3ac01428cbdc06a136d8`.
 - Espressif HAP and managed dependencies are pinned in `dependencies.lock*`.
   SDK adapters and their license are under `integrations/esp_hap`.
 - `qrcode-generator@2.0.4` and `esptool-js@0.7.0` are bundled with upstream

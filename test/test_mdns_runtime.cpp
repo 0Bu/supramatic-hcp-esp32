@@ -14,6 +14,7 @@
 #include <cstring>
 #include <string>
 using namespace supramatic::setup;
+using supramatic::DoorCommandReceipt;
 using supramatic::LightControlStatus;
 namespace {
 std::string name = "supramatic-hcp-esp32-ABCDEF123456", host;
