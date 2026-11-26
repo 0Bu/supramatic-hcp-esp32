@@ -14,6 +14,7 @@ public:
     void                  cancel_motion();
     void                  cancel_light();
     const GarageSnapshot& snapshot() const { return garage_; }
+    uint64_t              raw_broadcast_us() const { return report_.garage.last_broadcast_us; }
     const hcp::Counters&  counters() const { return counters_; }
     const BusDiagnostics& diagnostics() const { return diagnostics_; }
     uint32_t              expired_intents() const { return report_.state.expired_intents; }

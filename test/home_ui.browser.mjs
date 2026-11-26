@@ -25,6 +25,10 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:html});
     if(req.method()==='POST'){
      posts.push({path:url.pathname,body:req.postData()});
+     if(url.pathname==='/motion'&&new URLSearchParams(req.postData()).get('command')==='stop'){
+      door={...door,command_receipt:{revision:7,command:'stop',state:'staged'}};
+      return route.fulfill({json:{ok:true,door_revision:7}});
+     }
      return route.fulfill({json:{ok:true,light_revision:'5'}});
     }
     if(url.pathname==='/status'){
@@ -43,34 +47,52 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     if(url.pathname==='/pairing')return route.fulfill({json:{paired:0,code:'111-22-333',payload:'X-HM://0023ISYWYABCD'}});
     if(url.pathname==='/matter/pairing')return route.fulfill({json:{code:'3497-283-9124',payload:'MT:Y.K9042C00KA0648G00'}});
     if(url.pathname==='/syslog')return route.fulfill({json:{server:'192.0.2.8',port:514,state:'sending',sent:5,dropped:0}});
+    if(url.pathname==='/diagnostics')return route.fulfill({json:{
+     schema:1,version:'0.7.57-dev',board:'atoms3_lite_a131',elf_sha256:'a'.repeat(64),reset_reason:'power_on',
+     hcp:{connected:true,contact_age_ms:30,last_transfer:{prefix:'private-frame'}},
+     heap:{free_internal:80000,largest_internal:32000},crash:{status:'valid',build_match:'matching'},
+     monitoring:{heap:{history:{bucket_seconds:300,first_bucket:0,samples:[[80000,32000],null,[70000,31000]]}}},
+     log:{entries:[{text:'private diagnostic value'}]}
+    }});
     unexpected.push(url.pathname);return route.abort();
    });
    await page.goto('http://supramatic.test/');
-   await page.locator('#doorAction').waitFor({state:'visible'});
-   await page.waitForFunction(()=>!document.getElementById('doorAction').disabled);
-   assert.equal(await page.locator('#doorState').innerText(),'Geschlossen');
-   assert.equal(await page.locator('#lightState').innerText(),'Aus');
-   assert.equal(await page.locator('#settingsView').isVisible(),true);
+   const art=page.locator('#doorArt');
+   await art.waitFor({state:'visible'});
+   await page.waitForFunction(()=>!document.getElementById('doorArt').disabled);
+   assert.equal(await art.getAttribute('aria-label'),'Garagentor öffnen');
+   assert.equal(await page.locator('#lightState').textContent(),'Aus');
    assert.equal(await page.locator('#settingsDialog').isVisible(),false);
    assert.equal(await page.locator('#doorCard').evaluate(e=>getComputedStyle(e,'::before').opacity),'0');
-   const doorBox=await page.locator('#doorCard').boundingBox(),settingsBox=await page.locator('#settingsView').boundingBox();
-   assert.equal(width>680?settingsBox.x>doorBox.x:settingsBox.y>doorBox.y,true);
-   if(width>680){
-    assert.equal(doorBox.width,settingsBox.width);
-    assert.equal(doorBox.height,settingsBox.height);
-   }
-   assert.equal(await page.locator('#settingsOpen').count(),0);
-   assert.equal(await page.locator('#wifiStandard').innerText(),'Wi-Fi 4');
-   assert.equal(await page.locator('#wifi').innerText(),'Garage <Lab>');
+   assert.match(await page.locator('#wifi').textContent(),/Garage <Lab> · Wi-Fi 4 · -63 dBm/);
    assert.equal(await page.locator('#wifiSignal').getAttribute('data-bars'),'3');
-   assert.equal(await page.locator('#hcp').innerText(),'Verbunden');
-   assert.equal(await page.locator('#uptime').innerText(),'1 h 2 min');
    await page.screenshot({path:new URL(`${engine}-${width}-${scheme}-home.png`,output).pathname,fullPage:true});
-   await page.locator('#wifi').click();
-   await page.locator('#hcp').click();
+   await page.locator('#settingWifi').click();
    assert.equal(await page.locator('#settingsDialog').isVisible(),false);
+   const diagnosis=page.locator('#settingDiagnosis');
+   await diagnosis.click();
+   await page.waitForFunction(()=>document.getElementById('diagnosisHcp').textContent.includes('Frischer Buskontakt'));
+   assert.equal(await page.locator('#diagnosisHomeKit').textContent(),'Bereit');
+   assert.match(await page.locator('#diagnosisHeapHistory').textContent(),/2\/3/);
+   assert.equal(await page.locator('#diagnosisHeapGraph').isVisible(),true);
+   assert.equal(await page.locator('#diagnosisHeapGraph').evaluate(canvas=>{
+    const graph=canvas.getContext('2d');
+    const hasMark=x=>graph.getImageData(x,0,2,canvas.height).data.some((value,index)=>index%4===3&&value!==0);
+    return hasMark(71)&&!hasMark(215)&&hasMark(359);
+   }),true,'a missing heap bucket must leave a visible gap');
+   await page.locator('#supportDetails summary').click();
+   const preview=await page.locator('#supportPreview').inputValue();
+   assert.match(preview,/0\.7\.57-dev/);
+   assert.match(preview,/Build \(ELF SHA-256\): a{64}/);
+   assert.doesNotMatch(preview,/private|192\.0\.2\.7|Garage <Lab>|X-HM|MT:/);
+   const downloading=page.waitForEvent('download');
+   await page.locator('#supportDownload').click();
+   assert.equal(await fs.readFile(await (await downloading).path(),'utf8'),preview);
+   await page.screenshot({path:new URL(`${engine}-${width}-${scheme}-diagnosis.png`,output).pathname,fullPage:true});
+   await page.keyboard.press('Escape');
+   assert.equal(await diagnosis.evaluate(e=>e===document.activeElement),true);
+   assert.equal(posts.length,0,'diagnostics never writes to the device');
    if(checkStablePolls){
-    await page.locator('#doorAction').focus();
     await page.evaluate(()=>{
      window.idleWrites=[];
      window.idleObserver=new MutationObserver(records=>{
@@ -94,28 +116,30 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
       sameCodes:window.savedCodes.every((code,index)=>code&&code===document.querySelectorAll('#qr svg, #matterQr svg')[index])
      };
     });
-    assert.deepEqual(idle,{writes:[],focus:'doorAction',sameCodes:true},'unchanged polls must preserve controls, focus and QR nodes');
+    assert.deepEqual(idle,{writes:[],focus:'settingDiagnosis',sameCodes:true},'unchanged polls must preserve controls, focus and QR nodes');
     console.log(`${engine}: two delayed polling cycles preserved the idle DOM and focus`);
    }
    await page.evaluate(()=>window.savedSlats=document.getElementById('doorSlats'));
    // Real repeated polling changes feedback without replacing the SVG/control node.
    door={...door,state:'opening',position_200:80,light:true};
-   await page.waitForFunction(()=>document.getElementById('doorState').textContent==='Öffnet …');
-   await page.locator('#doorClose').click();
-   assert.equal(new URLSearchParams(posts.at(-1).body).get('command'),'close');
-   door={...door,state:'stopped',position_200:100};
-   await page.waitForFunction(()=>document.getElementById('doorState').textContent==='Angehalten');
-   assert.equal(await page.locator('#doorActionLabel').innerText(),'Schließen');
+   await page.waitForFunction(()=>document.getElementById('doorArt').getAttribute('aria-label')==='Garagentor anhalten');
+   await art.click();
+   await page.waitForFunction(()=>!document.getElementById('doorArt').disabled);
+   assert.equal(new URLSearchParams(posts.at(-1).body).get('command'),'stop');
+   assert.match(await page.locator('#message').textContent(),/Rückmeldung offen/);
+   door={...door,state:'stopped',position_200:100,command_receipt:{revision:7,command:'stop',state:'target_observed'}};
+   await page.waitForFunction(()=>document.getElementById('doorSlats').style.getPropertyValue('--lift')==='-60px');
+   assert.equal(await page.locator('#message').textContent(),'Stillstand beobachtet.');
+   assert.equal(await art.getAttribute('aria-label'),'Garagentor schließen');
    assert.equal(await page.evaluate(()=>window.savedSlats===document.getElementById('doorSlats')),true);
-   assert.equal(await page.locator('#lightState').innerText(),'An');
+   assert.equal(await page.locator('#lightState').textContent(),'An');
    assert.equal(await page.locator('#doorCard').evaluate(e=>getComputedStyle(e,'::before').opacity),'1');
-   assert.equal(await page.locator('#doorProgress').getAttribute('stroke-dashoffset'),'50');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    await page.locator('#doorLight').focus();
    await page.keyboard.press('Tab');
-   const focusedSetting=page.locator(checkStablePolls?'#settingHomekit':'#unpair');
+   const focusedSetting=page.locator('#settingWifi');
    assert.equal(await focusedSetting.evaluate(e=>e===document.activeElement),true);
-   assert.equal(await focusedSetting.evaluate(e=>getComputedStyle(e).outlineWidth),'1px');
+   assert.equal(await focusedSetting.evaluate(e=>getComputedStyle(e).outlineWidth),'2px');
    if(checkStablePolls){
     for(const [key,title,qr] of [['Homekit','HomeKit','#qr'],['Matter','Matter','#matterQr']]){
      const button=page.locator('#setting'+key);
@@ -127,15 +151,14 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
      assert.equal(await button.evaluate(e=>e===document.activeElement),true);
     }
    }else{
-    for(const id of ['#unpair','#matterUnpair']){
-     const button=page.locator(id);
+    for(const [key,id] of [['Homekit','#unpair'],['Matter','#matterUnpair']]){
+     const button=page.locator('#setting'+key);
      await button.click();
-     assert.equal(await page.locator('#confirmDialog').isVisible(),true);
+     assert.equal(await page.locator(id).isVisible(),true);
+     await page.keyboard.press('Escape');
      assert.equal(await page.locator('#settingsDialog').isVisible(),false);
-     await page.locator('#confirmCancel').click();
-     assert.equal(await page.locator('#confirmDialog').isVisible(),false);
      assert.equal(await button.evaluate(e=>e===document.activeElement),true);
-     assert.equal(posts.length,1,'closing the confirmation sends no unpair request');
+     assert.equal(posts.length,1,'closing the settings sends no unpair request');
     }
    }
    await page.locator('#settingSyslog').click();
@@ -156,17 +179,16 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    await page.waitForFunction(()=>document.getElementById('lightState').textContent==='Nicht verfügbar');
    assert.equal(await page.locator('#doorLight').isDisabled(),true);
    assert.equal(await page.locator('#doorLight').getAttribute('aria-pressed'),'mixed');
-   assert.equal(await page.locator('#doorPct').innerText(),'');
-   assert.equal(await page.locator('#doorSlats').evaluate(e=>e.style.opacity),'0');
+   assert.equal(await page.locator('#doorSlats').evaluate(e=>e.style.visibility),'hidden');
    assert.equal(await page.locator('#doorCard').evaluate(e=>getComputedStyle(e,'::before').opacity),'0');
    door={...door,state:'open',position_200:200,light:true,error:false};
-   await page.waitForFunction(()=>document.getElementById('doorState').textContent==='Offen');
-   // A stalled management response cannot keep actual-state tiles alive forever.
+   await page.waitForFunction(()=>document.getElementById('doorArt').getAttribute('aria-label')==='Garagentor schließen'&&
+    document.getElementById('doorSlats').style.getPropertyValue('--lift')==='-120px');
+   // A stalled management response cannot keep stale feedback on the door controls.
    holdSession=true;
-   await page.waitForFunction(()=>document.getElementById('headerStatus').textContent==='Nicht erreichbar');
-   assert.equal(await page.locator('#doorState').innerText(),'Nicht verfügbar');
-   assert.equal(await page.locator('#lightState').innerText(),'Nicht verfügbar');
-   assert.equal(await page.locator('#doorAction').isDisabled(),true);
+   await page.waitForFunction(()=>document.getElementById('doorSlats').style.visibility==='hidden');
+   assert.equal(await page.locator('#lightState').textContent(),'Nicht verfügbar');
+   assert.equal(await art.isDisabled(),true);
    assert.equal(await page.locator('#doorLight').getAttribute('aria-pressed'),'mixed');
    await page.screenshot({path:new URL(`${engine}-${width}-${scheme}-unavailable.png`,output).pathname,fullPage:true});
    assert.ok(releaseSession,'one session request must be waiting');
@@ -174,13 +196,12 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    holdSession=false;releaseSession();const delivered=await lateResponse;await delivered.finished();
    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
    // Observe the ignored late completion before the next periodic status cycle.
-   await page.waitForFunction(()=>document.getElementById('message').textContent.includes('Keine aktuellen Daten'));
-   assert.equal(await page.locator('#doorAction').isDisabled(),true);
-   await page.waitForFunction(()=>document.getElementById('doorState').textContent==='Offen');
+   assert.equal(await art.isDisabled(),true);
+   await page.waitForFunction(()=>!document.getElementById('doorArt').disabled);
    offline=true;
-   await page.waitForFunction(()=>document.getElementById('headerStatus').textContent==='Nicht erreichbar');
-   assert.equal(await page.locator('#doorState').innerText(),'Nicht verfügbar');
-   assert.equal(await page.locator('#lightState').innerText(),'Nicht verfügbar');
+   await page.waitForFunction(()=>document.getElementById('wifi').textContent==='Nicht erreichbar');
+   assert.equal(await page.locator('#doorSlats').evaluate(e=>e.style.visibility),'hidden');
+   assert.equal(await page.locator('#lightState').textContent(),'Nicht verfügbar');
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    if(checkStablePolls){
     const flasher=await context.newPage();

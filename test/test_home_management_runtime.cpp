@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 
 struct FakeAppDescription {
@@ -222,11 +223,15 @@ int  main() {
     view.matter_fault       = "leave_event_create";
     view.matter_fault_code  = UINT32_MAX;
     view.door_light_control = {true, true, UINT64_MAX};
+    view.door_receipt       = {UINT32_MAX, supramatic::DoorCommand::Open,
+                                supramatic::DoorReceiptState::DirectionObserved};
     assert(send_status(&req, view) == ESP_OK && http_status == 200);
     assert(response.size() < 1664);
     assert(response.find("\"light_pending\":true,\"light_target\":true,\"light_revision\":"
                            "\"18446744073709551615\"") != std::string::npos);
     assert(response.find("\"storage_error\":true") != std::string::npos);
+    assert(response.find("\"command_receipt\":{\"revision\":4294967295,\"command\":\"open\","
+                           "\"state\":\"direction_observed\"}") != std::string::npos);
     assert(
         response.find("\"matter_fault\":\"leave_event_create\",\"matter_fault_code\":4294967295") !=
         std::string::npos);
@@ -239,7 +244,9 @@ int  main() {
     assert(response.find("\"ssid\":null") != std::string::npos);
     view.connected          = false;
     view.network.associated = false;
+    view.door_receipt       = {};
     assert(send_status(&req, view) == ESP_OK);
+    assert(response.find("\"command_receipt\":null") != std::string::npos);
     std::printf("STATUS_JSON %s\n", response.c_str());
     std::puts(
         "Home management: untimed unpaired code access, paired-code rejection, UI rotation/unpair, "

@@ -110,7 +110,7 @@ button:disabled { cursor:default; opacity:.5; }
 </style>
 </head>
 <body>
-<main class="installer" id="web-installer" data-connected="false" data-flashing="false" data-finished="false">
+<main class="installer" id="web-installer" data-install-mode="local" data-connected="false" data-flashing="false" data-finished="false">
   <section class="installer-card" aria-labelledby="installer-title">
     <header class="installer-head">
       <img class="installer-logo" src="./garage-icon.svg" alt="" aria-hidden="true">
@@ -120,6 +120,7 @@ button:disabled { cursor:default; opacity:.5; }
       </div>
     </header>
 
+    <p class="installer-footer">For AtomS3 Lite + A131. Confirm the physical board before flashing.</p>
     <div class="installer-actions">
       <div class="installer-group" aria-label="Device">
         <button class="installer-button installer-button-primary" type="button" id="connect-button" disabled>Connect</button>
@@ -128,7 +129,7 @@ button:disabled { cursor:default; opacity:.5; }
       </div>
       <div class="installer-group" aria-label="Firmware">
         <button class="installer-button installer-button-primary" type="button" id="flash-button"
-                title="Keeps NVS (Wi-Fi, HomeKit)" disabled>Flash</button>
+                title="Keeps Wi-Fi, Matter and HomeKit configuration" disabled>Flash</button>
         <button class="installer-button installer-button-secondary" type="button" id="clean-flash-button"
                 title="Erases all flash first" disabled>Clean flash</button>
       </div>
@@ -162,32 +163,32 @@ button:disabled { cursor:default; opacity:.5; }
       <pre class="installer-monitor-output" id="serial-monitor-output" role="log"></pre>
     </section>
   </section>
-  <p class="installer-footer">AGPL-3.0 · <a href="./vendor/esptool-js-0.7.0.LICENSE">esptool-js</a> (Apache-2.0) ·
-    not affiliated with Hörmann</p>
+  <p class="installer-footer"><a href="./LICENSE">AGPL-3.0</a>
+    <span id="installer-source" hidden>· <a href="../ota.zip">Signed OTA</a> · <a href="../source.tar.gz">Source code</a></span>
+    · <a href="./vendor/esptool-js-0.7.0.LICENSE">esptool-js</a> (Apache-2.0)
+    · <a href="./vendor/esptool-js-0.7.0.THIRD-PARTY-NOTICES.txt">Third-party notices</a>
+    · not affiliated with Hörmann</p>
 </main>
 
 <script type="module">
   import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.0.bundle.js";
   import { attachWebInstaller } from "./web-installer.mjs";
   import { attachSetupCard } from "./setup-card.mjs";
+  const root = document.getElementById("web-installer");
+  document.getElementById("installer-source").hidden = root.dataset.installMode !== "public";
   const setup = attachSetupCard(document);
   const controller = attachWebInstaller({
-    root: document.getElementById("web-installer"),
+    root,
     serial: navigator.serial,
     SerialPortCtor: window.SerialPort,
     ESPLoaderCtor: ESPLoader,
     TransportCtor: Transport,
     onSerialLine: setup.line,
     onSessionReset: setup.reset,
-    // http://localhost:8765/?trace adds esptool-js's packet trace to the log.
+    // ?trace adds esptool-js's packet trace to the log.
     trace: new URLSearchParams(location.search).has("trace")
   });
   controller.ready.then(() => controller.reconnectPaired());
-
-  // The local build names its hardware profile; flash only the matching board.
-  fetch("manifest.json", { cache: "no-store" }).then((response) => response.json()).then((manifest) => {
-    if (typeof manifest.board === "string") document.getElementById("firmware-version").title = `Build for ${manifest.board}`;
-  }).catch(() => {});
 </script>
 </body>
 </html>

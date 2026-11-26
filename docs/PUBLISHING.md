@@ -18,3 +18,20 @@ Enable secret scanning and push protection where available.
 
 CI runs host tests and firmware builds. Its bridge check uses a disposable
 signing key. [Device acceptance](VALIDATION.md) is a separate check.
+
+## Signed firmware
+
+Run `ota-release` from a `main` revision whose GitHub build passed.
+The default run verifies the key and bundle privately. Set `publish` to
+publish the Web Installer, signed OTA ZIP and matching source archive.
+`OTA_SIGNING_KEY` must contain the RSA key matching the project trust anchor.
+
+Before public distribution, resolve the linked
+[Espressif HAP license](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) in the
+AGPL combination and confirm the source offer for the device Web UI.
+Private signing verification is available with `publish` left off.
+
+Pages retains immutable downloads under `versions/<version>/`. The installer
+requires Web Serial and an ESP32-S3 with at least 8 MiB. Confirm AtomS3 Lite
+and A131 physically before writing. The [OTA client](OTA.md) installs a
+compatible signed bundle over the authenticated LAN interface.

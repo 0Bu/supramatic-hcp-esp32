@@ -5,10 +5,18 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ "$#" -gt 0 ] || { echo 'usage: matter-docker.sh <command> [arguments...]' >&2; exit 2; }
 image="espressif/esp-matter:$(cat "$root/esp-matter-toolchain.txt")"
-printf 'matter-docker: %s (1.5 CPU, 1800 MiB)\n' "$image" >&2
-exec docker run --rm -i --cpus 1.5 --memory 1800m \
+cpus=1.5
+memory=1800m
+ci_build=0
+if [[ ${SUPRAMATIC_CI_BUILD:-0} == 1 ]]; then
+    cpus=2
+    memory=5g
+    ci_build=1
+fi
+printf 'matter-docker: %s (%s CPUs, %s memory)\n' "$image" "$cpus" "$memory" >&2
+exec docker run --rm -i --cpus "$cpus" --memory "$memory" \
     -u "$(id -u):$(id -g)" -e HOME=/tmp \
-    -e IDF_CCACHE_ENABLE=0 -e CCACHE_DISABLE=1 \
+    -e IDF_CCACHE_ENABLE=0 -e CCACHE_DISABLE=1 -e "SUPRAMATIC_CI_BUILD=$ci_build" \
     -v "$root:/project" -w /project "$image" \
     bash -c '
         export SUPRAMATIC_REAL_NINJA="$(command -v ninja)"

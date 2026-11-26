@@ -1,0 +1,120 @@
+name: ota-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the signed installer, OTA bundle and matching source
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ota-release
+  queue: max
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: firmware-signing
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the current main revision and its successful build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          test "$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f status=success \
+            --jq '.total_count')" -gt 0
+          python3 scripts/check-publication.py --index
+      - name: Free space for the pinned SDK image
+        if: runner.environment == 'github-hosted'
+        run: scripts/free-ci-sdk-space.sh
+      - name: Build the supported ULP profile
+        run: |
+          python3 scripts/fetch-components.py
+          scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter
+      - name: Sign offline with the project key
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          test -n "$OTA_SIGNING_KEY"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/ota-key.XXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$OTA_SIGNING_KEY" > "$key"
+          unset OTA_SIGNING_KEY
+          scripts/sign-ota.sh "$key" dist/signed-ota --profile homekit_matter --build-dir build/homekit_matter_ulp
+      - name: Verify and assemble the release
+        run: |
+          scripts/matter-docker.sh python3 scripts/verify-ota-artifact.py dist/signed-ota
+          python3 scripts/stage-ota-release.py dist/signed-ota dist/public-ota
+          python3 scripts/serve-installer.py --profile homekit_matter \
+            --build-dir build/homekit_matter_ulp --artifact-dir dist/signed-ota \
+            --output-dir dist/public-ota/installer
+      - name: Preserve the complete verified bundle for private recovery and bridge builds
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-ota-bundle
+          path: dist/signed-ota/
+          if-no-files-found: error
+      - name: Stage the public download
+        if: inputs.publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ota-download
+          path: dist/public-ota/
+          if-no-files-found: error
+
+  archive:
+    if: inputs.publish
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ota-download
+          path: ${{ runner.temp }}/ota-download
+      - name: Archive the version and export the retained Pages site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/archive-ota-site.sh "$RUNNER_TEMP/ota-download" "$RUNNER_TEMP/ota-site"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/ota-site
+
+  deploy:
+    if: inputs.publish
+    needs: archive
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      pages: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Require current main before deploying
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+      - name: Deploy the public downloads
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

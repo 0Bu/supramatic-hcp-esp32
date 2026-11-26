@@ -36,6 +36,27 @@ int main() {
     HeapTrend trend;
     for (unsigned i = 0; i < 24; ++i) trend.append(20000 - i * 100, 12000);
     assert(trend.count == 12 && trend.change() == -1100);
+    HeapHistory        history;
+    constexpr uint64_t bucket_ms = HeapHistory::bucket_seconds * 1000U;
+    assert(history.count() == 0);
+    history.observe(1000, 64015, 32001);
+    history.observe(bucket_ms - 2, 40000, 48000); // Preserve the valid minimum.
+    history.observe(bucket_ms - 1, 60007, 40000);
+    history.observe(bucket_ms, 40000, 48000); // Keep this interval a gap.
+    history.observe(2 * bucket_ms, 40000, 0);
+    assert(history.count() == 3 && history.first_bucket() == 0);
+    assert(history.at(0).free_bytes() == 60000 && history.at(0).largest_bytes() == 32000);
+    assert(!history.at(1).present());
+    assert(history.at(2).present() && history.at(2).largest_bytes() == 0);
+    history.observe(3 * bucket_ms, 32000, 20000);
+    for (uint32_t i = 4; i <= HeapHistory::capacity; ++i)
+        history.observe(i * bucket_ms, 48000, 16000);
+    assert(history.count() == HeapHistory::capacity && history.first_bucket() == 1);
+    assert(!history.at(0).present() && history.at(1).largest_bytes() == 0);
+    history.observe(900 * bucket_ms, 64000, 32000);
+    assert(history.count() == HeapHistory::capacity && history.first_bucket() == 613);
+    for (uint32_t i = 0; i < history.count() - 1; ++i) assert(!history.at(i).present());
+    assert(history.at(history.count() - 1).largest_bytes() == 32000);
     using namespace supramatic::network;
     LinkWatch link;
     for (unsigned i = 0; i < 5; ++i)
@@ -51,5 +72,5 @@ int main() {
         assert(link.observe(Probe::Unavailable, true, true).action == Action::None);
     assert(link.observe(Probe::Unavailable, true, true).action == Action::Reassociate);
     std::puts("Supervision: hysteresis, clock wrap, continuity, callback tickets, restart budget, "
-              "trend and ghost-link evidence passed");
+              "heap history and ghost-link evidence passed");
 }

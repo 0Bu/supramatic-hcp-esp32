@@ -84,6 +84,8 @@ def validate(profile, description, config, size, resident_bridge=False):
         for setting in ("ESP_COREDUMP_CHECK_BOOT", "ESP_COREDUMP_CAPTURE_DRAM"):
             if f"CONFIG_{setting}=y\n" in config:
                 raise ValueError("unbounded/early crash capture enabled")
+        if "CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64\n" not in config:
+            raise ValueError("crash capture requires the complete ELF SHA-256")
         if "CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=16\n" not in config or "CONFIG_ESP_COREDUMP_STACK_SIZE=2048\n" not in config:
             raise ValueError("crash task/stack budget mismatch")
         for setting in ("BOOTLOADER_APP_ROLLBACK_ENABLE", "SECURE_SIGNED_APPS_NO_SECURE_BOOT",

@@ -57,15 +57,33 @@ struct DoorControlStatus {
     uint32_t revision{};
     uint64_t expires_us{};
 };
+
+enum class DoorCommand : uint8_t;
+enum class DoorReceiptState : uint8_t {
+    Unknown,
+    Planning,
+    Staged,
+    DirectionObserved,
+    TargetObserved,
+    Expired,
+    Rejected,
+};
+// HP-only observation of the newest command the owner has seen.
+struct DoorCommandReceipt {
+    uint32_t         revision{};
+    DoorCommand      command{};
+    DoorReceiptState state{};
+};
 // Published by the sole bus owner through a one-element static mailbox.
 struct GarageObservation {
-    GarageSnapshot    garage{};
-    bool              responder_ready = false;
-    uint64_t          published_us    = 0; // worker heartbeat, not fresh motor feedback
-    hcp::Counters     counters{};
-    BusDiagnostics    transport{};
-    uint32_t          stack_free_bytes{};
-    DoorControlStatus door_control{};
+    GarageSnapshot     garage{};
+    bool               responder_ready = false;
+    uint64_t           published_us    = 0; // worker heartbeat, not fresh motor feedback
+    hcp::Counters      counters{};
+    BusDiagnostics     transport{};
+    uint32_t           stack_free_bytes{};
+    DoorControlStatus  door_control{};
+    DoorCommandReceipt door_receipt{};
 };
 
 static_assert(std::is_trivially_copyable<GarageSnapshot>::value,

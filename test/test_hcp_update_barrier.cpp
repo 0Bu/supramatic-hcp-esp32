@@ -357,6 +357,8 @@ int main() {
     uint32_t revision{};
     assert(submit_door_target(false, &revision));
     wait_until([&] { return read_hcp_observation().door_control.revision == revision; });
+    assert(read_hcp_observation().door_receipt.revision == revision);
+    assert(read_hcp_observation().door_receipt.state == DoorReceiptState::Planning);
     status_poll();
     wait_until([] { return pulses() == 3; });
     {
@@ -381,12 +383,17 @@ int main() {
     door_feedback(0);
     status_poll();
     wait_until([] { return pulses() == 4; });
+    wait_until([&] {
+        const auto receipt = read_hcp_observation().door_receipt;
+        return receipt.revision == revision && receipt.state == DoorReceiptState::Staged;
+    });
     {
         std::lock_guard<std::mutex> lock(wire_mutex);
         assert(actions.back() == 0x0120);
     }
     door_feedback(0x0200);
     wait_until([] { return !read_hcp_observation().door_control.pending; });
+    assert(read_hcp_observation().door_receipt.state == DoorReceiptState::DirectionObserved);
     status_poll();
     std::this_thread::sleep_for(10ms);
     assert(pulses() == 4); // No automatic repeat after matching movement.
@@ -490,6 +497,7 @@ int main() {
     assert(first.get());
     const bool accepted_second   = second.get();
     const auto expected_revision = accepted_second ? second_revision : first_revision;
+    assert(read_hcp_observation().door_receipt.revision == 0);
     read_blocked.store(false);
     wait_until([&] {
         const auto r = read_hcp_observation().door_control.revision;
@@ -497,6 +505,7 @@ int main() {
     });
     assert(read_hcp_observation().door_control.revision == expected_revision);
     assert(read_hcp_observation().door_control.open == !accepted_second);
+    assert(read_hcp_observation().door_receipt.revision == expected_revision);
     advance_clock(3000000);
     closed_feedback();
     pause_after_now.store(true);

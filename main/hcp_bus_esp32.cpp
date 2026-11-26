@@ -2,6 +2,7 @@
 #include "hcp_bus_esp32.hpp"
 #include "monitoring.hpp"
 #include "hcp_bus.hpp"
+#include "logic/door_receipt.hpp"
 #include "logic/door_target.hpp"
 #ifdef SUPRAMATIC_HCP_ULP
 #include "hcp_ulp.hpp"
@@ -206,12 +207,13 @@ void bus_worker(void*) {
         return;
     }
 
-    uint64_t   next_stack_sample{};
-    uint32_t   stack_free_bytes{};
-    bool       last_light_on{};
-    bool       last_light_valid{};
-    uint32_t   active_pause_sequence{};
-    DoorTarget door_target;
+    uint64_t    next_stack_sample{};
+    uint32_t    stack_free_bytes{};
+    bool        last_light_on{};
+    bool        last_light_valid{};
+    uint32_t    active_pause_sequence{};
+    DoorTarget  door_target;
+    DoorReceipt door_receipt;
 #ifdef SUPRAMATIC_PROFILE_HOMEKIT
     uint32_t          logged_target_revision{};
     DoorTarget::Phase logged_target_phase{};
@@ -274,6 +276,9 @@ void bus_worker(void*) {
         auto       command_now = static_cast<uint64_t>(esp_timer_get_time());
         const auto action_word = bus.take_last_action();
         door_target.pulse(action_word, command_now);
+        if (action_word && door_target.reason() == DoorTarget::Reason::External &&
+            door_receipt.status().command != DoorCommand::Stop)
+            door_receipt.finish(DoorReceiptState::Unknown);
         Intent intent{};
         if (commands_inhibited()) {
             bool retired = false;
@@ -290,6 +295,7 @@ void bus_worker(void*) {
             portEXIT_CRITICAL(&light_mux);
             bus.cancel_commands();
             door_target.interrupt(door_revision.load());
+            door_receipt.finish(DoorReceiptState::Unknown);
             const auto request = update_request.load();
             // OTA cannot begin erasing/writing until the owner has retired all earlier pulses.
             if (request && retired && update_ack.load() != request &&
@@ -318,17 +324,27 @@ void bus_worker(void*) {
                 }
             }
             command_now = static_cast<uint64_t>(esp_timer_get_time());
+            if (have_intent) {
+                door_receipt.begin(static_cast<uint32_t>(intent.generation), intent.command,
+                                   command_now, intent.expires, bus.raw_broadcast_us());
+                if (command_now >= intent.expires) door_receipt.finish(DoorReceiptState::Expired);
+            }
             if (have_intent && stop) {
                 door_target.interrupt(static_cast<uint32_t>(intent.generation), intent.expires);
                 if (command_now < intent.expires && intent.epoch == admission_epoch.load())
-                    (void)bus.submit(DoorCommand::Stop, command_now, intent.expires);
-                else
+                    door_receipt.stage(bus.submit(DoorCommand::Stop, command_now, intent.expires));
+                else {
                     bus.cancel_commands();
+                    door_receipt.finish(DoorReceiptState::Unknown);
+                }
             } else if (have_intent && command_now < intent.expires &&
                        intent.epoch == admission_epoch.load()) {
                 door_target.request(intent.command == DoorCommand::Open, intent.admission_fault,
                                     intent.expires - GarageCommands::lifetime_us, intent.expires,
                                     static_cast<uint32_t>(intent.generation), intent.epoch);
+                door_receipt.limit(door_target.status().expires_us);
+            } else if (have_intent) {
+                door_receipt.finish(DoorReceiptState::Unknown);
             }
             const auto motion_sample = bus.snapshot();
             const auto motion_action = door_target.poll(
@@ -336,9 +352,20 @@ void bus_worker(void*) {
             if (motion_action.kind == DoorTarget::Kind::Cancel ||
                 motion_action.kind == DoorTarget::Kind::Settled)
                 bus.cancel_motion(); // Retire unsent intents even after external goal completion.
-            if (motion_action.kind == DoorTarget::Kind::Send &&
-                !bus.submit(motion_action.command, command_now, motion_action.expires))
-                door_target.rejected();
+            if (motion_action.kind == DoorTarget::Kind::Cancel)
+                door_receipt.finish(door_target.reason() == DoorTarget::Reason::Expired
+                                        ? DoorReceiptState::Expired
+                                        : DoorReceiptState::Unknown);
+            if (motion_action.kind == DoorTarget::Kind::Send) {
+                const bool staged =
+                    bus.submit(motion_action.command, command_now, motion_action.expires);
+                if (!staged) {
+                    door_target.rejected();
+                    door_receipt.finish(DoorReceiptState::Rejected);
+                } else if (motion_action.command != DoorCommand::Stop) {
+                    door_receipt.stage(true);
+                }
+            }
             const auto light_sample = bus.snapshot();
             portENTER_CRITICAL(&light_mux);
             const auto light_action =
@@ -421,6 +448,8 @@ void bus_worker(void*) {
         observation.transport.expired_intents = bus.expired_intents();
         observation.stack_free_bytes          = stack_free_bytes;
         observation.door_control              = door_target.status();
+        door_receipt.observe(observation, now, bus.raw_broadcast_us());
+        observation.door_receipt = door_receipt.status();
         (void)xQueueOverwrite(snapshots, &observation);
 #ifdef SUPRAMATIC_PROFILE_HOMEKIT
         monitoring::bus_progress(observation);
@@ -686,6 +715,7 @@ LightControlStatus read_light_control_status() {
 GarageObservation read_hcp_observation() {
     GarageObservation observation{};
     if (snapshots != nullptr) (void)xQueuePeek(snapshots, &observation, 0);
+    if (observation.door_receipt.revision != door_revision.load()) observation.door_receipt = {};
     return observation;
 }
 } // namespace supramatic

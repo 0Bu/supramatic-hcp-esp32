@@ -208,6 +208,15 @@ test("verified firmware parts stay in their feed directory and preserve canonica
   assert.throws(() => { offer.manifest.version = "9.9.9"; }, TypeError);
 });
 
+test("a versioned Pages installer resolves every part inside its project subdirectory", async () => {
+  const directory = "https://example.test/supramatic-hcp-esp32/versions/0.7.57-dev/installer/";
+  const fixture = firmwareFixture();
+  const offer = await fixture.load(directory + "manifest.json");
+  await fetchFirmwareParts(offer.manifest.builds[0], offer, fixture.fetch);
+  assert.deepEqual(fixture.seen.map(({url}) => url),
+    ["manifest.json", "artifacts.json", ...OFFICIAL_PARTS.map(({path}) => path)].map(path => directory + path));
+});
+
 test("official offers reject invalid target, geometry and artifact bindings", async (t) => {
   const cases = [
     ["wrong target", (f) => { f.document.builds[0].chipFamily = "ESP32-C3"; }],
@@ -576,6 +585,29 @@ test("device probing validates the manifest and always resets and closes the por
   assert.equal(result.chipFamily, "ESP32-S3");
   assert.equal(result.flashSize, "8MB");
   assert.deepEqual(fake.calls, ["transport", "loader", "main", "flashId", "detectFlashSize", "reset:hard_reset", "disconnect"]);
+});
+
+test("unsupported ESP families cannot download or write firmware", async (t) => {
+  const fixture = firmwareFixture();
+  const offer = await fixture.load();
+  for (const chipFamily of ["ESP32", "ESP32-S2", "ESP32-C3", "ESP32-C6"]) {
+    await t.test(chipFamily, async () => {
+      const fake = fakeEsptool(chipFamily);
+      const port = { getInfo() { return {}; } };
+      const options = { port, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader };
+      await assert.rejects(probeDevice({ ...options, manifest: offer.manifest }), {
+        name: "UnsupportedChipError"
+      });
+      for (const eraseFirst of [false, true]) {
+        await assert.rejects(flashDevice({
+          ...options, offer, eraseFirst,
+          fetchImpl: () => assert.fail("Unsupported hardware must not download firmware")
+        }), { name: "UnsupportedChipError" });
+      }
+      assert.deepEqual(fake.writes, []);
+      assert.equal(fake.calls.includes("erase"), false);
+    });
+  }
 });
 
 test("probe and install require known flash capacity of at least 8 MB before downloading or writing", async (t) => {

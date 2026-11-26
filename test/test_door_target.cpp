@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "logic/door_target.hpp"
+#include "logic/door_receipt.hpp"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
@@ -13,6 +14,58 @@ GarageSnapshot     snapshot(DoorState state, uint64_t now, bool fault = false) {
     s.actuator_error                                    = fault;
     s.last_bus_us = s.last_state_us = s.last_error_us = now;
     return s;
+}
+void command_receipt() {
+    DoorReceipt receipt;
+    const auto  expires = base + GarageCommands::lifetime_us;
+    receipt.begin(7, DoorCommand::Open, base, expires, 3);
+    receipt.stage(true);
+    GarageObservation feedback{snapshot(DoorState::Opening, base), true};
+    feedback.garage.raw_feedback_valid = true;
+    feedback.garage.last_broadcast_us  = base;
+    feedback.counters.broadcasts       = UINT32_MAX;
+    receipt.observe(feedback, base + 1, 3);
+    assert(receipt.status().state == DoorReceiptState::Staged);
+    // ULP timestamps can be remapped later without a new physical broadcast.
+    feedback.garage.last_broadcast_us = feedback.garage.last_state_us = base + 5;
+    receipt.observe(feedback, base + 5, 3);
+    assert(receipt.status().state == DoorReceiptState::Staged);
+    // A new frame with no state register must not refresh the earlier direction.
+    feedback.garage.last_broadcast_us = base + 10;
+    receipt.observe(feedback, base + 10, 4);
+    assert(receipt.status().state == DoorReceiptState::Staged);
+    feedback.garage.last_state_us = base + 10;
+    feedback.responder_ready      = false;
+    receipt.observe(feedback, base + 10, 4);
+    assert(receipt.status().state == DoorReceiptState::Staged);
+    feedback.responder_ready = true;
+    receipt.observe(feedback, base + 10, 4);
+    assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+    feedback.garage.state         = DoorState::Open;
+    feedback.garage.last_state_us = feedback.garage.last_broadcast_us = base + 20;
+    receipt.observe(feedback, base + 20, 5);
+    assert(receipt.status().state == DoorReceiptState::TargetObserved);
+
+    receipt.begin(8, DoorCommand::Stop, base + 20, expires, 5);
+    receipt.stage(true);
+    receipt.observe(feedback, base + 20, 5);
+    assert(receipt.status().revision == 8 && receipt.status().state == DoorReceiptState::Staged);
+    receipt.limit(base + 30);
+    receipt.observe(feedback, base + 30, 5);
+    assert(receipt.status().state == DoorReceiptState::Expired);
+    receipt.begin(9, DoorCommand::Stop, base + 30, expires, 5);
+    receipt.stage(false);
+    feedback.garage.last_state_us = feedback.garage.last_broadcast_us = base + 40;
+    receipt.observe(feedback, base + 40, 6);
+    assert(receipt.status().state == DoorReceiptState::Rejected);
+
+    receipt.begin(10, DoorCommand::Stop, base + 39, expires, 5);
+    receipt.observe(feedback, base + 40, 6);
+    assert(receipt.status().state == DoorReceiptState::TargetObserved);
+    receipt.begin(11, DoorCommand::Open, base + 40, expires, 6);
+    receipt.finish(DoorReceiptState::Unknown);
+    receipt.observe(feedback, expires, 6);
+    assert(receipt.status().state == DoorReceiptState::Unknown);
 }
 void reversal(bool opening, bool finish_original) {
     DoorTarget p;
@@ -175,6 +228,7 @@ void expired_plan_preserves_dwell() {
 }
 } // namespace
 int main() {
+    command_receipt();
     for (bool direction : {false, true})
         for (bool original : {false, true}) reversal(direction, original);
     cancellation();

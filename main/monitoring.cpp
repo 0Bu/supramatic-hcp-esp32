@@ -31,6 +31,8 @@ std::atomic<bool>     started{}, online{}, storage_ok{}, limited{}, recovering{}
 std::atomic<uint32_t> faults{}, stack_warnings{}, restart_count{}, reset_cause{}, recovery_stage{};
 std::atomic<uint32_t> free_heap{}, largest_heap{}, heap_minimum{}, heap_critical_ms{};
 std::atomic<int32_t>  heap_change{};
+HeapHistory           heap_history;
+std::atomic_flag      heap_history_lock = ATOMIC_FLAG_INIT;
 std::atomic<bool>     healthy_retirement{};
 std::atomic<uint32_t> http_ticket{}, http_started{}, http_budget{}, http_active{};
 std::atomic<uint32_t> drive_progress_at{};
@@ -96,6 +98,10 @@ void supervisor_task(void*) {
         free_heap.store(available);
         largest_heap.store(block);
         heap_minimum.store(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (!heap_history_lock.test_and_set(std::memory_order_acquire)) {
+            heap_history.observe(uptime, available, block);
+            heap_history_lock.clear(std::memory_order_release);
+        }
         // Reuse the supervisor's samples to capture startup reserve transitions even with no
         // HTTP client. This is evidence only and never changes admission or restart decisions.
         if (uptime < 60'000 && online.load() && syslog::configured()) {
@@ -128,7 +134,7 @@ void supervisor_task(void*) {
         // A stopped supervisor cannot turn a missed sampling interval into an earned reset.
 
         // Ten minutes of actual callbacks, loop progress AND real bus progress, not just uptime.
-        // The HCP worker publishes progress from real LP replies. Keep its 704-byte snapshot
+        // The HCP worker publishes progress from real LP replies. Keep its full snapshot
         // off this task's stack; a fresh task heartbeat alone cannot renew drive health.
         const bool seen      = drive_progress_seen.load(std::memory_order_acquire);
         const auto delta     = elapsed(now, drive_progress_at.load(std::memory_order_acquire));
@@ -413,11 +419,33 @@ bool HttpOperation::expired() const {
     return http_active.load() == ticket &&
            elapsed(now_ms(), http_started.load()) > http_budget.load();
 }
+
+static void report_heap_history(diagnostics::JsonWriter& out) {
+    if (heap_history_lock.test_and_set(std::memory_order_acquire)) {
+        out.text("null");
+        return;
+    }
+    const auto snapshot = heap_history;
+    heap_history_lock.clear(std::memory_order_release);
+    out.format("{\"bucket_seconds\":%u,\"first_bucket\":%u,\"samples\":[",
+               static_cast<unsigned>(HeapHistory::bucket_seconds),
+               static_cast<unsigned>(snapshot.first_bucket()));
+    for (uint32_t index = 0; index < snapshot.count(); ++index) {
+        if (index) out.text(",");
+        const auto sample = snapshot.at(index);
+        if (sample.present())
+            out.format("[%u,%u]", sample.free_bytes(), sample.largest_bytes());
+        else
+            out.text("null");
+    }
+    out.text("]}");
+}
+
 void report(diagnostics::JsonWriter& out) {
     out.format("{\"fault_mask\":%u,\"stack_warning_mask\":%u,\"limited\":%s,\"recovery_stage\":%u,"
                "\"restart_count\":%u,\"ledger_trusted\":%s,\"native_panic_reset\":false,\"heap\":{"
-               "\"free\":%u,\"minimum\":%u,\"largest\":%u,\"critical_ms\":%u,\"trend_delta\":%ld},"
-               "\"services\":[",
+               "\"free\":%u,\"minimum\":%u,\"largest\":%u,\"critical_ms\":%u,\"trend_delta\":%ld,"
+               "\"history\":",
                static_cast<unsigned>(faults.load()), static_cast<unsigned>(stack_warnings.load()),
                limited.load() ? "true" : "false", static_cast<unsigned>(recovery_stage.load()),
                static_cast<unsigned>(restart_count.load()), storage_ok.load() ? "true" : "false",
@@ -425,6 +453,8 @@ void report(diagnostics::JsonWriter& out) {
                static_cast<unsigned>(largest_heap.load()),
                static_cast<unsigned>(heap_critical_ms.load()),
                static_cast<long>(heap_change.load()));
+    report_heap_history(out);
+    out.text("},\"services\":[");
     for (size_t i = 0; i < service_count; ++i) {
         const auto& slot = slots[i];
         out.format("%s{\"name\":\"%s\",\"expected\":%s,\"completions\":%u,\"age_ms\":%u,\"stack_"

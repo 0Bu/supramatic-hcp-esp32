@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "garage_commands.hpp"
+
+namespace supramatic {
+// HP-only reporting. The adapter may accept a command without sending a pulse,
+// and a subsequent drive report can also reflect an independent external action.
+class DoorReceipt {
+public:
+    void begin(uint32_t revision, DoorCommand command, uint64_t now, uint64_t expires,
+               uint64_t broadcast_us) {
+        receipt_      = {revision, command, DoorReceiptState::Planning};
+        started_      = now;
+        expires_      = expires;
+        broadcast_us_ = broadcast_us;
+    }
+    void limit(uint64_t expires) {
+        if (expires < expires_) expires_ = expires;
+    }
+    void stage(bool accepted) {
+        finish(accepted ? DoorReceiptState::Staged : DoorReceiptState::Rejected);
+    }
+    void finish(DoorReceiptState state) {
+        if (pending()) receipt_.state = state;
+    }
+    void observe(const GarageObservation& observation, uint64_t now, uint64_t broadcast_us) {
+        if (!pending() && receipt_.state != DoorReceiptState::DirectionObserved) return;
+        if (now >= expires_) {
+            finish(DoorReceiptState::Expired);
+            return;
+        }
+        const auto& drive = observation.garage;
+        // A partial broadcast can leave the decoded state from an older frame in the snapshot.
+        // Use the raw broadcast time because the ULP adapter remaps cached timestamps.
+        if (!observation.responder_ready || broadcast_us <= broadcast_us_ ||
+            !drive.raw_feedback_valid || drive.last_broadcast_us != drive.last_state_us ||
+            drive.last_state_us <= started_ || !command_feedback_valid(drive, now))
+            return;
+        const bool stop = receipt_.command == DoorCommand::Stop;
+        const bool open = receipt_.command == DoorCommand::Open;
+        if (stop ? !door_moving(drive.state)
+                 : drive.state == (open ? DoorState::Open : DoorState::Closed))
+            receipt_.state = DoorReceiptState::TargetObserved;
+        else if (!stop && drive.state == (open ? DoorState::Opening : DoorState::Closing))
+            receipt_.state = DoorReceiptState::DirectionObserved;
+    }
+    DoorCommandReceipt status() const { return receipt_; }
+
+private:
+    bool pending() const {
+        return receipt_.state == DoorReceiptState::Planning ||
+               receipt_.state == DoorReceiptState::Staged;
+    }
+    DoorCommandReceipt receipt_{};
+    uint64_t           started_{}, expires_{}, broadcast_us_{};
+};
+} // namespace supramatic
