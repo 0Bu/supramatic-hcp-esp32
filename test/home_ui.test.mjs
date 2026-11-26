@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The home-network UI (main/www/ui.html), run as delivered: status for the LAN, the HomeKit setup
+// code only while no controller is paired, unpairing once one is.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadPage, ok, readPage, rejected, settle } from './page_harness.mjs';
+
+// The QR library exactly as the page embeds it (its module script).
+const { html } = readPage('ui.html');
+const library = html.slice(html.indexOf('// BEGIN qrcode-generator'), html.indexOf('// END qrcode-generator'));
+const { qrcode } = await import('data:text/javascript;base64,' + Buffer.from(library).toString('base64'));
+
+const tokenA = 'a'.repeat(32), tokenB = 'b'.repeat(32);
+const status = {
+  connected: true, pending: false, storage_error: false, hap_ready: true, paired_controllers: 0,
+  ip: '192.0.2.7', operation: 'idle', uptime_ms: 3_723_000, hcp_ready: true, bus_seen: true,
+  door: { state:'closed', position_200:0, light:false, error:false, age_ms:50 },
+  version: 'test', board: 'atoms3_lite_a131', setup_button: 'G41'
+};
+const pairing = { paired: 0, code: '111-22-333', payload: 'X-HM://0023ISYWYABCD' };
+const syslogStatus = {server:'192.0.2.8',port:1514,state:'sending',sent:12,dropped:2,storage_error:false};
+const defaultResponse = path => ok(path === '/status' ? { ...status } :
+  path === '/session' ? { token: tokenA } : path === '/syslog' ? { ...syslogStatus } : { ...pairing });
+const loadUi = (handler, globals = { qrcode }) => loadPage('ui.html', defaultResponse, handler, globals);
+const pairingPaths = ui => ui.paths().filter(path => path !== '/syslog');
+
+const loadSyslogUi = (post = () => ok({ok:true})) => loadUi((path,options,fallback)=>{
+  if(path==='/syslog')return options.method==='POST'?post(options):ok({...syslogStatus});
+  return fallback(path);
+});
+test('Syslog prefills its single target field and leaves it alone while the popup is open',async()=>{
+  let port=1514;
+  const ui=loadUi((path,options,fallback)=>path==='/syslog'?ok({...syslogStatus,port}):fallback(path));
+  await settle();assert.equal(ui.element('syslogSummary').textContent,'UDP aktiv');
+  await ui.fire('settingSyslog:click');
+  const input=ui.element('syslogTarget');
+  assert.equal(input.value,'192.0.2.8:1514');
+  assert.equal(ui.element('syslogReadError').textContent,'');
+  assert.doesNotMatch(ui.html,/gesendet ·|verworfen/);
+  port=1515;await ui.poll();
+  assert.equal(input.value,'192.0.2.8:1514');
+  input.value='192.0.2.9:5514';await ui.fire('syslogTarget:input');await ui.poll();
+  assert.equal(input.value,'192.0.2.9:5514');
+  await ui.fire('syslogCancel:click');await ui.fire('settingSyslog:click');
+  assert.equal(input.value,'192.0.2.8:1515');
+});
+test('Syslog saves IP:PORT with the current session and defaults to 514 for an IP alone',async()=>{
+  for(const [input,port] of [['192.0.2.9:5514','5514'],['192.0.2.9','514']]){
+    const ui=loadSyslogUi();await settle();await ui.fire('settingSyslog:click');
+    ui.element('syslogTarget').value=input;
+    await ui.fire('syslogForm:submit');
+    assert.equal(ui.posts().length,1);const post=ui.posts()[0];assert.equal(post.path,'/syslog');
+    assert.equal(post.options.headers['Content-Type'],'application/x-www-form-urlencoded');
+    const body=new URLSearchParams(String(post.options.body));
+    assert.deepEqual(Object.fromEntries(body),{server:'192.0.2.9',port,confirm:'SYSLOG',token:tokenA});
+    assert.equal(ui.element('message').textContent,'');
+  }
+});
+test('Syslog accepts an empty field to disable forwarding and rejects invalid input without a POST',async()=>{
+  const ui=loadSyslogUi();await settle();await ui.fire('settingSyslog:click');
+  const input=ui.element('syslogTarget');
+  for(const value of ['host.local:514','192.0.2.256:514','224.0.0.1:514','192.0.2.9:0',
+    '192.0.2.9:65536','192.0.2.9:','192.0.2.9:514:9',':514']){
+    input.value=value;await ui.fire('syslogForm:submit');
+    assert.equal(input.getAttribute('aria-invalid'),'true');
+    assert.equal(ui.posts().length,0);
+  }
+  input.value='';await ui.fire('syslogForm:submit');
+  assert.equal(ui.posts().length,1);assert.equal(new URLSearchParams(String(ui.posts()[0].options.body)).get('server'),'');
+});
+test('a lost Syslog save response retains the draft and never replays the change',async()=>{
+  const ui=loadSyslogUi(()=>{throw new TypeError('connection lost');});await settle();
+  await ui.fire('settingSyslog:click');
+  ui.element('syslogTarget').value='192.0.2.9:5514';await ui.fire('syslogTarget:input');
+  await ui.fire('syslogForm:submit');await ui.poll();
+  assert.equal(ui.posts().length,1);assert.equal(ui.element('syslogTarget').value,'192.0.2.9:5514');
+  assert.match(ui.element('popupMessage').textContent,/nicht automatisch wiederholt/);
+});
+test('a Syslog persistence failure preserves the draft and exposes the failure',async()=>{
+  const ui=loadSyslogUi(()=>rejected(503,'Syslog persistence failed'));await settle();
+  await ui.fire('settingSyslog:click');
+  ui.element('syslogTarget').value='192.0.2.9:514';await ui.fire('syslogTarget:input');
+  await ui.fire('syslogForm:submit');
+  assert.equal(ui.posts().length,1);assert.match(ui.element('popupMessage').textContent,/Syslog persistence failed/);
+  assert.equal(ui.element('syslogTarget').value,'192.0.2.9:514');
+});
+
+test('unpaired: the code is shown and fetched with the home-network session token', async () => {
+  const ui = loadUi();
+  assert.equal(ui.element('pairing').hidden, true);
+  assert.equal(ui.element('newCode').disabled, true);
+  await settle();
+  assert.deepEqual(pairingPaths(ui), ['/status', '/session', '/pairing']);
+  assert.equal(ui.calls.find(call => call.path === '/pairing').options.headers['X-Setup-Token'], tokenA);
+  assert.equal(ui.element('pairing').hidden, false);
+  assert.equal(ui.element('code').textContent, '111-22-333');
+  assert.match(ui.element('qr').innerHTML, /^<svg [^>]*viewBox="0 0 29 29"/, 'version 1 plus the quiet zone');
+  assert.equal(ui.element('newCode').disabled, false);
+  assert.equal(ui.element('homekit').textContent, 'Nicht gekoppelt');
+  assert.equal(ui.element('paired').hidden, true);
+  assert.equal(ui.element('unpair').disabled, true);
+});
+
+test('status is rendered for everyone', async () => {
+  const ui = loadUi();
+  await settle();
+  assert.equal(ui.element('deviceIp').textContent, status.ip);
+  assert.equal(ui.element('version').textContent, 'test');
+  assert.equal(ui.element('wifi').textContent, 'Verbunden · 192.0.2.7');
+  assert.doesNotMatch(ui.html,/id="(?:settingBus|busPanel|uptime)"/);
+});
+
+test('the header follows the current address and hides it when unavailable', async () => {
+  let next = status;
+  const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...next }) : fallback(path));
+  await settle();
+  assert.equal(ui.element('deviceIp').textContent, status.ip);
+  for (const [patch, shown] of [
+    [{ ip: '192.0.2.19', version: '0.7.55-dev' }, '192.0.2.19'],
+    [{ connected: false }, ''],
+    [{ ip: '0.0.0.0' }, ''],
+    [{ ip: undefined }, '']
+  ]) {
+    next = { ...status, version: '0.7.55-dev', ...patch };
+    await ui.poll();
+    assert.equal(ui.element('deviceIp').textContent, shown);
+    assert.equal(ui.element('version').textContent, '0.7.55-dev');
+  }
+});
+
+test('paired: no code is requested, a shown code leaves the page, and unpairing is offered', async () => {
+  let paired = 0;
+  const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...status, paired_controllers: paired }) : fallback(path));
+  await settle();
+  assert.equal(ui.element('code').textContent, '111-22-333');
+  paired = 1; ui.calls.length = 0;
+  await ui.poll();
+  assert.deepEqual(pairingPaths(ui), ['/status', '/session']);
+  assert.equal(ui.element('pairing').hidden, true);
+  assert.equal(ui.element('code').textContent, '—');
+  assert.equal(ui.element('qr').innerHTML, '');
+  assert.equal(ui.element('newCode').disabled, true);
+  assert.equal(ui.element('homekitDetail').textContent, 'Gekoppelt · 1 Controller');
+  assert.equal(ui.element('paired').hidden, false);
+  assert.equal(ui.element('unpair').disabled, false);
+});
+
+test('the HomeKit button unpairs directly once and shows the code', async () => {
+  let paired = 1;
+  const ui = loadUi((path, options, fallback) => {
+    if (options.method === 'POST') { paired = 0; return ok({ ok: true }); }
+    return path === '/status' ? ok({ ...status, paired_controllers: paired }) : fallback(path);
+  });
+  await settle();
+  await ui.fire('settingHomekit:click');
+  assert.equal(ui.posts().length,0);
+  await ui.fire('unpair:click');
+  assert.doesNotMatch(ui.html,/id="confirmDialog"/);
+  const posts = ui.posts();
+  assert.deepEqual(posts.map(c => c.path), ['/unpair']);
+  assert.equal(posts[0].options.body.get('confirm'), 'UNPAIR');
+  assert.equal(posts[0].options.body.get('token'), tokenA);
+  assert.equal(ui.element('message').textContent, '');
+  assert.equal(ui.element('paired').hidden, true);
+  assert.equal(ui.element('code').textContent, '111-22-333');
+});
+
+test('a lost unpair response is never replayed', async () => {
+  const ui = loadUi((path, options, fallback) => options.method === 'POST' ? new Promise(() => {}) : path === '/status' ? ok({ ...status, paired_controllers: 1 }) : fallback(path));
+  await settle();
+  await ui.fire('settingHomekit:click');
+  await ui.fire('unpair:click');
+  await ui.expire();
+  await ui.poll(); await ui.fire('window:online'); await ui.fire('document:visibilitychange');
+  assert.deepEqual(ui.posts().map(c => c.path), ['/unpair']);
+  assert.match(ui.element('popupMessage').textContent, /nicht automatisch wiederholt/);
+});
+
+test('pairing between the status and code reads (409) hides the code without an error', async () => {
+  const ui = loadUi((path, options, fallback) => path === '/pairing' ? rejected(409, 'Already paired') : fallback(path));
+  await settle();
+  assert.equal(ui.element('pairing').hidden, true);
+  assert.equal(ui.element('message').textContent, '');
+});
+
+test('storage faults and HomeKit not ready request no code', async () => {
+  for (const [patch, text] of [[{ storage_error: true }, 'Speicherfehler'], [{ hap_ready: false }, 'Wird vorbereitet']]) {
+    const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...status, ...patch }) : fallback(path));
+    await settle();
+    assert.deepEqual(pairingPaths(ui), ['/status']);
+    assert.equal(ui.element('pairing').hidden, true);
+    assert.equal(ui.element('homekit').textContent, text);
+  }
+});
+
+test('invalid status fails closed and a connection error clears once the device answers', async () => {
+  let invalid = true;
+  const ui = loadUi((path, options, fallback) => path === '/status' && invalid ? ok({ ...status, paired_controllers: 'x' }) : fallback(path));
+  await settle();
+  assert.equal(ui.element('pairing').hidden, true);
+  assert.equal(ui.element('newCode').disabled, true);
+  assert.match(ui.element('message').textContent, /Ungültiger Status/);
+  invalid = false; await ui.poll();
+  assert.equal(ui.element('message').textContent, '');
+  assert.equal(ui.element('pairing').hidden, false);
+});
+
+test('a new code is requested once with ROTATE and the current token, then re-read', async () => {
+  let code = pairing.code, current = tokenA;
+  const ui = loadUi((path, options, fallback) => {
+    if (options.method === 'POST') { code = '444-55-666'; current = tokenB; return ok({ ok: true }); }
+    if (path === '/session') return ok({ token: current });
+    if (path === '/pairing') return ok({ ...pairing, code });
+    return fallback(path);
+  });
+  await settle();
+  await ui.fire('newCode:click');
+  const posts = ui.posts();
+  assert.deepEqual(posts.map(c => c.path), ['/pairing-code']);
+  assert.equal(posts[0].options.body.get('confirm'), 'ROTATE');
+  assert.equal(posts[0].options.body.get('token'), tokenA);
+  assert.equal(ui.element('code').textContent, '444-55-666');
+  assert.equal(ui.element('message').textContent, '');
+});
+
+test('a lost code-rotation response is never replayed', async () => {
+  const ui = loadUi((path, options, fallback) => options.method === 'POST' ? new Promise(() => {}) : fallback(path));
+  await settle();
+  await ui.fire('newCode:click');
+  await ui.expire();
+  await ui.poll(); await ui.fire('window:online'); await ui.fire('document:visibilitychange');
+  assert.deepEqual(ui.posts().map(c => c.path), ['/pairing-code']);
+  assert.match(ui.element('message').textContent, /nicht automatisch wiederholt/);
+});
+
+test('hung reads time out and recover', async () => {
+  let hang = true;
+  const ui = loadUi((path, options, fallback) => hang ? new Promise(() => {}) : fallback(path));
+  await settle();
+  await ui.expire();
+  assert.equal(ui.timers.size, 0);
+  assert.match(ui.element('message').textContent, /Zeitüberschreitung/);
+  hang = false; await ui.poll();
+  assert.equal(ui.element('newCode').disabled, false);
+});
+
+test('the QR code carries exactly the setup payload, black on white with a quiet zone', async () => {
+  const ui = loadUi();
+  await settle();
+  const svg = ui.element('qr').innerHTML;
+  const reference = qrcode(0, 'M');
+  reference.addData(pairing.payload, 'Alphanumeric');
+  reference.make();
+  const dark = [];
+  for (let row = 0; row < reference.getModuleCount(); row++)
+    for (let col = 0; col < reference.getModuleCount(); col++)
+      if (reference.isDark(row, col)) dark.push(`M${col + 4} ${row + 4}h1v1h-1z`);
+  assert.ok(svg.includes(`<path d="${dark.join('')}" fill="#000"/>`), 'every dark module of the payload, offset by four modules');
+  assert.ok(svg.includes('<rect width="29" height="29" fill="#fff"/>'));
+});
+
+test('no QR code for a malformed payload or without the library; the digits stay', async () => {
+  for (const [payload, globals] of [['X-HM://short', { qrcode }], ['X-HM://0023isywyabcd', { qrcode }], [pairing.payload, {}]]) {
+    const ui = loadUi((path, options, fallback) => path === '/pairing' ? ok({ ...pairing, payload }) : fallback(path), globals);
+    await settle();
+    assert.equal(ui.element('qr').innerHTML, '');
+    assert.equal(ui.element('code').textContent, '111-22-333');
+  }
+});
+
+
+test('diagnostics UI is removed; web UI never polls /diagnostics', async()=>{
+ const ui=loadUi((path,options,fallback)=>path==='/diagnostics'?ok({}):fallback(path));
+ await settle();
+ assert.ok(!ui.html.includes('id="diagnostics"'));
+ assert.ok(!ui.html.includes('id="diagnostic'));
+ assert.throws(()=>ui.element('diagnostics'),/has no element #diagnostics/);
+ assert.ok(!ui.paths().includes('/diagnostics'));
+ await ui.poll();
+ assert.ok(!ui.paths().includes('/diagnostics'));
+});
+
+test('WLAN exposes the IP and a valid mDNS name in its tooltip without a popup',async()=>{
+ for(const hostname of ['supramatic-hcp-esp32-ABCDEF123456.local','<script>','',undefined]){
+  const ui=loadUi((path,options,fallback)=>path==='/status'?ok({...status,hostname}):fallback(path));
+  await settle();
+  assert.equal(ui.element('homeAddress').textContent,hostname==='supramatic-hcp-esp32-ABCDEF123456.local'?hostname:'');
+  assert.ok(ui.element('wifi').textContent.includes(status.ip));
+  await ui.fire('settingWifi:click');
+  assert.equal(ui.element('settingsDialog').open,false);
+  assert.equal(ui.element('settingWifi').hasAttribute('data-tooltip-open'),true);
+ }
+});
+
+
+test('HomeKit setup stays available without button authorization or an elapsed-time limit', async()=>{
+ let uptime=0;
+ const ui=loadUi((path,options,fallback)=>path==='/status'?ok({...status,uptime_ms:uptime}):fallback(path));
+ await settle();
+ for(const next of [300001,3600000,86400000]){
+  uptime=next;await ui.poll();
+  assert.equal(ui.element('pairing').hidden,false);
+  assert.equal(ui.element('code').textContent,pairing.code);
+  assert.match(ui.element('qr').innerHTML,/^<svg /);
+  assert.equal(ui.element('newCode').disabled,false);
+ }
+ assert.equal(ui.posts().length,0);
+ assert.doesNotMatch(ui.html,/id="(?:maintenanceStatus|lockMaintenance)"/);
+});
+
+
+
+
+
+test('OTA panel is not exposed in the home web UI', async () => {
+ const ui = loadUi();
+ await settle();
+ assert.throws(() => ui.element('otaPanel'), /no element #otaPanel/);
+ assert.throws(() => ui.element('otaUpload'), /no element #otaUpload/);
+ assert.throws(() => ui.element('otaFile'), /no element #otaFile/);
+});
+
+test('Matter: commissioned shows active state and allows unpairing via MUNPAIR', async () => {
+ let matter = 'active';
+ const ui = loadUi((path, options, fallback) => {
+  if (options.method === 'POST') { matter = 'closed'; return ok({ ok: true }); }
+  return path === '/status' ? ok({ ...status, matter }) : fallback(path);
+ });
+ await settle();
+ assert.equal(ui.element('matter').textContent, 'Verbunden');
+ assert.equal(ui.element('matterPaired').hidden, false);
+ assert.equal(ui.element('matterPairing').hidden, true);
+ assert.equal(ui.element('matterClosed').hidden, true);
+ assert.equal(ui.element('matterUnpair').disabled, false);
+ assert.equal(ui.element('matterOpen').disabled, true);
+
+ await ui.fire('settingMatter:click');
+ assert.equal(ui.posts().length,0);
+ await ui.fire('matterUnpair:click');
+ const posts = ui.posts();
+ assert.deepEqual(posts.map(c => c.path), ['/matter/unpair']);
+ assert.equal(posts[0].options.body.get('confirm'), 'MUNPAIR');
+ assert.equal(posts[0].options.body.get('token'), tokenA);
+ assert.equal(ui.element('message').textContent, '');
+ assert.equal(ui.element('matterPaired').hidden, true);
+ assert.equal(ui.element('matterClosed').hidden, false);
+});
+
+test('Matter: a closed commissioning window offers reopening instead of a dead QR code', async () => {
+ const ui = loadUi((path, options, fallback) =>
+  path === '/status'
+   ? ok({ ...status, matter: 'commissioning', matter_window_open: false })
+   : path === '/matter/pairing'
+    ? ok({ error: 'Commissioning window is closed' }, 409)
+    : fallback(path));
+ await settle();
+ assert.equal(ui.element('matterPairing').hidden, true);
+ assert.equal(ui.element('matterCode').textContent, '—');
+ assert.equal(ui.element('matterQr').innerHTML, '');
+ assert.equal(ui.element('matterClosed').hidden, false);
+ assert.equal(ui.element('matterOpen').disabled, false);
+});
+
+test('Matter: commissioning window fetches codes and displays QR', async () => {
+ const matterPairing = { code: '3497-283-9124', payload: 'MT:Y.K9042C00KA0648G00' };
+ const ui = loadUi((path, options, fallback) => {
+  if (path === '/matter/pairing') return ok(matterPairing);
+  return path === '/status'
+   ? ok({ ...status, matter: 'commissioning', matter_window_open: true })
+   : fallback(path);
+ });
+ await settle();
+ assert.deepEqual(pairingPaths(ui), ['/status', '/session', '/pairing', '/matter/pairing']);
+ assert.equal(ui.element('matter').textContent, 'Einrichtung läuft');
+ assert.equal(ui.element('matterPairing').hidden, false);
+ assert.equal(ui.element('matterCode').textContent, '3497-283-9124');
+ assert.match(ui.element('matterQr').innerHTML, /^<svg /);
+ assert.equal(ui.element('matterPaired').hidden, true);
+ assert.equal(ui.element('matterClosed').hidden, true);
+});
+
+test('Matter: closed window allows opening via MOPEN', async () => {
+ let matter = 'closed';
+ const ui = loadUi((path, options, fallback) => {
+  if (options.method === 'POST') { matter = 'commissioning'; return ok({ ok: true }); }
+  return path === '/status' ? ok({ ...status, matter }) : fallback(path);
+ });
+ await settle();
+ assert.equal(ui.element('matter').textContent, 'Nicht verbunden');
+ assert.equal(ui.element('matterClosed').hidden, false);
+ assert.equal(ui.element('matterOpen').disabled, false);
+ assert.equal(ui.element('matterUnpair').disabled, true);
+
+ await ui.fire('matterOpen:click');
+ const posts = ui.posts();
+ assert.deepEqual(posts.map(c => c.path), ['/matter/open']);
+ assert.equal(posts[0].options.body.get('confirm'), 'MOPEN');
+ assert.equal(posts[0].options.body.get('token'), tokenA);
+ assert.equal(ui.element('message').textContent, '');
+});
+
+test('tapping the door starts, stops, and reverses after observed travel', async () => {
+ const door = { ...status.door };
+ const ui = loadUi((path, options, fallback) => path === '/status' ?
+  ok({ ...status, door:{...door} }) : fallback(path));
+ await settle();
+ for(const [current,position,label,command] of [
+  ['closed',0,'Garagentor öffnen','open'],
+  ['opening',80,'Garagentor anhalten','stop'],
+  ['stopped',80,'Garagentor schließen','close'],
+  ['closing',40,'Garagentor anhalten','stop'],
+  ['stopped',40,'Garagentor öffnen','open'],
+  ['open',200,'Garagentor schließen','close']
+ ]){
+  door.state=current;door.position_200=position;
+  await ui.poll();
+  assert.equal(ui.element('doorArt').getAttribute('aria-label'),label);
+  assert.equal(ui.element('message').textContent,'');
+  await ui.fire('doorArt:pointerdown',pointer(80));
+  await ui.fire('doorArt:pointerup',pointer(82));
+  await ui.fire('doorArt:click',{detail:1});
+  assert.equal(ui.posts().at(-1).options.body.get('command'),command);
+ }
+ assert.deepEqual(ui.posts().map(post=>post.options.body.get('command')),['open','stop','close','stop','open','close']);
+ assert.equal(ui.posts()[0].options.body.get('token'),tokenA);
+ assert.doesNotMatch(ui.html,/id="(?:doorAction|doorClose|doorPct|doorHint|doorState)"/);
+});
+
+test('door supports keyboard activation and reports drive errors in the single message line', async () => {
+ const door = { ...status.door };
+ const ui = loadUi((path, options, fallback) => path === '/status' ?
+  ok({ ...status, door:{...door} }) : fallback(path));
+ await settle();
+ await ui.fire('doorArt:click',{detail:0});
+ assert.equal(ui.posts().length,1);
+ assert.equal(ui.posts()[0].options.body.get('command'),'open');
+ door.error=true;
+ await ui.poll();
+ assert.equal(ui.element('message').textContent,'Antriebsfehler');
+ assert.equal(ui.element('doorArt').disabled,true);
+ await ui.fire('doorArt:click',{detail:0});
+ assert.equal(ui.posts().length,1);
+});
+
+test('rapid light taps send one explicit target and wait for drive feedback', async () => {
+ const door = { ...status.door, light_revision:'4', light_pending:false };
+ const ui = loadUi((path, options, fallback) => {
+  if(path==='/status')return ok({...status,door:{...door}});
+  if(path==='/motion'&&options.method==='POST'){
+   door.light_revision='5';door.light_pending=true;door.light_target=true;
+   return ok({ok:true,light_revision:'5'});
+  }
+  return fallback(path);
+ });
+ await settle();
+ for(let i=0;i<3;i++)await ui.fire('doorLight:click');
+ assert.equal(ui.posts().length,0);
+ assert.equal(ui.element('doorLight').getAttribute('aria-pressed'),'false');
+ assert.equal(ui.element('doorLight').getAttribute('aria-busy'),'true');
+ await ui.expire();
+ assert.deepEqual(ui.posts().map(p=>p.options.body.get('command')),['light_on']);
+ assert.equal(ui.posts()[0].options.body.get('token'),tokenA);
+ await ui.fire('doorLight:click');
+ assert.equal(ui.posts().length,1);
+ assert.equal(ui.element('doorLight').disabled,true);
+ door.light_pending=false;door.light_target=null;door.light=true;
+ await ui.poll();
+ assert.equal(ui.element('doorLight').disabled,false);
+ assert.equal(ui.element('doorLight').getAttribute('aria-pressed'),'true');
+ assert.equal(ui.element('doorLight').getAttribute('aria-busy'),'false');
+});
+
+const pointer = (clientY, clientX = 50) => ({ pointerId:1, isPrimary:true, button:0, clientX, clientY });
+
+test('door drag previews travel and submits a single command on release in each direction', async () => {
+  for (const [state, start, end, command, pct] of [
+    ['closed', 150, 90, 'open', 0], ['open', 35, 110, 'close', 100]
+  ]) {
+    const door = { state, position_200:pct*2, light:false, error:false, age_ms:50 };
+    const ui = loadUi((path, options, fallback) => path === '/status' ?
+      ok({ ...status, bus_seen:true, door }) : fallback(path));
+    await settle();
+    const slats = ui.element('doorSlats').style;
+    const originalLift = slats.getPropertyValue('--lift');
+    await ui.fire('doorArt:pointerdown', pointer(start));
+    await ui.fire('doorArt:pointermove', pointer(end));
+    assert.notEqual(slats.getPropertyValue('--lift'), originalLift);
+    assert.equal(ui.element('message').textContent,'');
+    assert.equal(ui.posts().length, 0);
+    await ui.poll();
+    assert.notEqual(slats.getPropertyValue('--lift'), originalLift, 'poll preserves preview');
+    await ui.fire('doorArt:pointerup', pointer(end));
+    await ui.fire('doorArt:click',{detail:1});
+    assert.equal(slats.getPropertyValue('--lift'), originalLift);
+    assert.deepEqual(ui.posts().map(post => post.options.body.get('command')), [command]);
+  }
+});
+
+test('door ignores horizontal drags, cancelled pointers and motion observed during a drag', async () => {
+  let door = { state:'closed', position_200:0, light:false, error:false, age_ms:50 };
+  const ui = loadUi((path, options, fallback) => path === '/status' ?
+    ok({ ...status, bus_seen:true, door }) : fallback(path));
+  await settle();
+  for (const [eventName, event] of [
+    ['pointerup', pointer(135)], ['pointerup', pointer(112, 110)], ['pointercancel', pointer(96)]
+  ]) {
+    await ui.fire('doorArt:pointerdown', pointer(150));
+    await ui.fire('doorArt:'+eventName, event);
+  }
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  await ui.fire('doorArt:pointermove', pointer(95));
+  door = { ...door, state:'opening', position_200:30 };
+  await ui.poll();
+  await ui.fire('doorArt:pointerup', pointer(95));
+  assert.equal(ui.posts().length, 0);
+  assert.equal(ui.element('doorArt').getAttribute('aria-label'), 'Garagentor anhalten');
+});
+
+test('door requires current HCP feedback at release', async () => {
+  const door = { state:'closed', position_200:0, light:false, error:false, age_ms:50 };
+  const ui = loadUi((path, options, fallback) => path === '/status' ?
+    ok({ ...status, bus_seen:true, door:{...door} }) : fallback(path));
+  await settle();
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  door.age_ms = 2001;
+  await ui.poll();
+  await ui.fire('doorArt:pointerup', pointer(90));
+  assert.equal(ui.posts().length, 0);
+  assert.equal(ui.element('doorArt').disabled, true);
+  assert.equal(ui.element('message').textContent,'Tor nicht verfügbar');
+});
+
+test('door rechecks a released gesture after an in-flight status read', async () => {
+  const door = { state:'closed', position_200:0, light:false, error:false, age_ms:50 };
+  let nextStatus, finishRead;
+  const ui = loadUi((path, options, fallback) => path === '/status' ?
+    nextStatus ?? ok({ ...status, bus_seen:true, door }) : fallback(path));
+  await settle();
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  await ui.fire('doorArt:pointermove', pointer(90));
+  nextStatus = new Promise(resolve => { finishRead = resolve; });
+  await ui.poll();
+  await ui.fire('doorArt:pointerup', pointer(90));
+  assert.equal(ui.posts().length, 0);
+  finishRead(ok({ ...status, bus_seen:true, door:{ ...door, state:'opening' } }));
+  await settle();
+  assert.equal(ui.posts().length, 0);
+  assert.equal(ui.element('doorArt').getAttribute('aria-label'), 'Garagentor anhalten');
+});

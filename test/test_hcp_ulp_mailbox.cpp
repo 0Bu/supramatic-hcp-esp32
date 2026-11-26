@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "ulp/mailbox.hpp"
+#include "ulp/restart.hpp"
+#include "ulp/owner.hpp"
+#include "ulp/calibration.hpp"
+#include "ulp/startup.hpp"
+#include "ulp/verification.hpp"
+#include "ulp/rx_trace.hpp"
+#include <cassert>
+#include <cstdio>
+#include <initializer_list>
+#include <new>
+using namespace supramatic;
+namespace {
+constexpr uint32_t hz = 136000;
+uint64_t           stamp(uint64_t us) { return ulp::us_to_ticks(us, hz); }
+void feedback(hcp::ContinuousResponder& r, uint16_t state, uint16_t flags, uint64_t now,
+              unsigned quantity = 7) {
+    uint8_t p[27] = {
+        0, 0x10, 0x9d, 0x31, 0, static_cast<uint8_t>(quantity), static_cast<uint8_t>(quantity * 2)};
+    if (quantity > 2) hcp::put_u16(p + 11, state);
+    if (quantity > 6) hcp::put_u16(p + 19, flags);
+    const auto n = hcp::append_crc(p, 7 + quantity * 2, sizeof(p));
+    assert(r.process(p, n, nullptr, 0, now) == 0);
+}
+template <class Core> CommandPayload poll(Core& r, uint64_t now) {
+    uint8_t p[17] = {2, 0x17, 0x9c, 0xb9, 0, 8, 0x9c, 0x41, 0, 2, 4, 0x43, 3, 0, 0, 0, 0}, out[21];
+    hcp::append_crc(p, 15, sizeof(p));
+    assert(r.process(p, sizeof(p), out, sizeof(out), now) == 21);
+    return {hcp::get_u16(out + 7), hcp::get_u16(out + 9)};
+}
+struct Fixture {
+    hcp::ContinuousResponder responder;
+    ulp::State               report{};
+    ulp::Control             control{};
+    Fixture() {
+        report.control_epoch = 1;
+        control.epoch        = 1;
+        control.inhibit      = 0;
+        feedback(responder, 0x4000, 0, 1000000);
+    }
+    void renew(uint64_t now) { control.lease_until_ticks = stamp(now) + stamp(ulp::lease_us); }
+    bool deliver(uint64_t now) {
+        return ulp::consume(control, report, responder, stamp(now), now, hz, ulp::tick_ratio(hz));
+    }
+    void intent(unsigned slot, DoorCommand command, uint64_t expires) {
+        auto& i = control.intents[slot];
+        ++i.generation;
+        i.command       = static_cast<uint32_t>(command);
+        i.expires_ticks = stamp(expires);
+    }
+};
+struct AdmissionProbe {
+    bool called{};
+    void cancel_commands() {}
+    void cancel_motion() {}
+    bool submit(DoorCommand, uint64_t, uint64_t) {
+        called = true;
+        return true;
+    }
+};
+} // namespace
+int main() {
+    for (const auto external_state : {uint16_t{0x4000}, uint16_t{0x0200}}) {
+        Fixture f;
+        f.intent(0, DoorCommand::OpenTarget, 3000000);
+        f.intent(2, DoorCommand::LightOn, 4000000);
+        f.renew(1000000);
+        assert(f.deliver(1000000));
+        feedback(f.responder, external_state, 0, 1000001);
+        ulp::retire_motion(f.control);
+        assert(f.control.intents[1].command == 0 && !f.control.intents[1].expires_ticks);
+        f.renew(1000002);
+        assert(f.deliver(1000002));
+        assert(f.report.consumed[0] == f.control.intents[0].generation);
+        // Cancellation must not convert the stale goal into a physical Stop.
+        auto a = poll(f.responder, 1000003);
+        assert(a.reg2 == (external_state == 0x4000 ? 0x0800 : 0));
+        if (external_state != 0x4000) {
+            feedback(f.responder, 0x4000, 0, 1600000);
+            a = poll(f.responder, 1600001);
+            assert(a.reg2 == 0x0800); // Independent pending lamp intent is preserved.
+        }
+        f.renew(1700000);
+        assert(f.deliver(1700000));
+        assert(poll(f.responder, 1700001).reg2 == 0);
+    }
+    {
+        Fixture f;
+        f.intent(0, DoorCommand::OpenTarget, 3000000);
+        f.control.inhibit = 1;
+        f.renew(1000000);
+        assert(!f.deliver(1000000));
+        f.control.inhibit = 0;
+        assert(f.deliver(1000001));
+        assert(poll(f.responder, 1000002).reg2 == 0); // Never replay an unread inhibited slot.
+    }
+    {
+        Fixture f;
+        f.intent(0, DoorCommand::OpenTarget, 3000000);
+        f.renew(1000000);
+        assert(f.deliver(1000000));
+        assert(poll(f.responder, 1010000).reg2 == 0x0110);
+        f.intent(1, DoorCommand::Stop, 3020000);
+        f.deliver(1020000);
+        feedback(f.responder, 0x0100, 0, 1110000);
+        feedback(f.responder, 0x0100, 0, 1530000);
+        f.renew(1530000);
+        f.deliver(1530000);
+        assert(poll(f.responder, 1530000).reg2 == 0x0140);
+    }
+    {
+        Fixture f;
+        f.intent(0, DoorCommand::OpenTarget, 3000000);
+        f.renew(1000000);
+        assert(f.deliver(1000000));
+        assert(poll(f.responder, 1010000).reg2 == 0x0110);
+        feedback(f.responder, 0x0100, 0, 1070000);
+        f.intent(1, DoorCommand::Stop, 3070000);
+        f.renew(1070000);
+        f.deliver(1070000);
+        feedback(f.responder, 0x8000, 0, 1120000);
+        assert(poll(f.responder, 1130000).reg2 == 0);
+        feedback(f.responder, 0x0200, 0, 1400000);
+        f.renew(1530000);
+        f.deliver(1530000);
+        assert(poll(f.responder, 1530000).reg2 == 0); // The next travel episode owns no Stop.
+    }
+    {
+        ulp::Control control{};
+        control.intents[1].generation = UINT32_MAX;
+        ulp::retire_motion(control);
+        assert(control.intents[1].generation == 1 && !control.intents[1].expires_ticks);
+    }
+    for (unsigned slot = 0; slot < 3; ++slot)
+        for (unsigned index = 0; index < 258; ++index) {
+            const uint32_t command = index < 256 ? index : index == 256 ? 0x80000000U : 0xffffffffU;
+            ulp::Control   control{};
+            ulp::State     report{};
+            control.epoch = report.control_epoch = 1;
+            control.inhibit                      = 0;
+            control.lease_until_ticks            = stamp(1050000);
+            control.intents[slot] = {1, command, stamp(slot == 2 ? 4000000 : 3000000)};
+            AdmissionProbe probe;
+            assert(ulp::consume(control, report, probe, stamp(1000000), 1000000, hz,
+                                ulp::tick_ratio(hz)));
+            const bool valid = slot == 0
+                                   ? (command == 1 || command == 2 || command == 6 || command == 7)
+                               : slot == 1 ? command == 3
+                                           : (command == 4 || command == 5);
+            assert(probe.called ==
+                   valid); // Full slot whitelist, including every out-of-range byte.
+        }
+    for (uint32_t bit = 200; bit <= 500; ++bit) {
+        const auto limit = bit / 3;
+        assert(!ulp::timing_violation(0, limit));
+        assert(!ulp::timing_violation(limit - 1, limit));
+        assert(ulp::timing_violation(limit, limit));
+        assert(ulp::timing_violation(limit + 1, limit));
+    }
+    {
+        // Every ADU length keeps all raw bytes intact; short frames additionally
+        // preserve bounded timing in the unused RX tail, including unaligned storage.
+        for (unsigned length = 0; length <= 64; ++length) {
+            uint8_t guarded[66], packed[64]{};
+            std::memset(guarded, 0xa5, sizeof(guarded));
+            auto* rx = guarded + 1;
+            for (unsigned i = 0; i < length; ++i) {
+                ulp::trace_short_store(rx, i, i == 19 ? 70000 : 3500 + i * 37);
+                rx[i] = static_cast<uint8_t>(i ^ 0x57);
+            }
+            assert(guarded[0] == 0xa5 && guarded[65] == 0xa5);
+            for (unsigned i = 0; i < length; ++i) assert(rx[i] == (i ^ 0x57));
+            std::memcpy(packed, rx, sizeof(packed));
+            const auto count = ulp::trace_short_count(length);
+            assert(count == (length > 1 && length <= 32 ? length - 1 : 0));
+            for (unsigned i = 0; i < count; ++i)
+                assert(ulp::trace_short_read(packed, length, count, i) ==
+                       (i == 18 ? 65280 : (3500 + (i + 1) * 37) / 256 * 256));
+            assert(ulp::trace_short_read(packed, length, count, count) == 0);
+            assert(ulp::trace_short_read(packed, length, count + 1, 0) == 0);
+        }
+        assert(ulp::trace_short_read(nullptr, 64, 20, 0) == 0);
+    }
+    {
+        static_assert(sizeof(ulp::Control) == 80 && offsetof(ulp::Control, trace_enabled) == 28);
+        Fixture f;
+        f.control.trace_enabled = 1;
+        f.renew(1000000);
+        assert(f.deliver(1000000) && !f.report.inhibited);
+        f.control.trace_enabled = 0;
+        f.renew(1000001);
+        assert(f.deliver(1000001) && !f.report.inhibited);
+    }
+    {
+        // The bootstrap suffix is opaque. After any accepted RTU traffic the
+        // same bytes remain a CRC failure, including across main-CPU restarts.
+        const uint8_t captured[] = {2,  '0', '1', '2', '3', 'A', 'B', 'C', 'D', 3,
+                                    10, 1,   1,   1,   1,   1,   1,   1,   1,   0x17};
+        assert(ulp::quarantine_startup(captured, sizeof(captured), 0));
+        assert(!ulp::quarantine_startup(captured, sizeof(captured), ulp::rtu_started));
+        assert(hcp::crc16(captured, sizeof(captured)) == 0x4ebb);
+        hcp::ContinuousResponder r;
+        uint8_t                  reply[21];
+        std::memset(reply, 0xa5, sizeof(reply));
+        assert(r.process(captured, sizeof(captured), reply, sizeof(reply), 1) == 0);
+        assert(r.counters().crc_errors == 1);
+        for (auto v : reply) assert(v == 0xa5);
+        assert(ulp::trace_bound16(65534) == 65534);
+        assert(ulp::trace_bound16(65535) == 65535);
+        assert(ulp::trace_bound16(70000) == 65535);
+        const uint32_t previous = 0xfffff000U;
+        assert(ulp::trace_start_delta(previous + 4000, previous + 3520, 3520) == 4000);
+        assert(ulp::trace_start_delta(4000, 3520, 3520) == 4000);
+    }
+    for (const bool cold : {false, true}) {
+        for (const uint32_t size : {1U, 31U, 32U, 33U, 1615U}) {
+            for (const unsigned fail_update : {0U, 1U, UINT32_MAX}) {
+                uint32_t   read_words = 0, completed = 0, updates = 0, yields = 0;
+                const auto error = ulp::hash_code_words(
+                    size, cold,
+                    [&](uint32_t at) {
+                        assert(at == read_words++ && at < size);
+                        return at ^ 0xa5a5a5a5U;
+                    },
+                    [&](const uint32_t* words, size_t bytes) {
+                        assert(bytes && bytes % 4 == 0 && bytes <= (cold ? 128U : 4U));
+                        for (size_t i = 0; i < bytes / 4; ++i)
+                            assert(words[i] == ((completed + i) ^ 0xa5a5a5a5U));
+                        return updates++ == fail_update ? -17 : 0;
+                    },
+                    [&] { ++yields; }, completed);
+                assert(yields == updates);
+                if (error) {
+                    assert(error == -17 && updates == fail_update + 1 && completed < size);
+                    assert(read_words > completed && read_words - completed <= (cold ? 32U : 1U));
+                } else {
+                    assert(read_words == size && completed == size);
+                    assert(yields == (cold ? (size + 31U) / 32U : size));
+                }
+            }
+        }
+    }
+    {
+        // RTC_NOINIT storage is default-initialized again by C++ startup. Retained
+        // bytes must survive that initialization before OTA consumes the receipt.
+        alignas(ulp::CpuRetention) unsigned char retained[sizeof(ulp::CpuRetention)];
+        std::memset(retained, 0xa5, sizeof(retained));
+        auto* record = new (retained) ulp::CpuRetention;
+        for (const auto byte : retained) assert(byte == 0xa5);
+        record->~CpuRetention();
+    }
+    {
+        uint8_t probe[] = {2, '0', '1', '2', '3', 'A', 'B', 'C', 'D', 3, 10, 1, 1, 1};
+        for (unsigned n = 0; n < 10; ++n) assert(!ulp::quarantine_startup(probe, n, 0));
+        assert(!ulp::quarantine_startup(nullptr, sizeof(probe), 0));
+        for (unsigned n = 10; n <= sizeof(probe); ++n) {
+            assert(ulp::quarantine_startup(probe, n, 0));
+            assert(!ulp::quarantine_startup(probe, n, ulp::rtu_started));
+        }
+        for (unsigned i = 0; i <= 10; ++i) {
+            probe[i] ^= 0x80;
+            assert(!ulp::quarantine_startup(probe, sizeof(probe), 0));
+            probe[i] ^= 0x80;
+        }
+        Fixture f;
+        assert(f.responder.submit(DoorCommand::Open, 1000000));
+        if (ulp::quarantine_startup(probe, 10, 0)) f.responder.invalidate_feedback();
+        assert(!f.responder.snapshot().state_valid && !f.responder.snapshot().obstruction_valid);
+        assert(poll(f.responder, 1000001).reg2 == 0);
+    }
+    {
+        uint8_t probe[65] = {2, '0', '1', '2', '3', 'A', 'B', 'C', 'D', 3, 10};
+        for (unsigned suffix = 0; suffix < 256; ++suffix) {
+            std::memset(probe + 11, suffix, sizeof(probe) - 11);
+            for (unsigned n = 11; n <= 64; ++n) {
+                assert(ulp::quarantine_startup(probe, n, 0));
+                assert(!ulp::quarantine_startup(probe, n, ulp::rtu_started));
+            }
+        }
+        assert(!ulp::quarantine_startup(probe, sizeof(probe), 0));
+        uint8_t    request[17] = {2, 0x17, 0x9c, 0xb9, 0, 8, 0x9c, 0x41, 0, 2, 4, 0x43, 3};
+        const auto n           = hcp::append_crc(request, 15, sizeof(request));
+        assert(!ulp::quarantine_startup(request, n, 0));
+        request[n - 1] ^= 1;
+        assert(!ulp::quarantine_startup(request, n, 0));
+        // Optional startup detail cannot replace a true CRC capture. A later
+        // CRC does replace startup detail even after Syslog has been disabled.
+        assert(!ulp::capture_needed(0, true, false));
+        assert(ulp::capture_needed(0, true, true));
+        assert(ulp::capture_needed(0, false, false));
+        assert(!ulp::capture_needed(ulp::capture_frozen, true, true));
+        assert(!ulp::capture_needed(ulp::capture_frozen, false, true));
+        assert(ulp::capture_needed(ulp::capture_frozen | ulp::capture_startup, false, false));
+        assert(!ulp::capture_needed(ulp::capture_frozen | ulp::capture_startup, true, true));
+    }
+    {
+        constexpr uint32_t slow = 160000, fast = 18600000;
+        assert(ulp::calibrated_fast_hz(100, 100 + fast / 10, 9000000, 9016000, slow) == fast);
+        const uint32_t before = 0xffff0000U, after = before + fast / 10;
+        assert(ulp::calibrated_fast_hz(before, after, 9000000, 9016000, slow) == fast);
+        assert(!ulp::calibrated_fast_hz(100, 100, 9000000, 9016000, slow));
+        assert(!ulp::calibrated_fast_hz(100, 101, 9000000, 9000000, slow));
+        assert(!ulp::calibrated_fast_hz(100, 101, 9000000, 8999999, slow));
+        assert(!ulp::calibrated_fast_hz(100, 101, 9000000, 9016000, 99999));
+        assert(!ulp::calibrated_fast_hz(100, 101, 9000000, 9016000, 200001));
+        assert(!ulp::calibrated_fast_hz(100, 101, 9000000, 9000001, slow));
+        assert(!ulp::calibrated_fast_hz(100, 101, 9000000, 9080001, slow));
+        assert(!ulp::calibrated_fast_hz(0, 1199999, 9000000, 9016000, slow));
+        assert(!ulp::calibrated_fast_hz(0, 2400001, 9000000, 9016000, slow));
+    }
+    {
+        Fixture           f;
+        GarageObservation o{f.responder.snapshot(), true, 1000000};
+        o.transport.ulp               = {true, true, 7, 1, 322};
+        o.transport.ulp.control_epoch = 1;
+        assert(!ulp::restart_ready(o, 1000000)); // Broadcast alone is not a polled bus.
+        (void)poll(f.responder, 1000000);
+        o.garage                       = f.responder.snapshot();
+        o.counters                     = f.responder.counters();
+        o.transport.ulp.last_status_us = 1000000;
+        assert(ulp::restart_ready(o, 1000000));
+        assert(!ulp::restart_ready(o, 1500001));
+        o.transport.ulp.rx_timing_errors = 1;
+        assert(!ulp::restart_ready(o, 1000000));
+        o.transport.ulp.rx_timing_errors = 0;
+        o.garage.state                   = DoorState::Closing;
+        assert(!ulp::restart_ready(o, 1000000));
+        uint8_t             elf[32]{};
+        ulp::RestartReceipt r{};
+        r.magic  = 0x55525031;
+        r.nonce  = 123;
+        r.cookie = 7;
+        r.check  = ulp::restart_check(r);
+        assert(ulp::restart_valid(r, elf));
+        ++r.nonce;
+        assert(!ulp::restart_valid(r, elf));
+        --r.nonce;
+        elf[31] = 1;
+        assert(!ulp::restart_valid(r, elf));
+    }
+    {
+        bool valid = true;
+        assert(ulp::mapped_time(900, 1000, 200, valid) == 100 && valid);
+        assert(ulp::mapped_time(900, 1100, 200, valid) == 0 && valid);
+        assert(ulp::mapped_time(900, 1101, 200, valid) == 0 && !valid);
+        valid = true;
+        assert(ulp::mapped_time(1001, 1000, 200, valid) == 0 && !valid);
+        valid = true;
+        assert(ulp::mapped_time(900, 1000, 50, valid) == 0 && !valid);
+        // A report retained across a reboot cannot become fresh just by being read.
+        valid = true;
+        assert(ulp::mapped_time(1000000, 2000000, 500000, valid) == 0 && !valid);
+        assert(ulp::mapped_time(2000000, 2000000, 500000, valid) == 0 && !valid);
+    }
+    uint64_t random = 0x9e3779b97f4a7c15ULL;
+    for (unsigned i = 0; i < 20000; ++i) {
+        random                = random * 6364136223846793005ULL + 1;
+        const uint32_t rate   = 100000U + static_cast<uint32_t>(random % 100001U);
+        const uint64_t origin = random & 0xffffffffffffULL;
+        const uint64_t delta  = random % (3U * rate + 1U);
+        const auto     ratio  = ulp::tick_ratio(rate);
+        const uint64_t elapsed =
+            ulp::fixed_ticks_to_us(origin + delta, ratio) - ulp::fixed_ticks_to_us(origin, ratio);
+        // Compare against the exact rational duration, without rounding the
+        // reference down to another integer microsecond first.
+        const uint64_t measured = elapsed * rate, exact = delta * 1000000ULL;
+        assert(measured >= exact ? measured - exact < 2U * rate : exact - measured < 2U * rate);
+    }
+    for (uint64_t v : {0ULL, 1ULL, 999999ULL, 1000000ULL, 0x100000000ULL}) {
+        assert(ulp::ticks_to_us(stamp(v), hz) >= v);
+        assert(ulp::ticks_to_us(stamp(v), hz) - v < 8);
+    }
+    {
+        Fixture f;
+        f.renew(1000000);
+        f.intent(0, DoorCommand::Open, 3000000);
+        assert(f.deliver(1000000));
+        assert(poll(f.responder, 1000000).reg2 == 0x0110);
+        f.renew(1010000);
+        assert(f.deliver(1010000));
+        assert(poll(f.responder, 1010000).reg2 == 0);
+        assert(f.report.consumed[0] == 1);
+    }
+    {
+        Fixture f;
+        f.renew(1000000);
+        f.intent(0, DoorCommand::Open, 3000000);
+        assert(f.deliver(1000000));
+        assert(!f.deliver(1100001)); // Main stopped refreshing its short lease.
+        assert(poll(f.responder, 1100001).reg2 == 0);
+        f.renew(1110000);
+        assert(f.deliver(1110000));
+        assert(poll(f.responder, 1110000).reg2 == 0); // Same consumed ticket cannot replay.
+    }
+    {
+        Fixture f;
+        f.renew(1000000);
+        f.intent(0, DoorCommand::Open, 3000000);
+        assert(f.deliver(1000000));
+        f.control.epoch = 2;
+        f.renew(1010000);
+        assert(f.deliver(1010000));
+        assert(poll(f.responder, 1010000).reg2 == 0); // New main epoch retires all old slots.
+    }
+    {
+        Fixture f;
+        feedback(f.responder, 0x0100, 0, 1000000);
+        f.renew(1000000);
+        f.intent(0, DoorCommand::Close, 3000000);
+        f.intent(1, DoorCommand::Stop, 3000000);
+        assert(f.deliver(1000000));
+        assert(poll(f.responder, 1000000).reg2 == 0x0140);
+        f.renew(1010000);
+        assert(f.deliver(1010000));
+        assert(poll(f.responder, 1010000).reg2 == 0);
+        assert(f.report.consumed[0] == 1); // Stop retired the queued opposite goal.
+    }
+    for (unsigned bad = 0; bad < 6; ++bad) {
+        Fixture f;
+        f.renew(1000000);
+        f.intent(0, DoorCommand::Open, 3000000);
+        if (bad == 0) f.control.inhibit = 1;
+        if (bad == 1) f.control.intents[0].expires_ticks = stamp(1000000);
+        if (bad == 2) f.control.intents[0].expires_ticks = stamp(3000000) + 1;
+        if (bad == 3) f.control.intents[0].command = static_cast<uint32_t>(DoorCommand::LightOn);
+        if (bad == 4) feedback(f.responder, 0x4000, 0x3000, 1000000);
+        if (bad == 5)
+            feedback(f.responder, 0x4000, 0, 1000000, 3); // No current actuator-error feedback.
+        (void)f.deliver(1000000);
+        assert(poll(f.responder, 1000000).reg2 == 0);
+    }
+    for (bool opening : {false, true}) {
+        Fixture    f;
+        const auto next = opening ? DoorCommand::Close : DoorCommand::Open;
+        feedback(f.responder, opening ? 0x0100 : 0x0200, 0, 1000000);
+        f.intent(0, next, 3000000); // Main queued this before the fault, not yet consumed.
+        feedback(f.responder, 0, 0x1000, 1100000);
+        f.renew(1200000);
+        assert(f.deliver(1200000));
+        assert(poll(f.responder, 1200000).reg2 == 0); // Old goal cannot recover the fault.
+        f.intent(0, next, 3300000);                   // A NEW request at 1.3 s.
+        f.renew(1300000);
+        assert(f.deliver(1300000));
+        assert(poll(f.responder, 1300000).reg2 == 0); // Settle before a direction command.
+        feedback(f.responder, 0, 0x1000, 2200000);
+        f.renew(2200000);
+        assert(f.deliver(2200000));
+        assert(poll(f.responder, 2200000).reg2 == (opening ? 0x0120 : 0x0110));
+        f.renew(2210000);
+        assert(f.deliver(2210000));
+        assert(poll(f.responder, 2210000).reg2 == 0); // Neither the ticket nor the fault retries.
+        GarageObservation o;
+        o.responder_ready       = true;
+        o.published_us          = 2210000;
+        o.garage                = f.responder.snapshot();
+        o.transport.ulp.enabled = true;
+        assert(!ulp::restart_ready(o, 2210000)); // Command recovery is not OTA proof.
+    }
+    {
+        Fixture f;
+        f.renew(1000000);
+        f.intent(2, DoorCommand::LightOn, 4000000);
+        assert(f.deliver(1000000));
+        auto word = poll(f.responder, 1000000);
+        assert(word.reg2 == 0x0800 && word.reg3 == 0x0200);
+        f.intent(2, DoorCommand::LightOn, 4000000);
+        f.renew(1010000);
+        assert(f.deliver(1010000));
+        assert(poll(f.responder, 1010000).reg2 ==
+               0); // A duplicate user request is not a toggle retry.
+        assert(!f.responder.snapshot().obstruction_valid);
+    }
+    for (bool opening : {false, true}) {
+        Fixture f;
+        feedback(f.responder, opening ? 0x0100 : 0x0200, 0, 1000000);
+        f.intent(1, DoorCommand::Stop, 3000000);
+        f.renew(1000000);
+        assert(f.deliver(1000000));
+        assert(poll(f.responder, 1000000).reg2 == 0x0140);
+        feedback(f.responder, 0, 0, 1100000);
+        const auto target = opening ? DoorCommand::CloseTarget : DoorCommand::OpenTarget;
+        f.intent(0, target, 3000000); // Same parent deadline, not a new/retried request.
+        f.renew(2100000);
+        assert(f.deliver(2100000));
+        assert(poll(f.responder, 2100000).reg2 == (opening ? 0x0120 : 0x0110));
+        assert(poll(f.responder, 2110000).reg2 == 0);
+        feedback(f.responder, 0, 0x1000, 2200000);
+        f.intent(0, target, 3000000); // A fault, unlike a commanded stop, retires the parent.
+        f.renew(2300000);
+        assert(f.deliver(2300000));
+        assert(poll(f.responder, 2300000).reg2 == 0);
+        f.intent(0, target, 4300000); // Fresh explicit recovery after the fault.
+        f.renew(2310000);
+        assert(f.deliver(2310000));
+        assert(poll(f.responder, 2310000).reg2 == 0);
+        feedback(f.responder, 0, 0x1000, 3300000);
+        assert(poll(f.responder, 3300000).reg2 == (opening ? 0x0120 : 0x0110));
+    }
+    std::puts("ULP IPC: lease expiry, epoch retirement, priority stop, one-shot pulses and LP "
+              "feedback admission passed");
+}

@@ -1,0 +1,27 @@
+name: Firmware bug
+description: Report a reproducible firmware problem using sanitized evidence.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove Wi-Fi names, passwords, IP/MAC addresses, pairing codes and
+        QR images, serial numbers, local paths and account names.
+        Do not attach raw captures, backups, core dumps or signing material.
+  - type: input
+    id: version
+    attributes:
+      label: Firmware version and board
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction and expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Observed behavior and sanitized diagnostics
+    validations:
+      required: true

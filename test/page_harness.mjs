@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Runs a delivered device page's script in a DOM/fetch adapter, following Tesla web_ui_http.test.mjs.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+export const ok = data => ({ ok: true, status: 200, json: async () => data });
+export const rejected = (status, message) => ({ ok: false, status, json: async () => ({ message }) });
+export const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+export function readPage(name) {
+  const html = fs.readFileSync(new URL(`../main/www/${name}`, import.meta.url), 'utf8');
+  return { html, source: html.match(/<script>([\s\S]*?)<\/script>/)[1] };
+}
+
+// defaultResponse(path) answers every fetch the handler does not take over; `globals` adds what
+// other scripts of the page would define.
+export function loadPage(name, defaultResponse, handler, globals = {}) {
+  const { html, source } = readPage(name);
+  const markup = new Map();
+  for (const [, attributes, id] of html.matchAll(/<\w+\s([^>]*?\bid="([^"]+)"[^>]*)>/g))
+    markup.set(id, { disabled: /\bdisabled\b/.test(attributes), hidden: /\bhidden\b/.test(attributes) });
+  const elements = new Map(), listeners = new Map(), timers = new Map(), intervals = [], calls = [];
+  let sequence = 0, document;
+  const element = id => {
+    assert.ok(markup.has(id), `${name} has no element #${id}`);
+    if (!elements.has(id)) {
+      const attributes = new Map(), style = new Map(), pointers = new Set();
+      elements.set(id, {
+        value: '', textContent: '', open: false, ...markup.get(id),
+        style: { getPropertyValue: key => style.get(key), setProperty: (key, value) => style.set(key, value) },
+        addEventListener(event, fn) { listeners.set(id + ':' + event, fn); },
+        hasAttribute(key) { return attributes.has(key); },
+        getAttribute(key) { return attributes.get(key) ?? null; },
+        setAttribute(key, value) { attributes.set(key, value); },
+        removeAttribute(key) { attributes.delete(key); },
+        focus() { document.activeElement = this; listeners.get(id + ':focus')?.(); },
+        select() {},
+        showModal() { this.open = true; },
+        close() { this.open = false; listeners.get(id + ':close')?.(); },
+        getBoundingClientRect() { return { height: 184 }; },
+        setPointerCapture(pointer) { pointers.add(pointer); },
+        releasePointerCapture(pointer) { pointers.delete(pointer); },
+        hasPointerCapture(pointer) { return pointers.has(pointer); }
+      });
+    }
+    return elements.get(id);
+  };
+  document = { hidden: false, activeElement: null, getElementById: element,
+    addEventListener(event, fn) { listeners.set('document:' + event, fn); } };
+  const context = {
+    document,
+    window: { matchMedia: () => ({ matches: false }),
+      addEventListener(event, fn) { listeners.set('window:' + event, fn); } },
+    fetch: async (path, options) => {
+      calls.push({ path, options });
+      return handler ? handler(path, options, defaultResponse) : defaultResponse(path);
+    },
+    setTimeout(fn, ms) { assert.ok([250,300,10000,330000].includes(ms)); timers.set(++sequence, fn); return sequence; },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval(fn, ms) { assert.equal(ms, 3000); intervals.push(fn); },
+    AbortController, TextEncoder, URLSearchParams, performance, ...globals
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context, { filename: `main/www/${name}` });
+  return { html, element, calls, timers,
+    async poll() { await intervals[0](); await settle(); },
+    async fire(key, properties = {}) {
+      listeners.get(key)({ preventDefault() {}, ...properties });
+      await settle();
+    },
+    async expire() { for (const fn of [...timers.values()]) fn(); await settle(); },
+    paths() { return calls.map(c => c.path); },
+    posts() { return calls.filter(c => c.options.method === 'POST'); }
+  };
+}

@@ -1,0 +1,21 @@
+menu "supramatic-hcp-esp32"
+config SUPRAMATIC_HCP_RESPONDER
+    bool "HCP responder (neutral without a smart-home adapter)"
+    default y
+config SUPRAMATIC_HOMEKIT
+    bool "Native HomeKit garage status and control"
+    default n
+    depends on SUPRAMATIC_HCP_RESPONDER
+    help
+        HCP starts before NVS and network. Unknown and stale values return HAP
+        errors instead of cached end positions. Commands require fresh drive
+        feedback and are executed only by the HCP bus owner on matching polls.
+config SUPRAMATIC_MATTER_SETUP
+    bool "Matter Wi-Fi commissioning followed by native HomeKit"
+    default n
+    depends on SUPRAMATIC_HOMEKIT
+    help
+        Matter/BLE commissions Wi-Fi and remains a permanent OnOff accessory
+        for the drive lamp. Native HomeKit exposes GarageDoorOpener status and
+        open/close targets. Both adapters use the sole HCP owner.
+endmenu

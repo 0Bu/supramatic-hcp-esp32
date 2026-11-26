@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+objects=()
+baselines=()
+full_history=false
+while read -r local_ref local_oid remote_ref remote_oid; do
+    [[ "$local_oid" =~ ^0+$ ]] && continue
+    [[ "$local_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || exit 2
+    objects+=("$local_oid")
+    # Only a branch tip supplied by this remote is a trusted exclusion.
+    if [[ "$remote_ref" == refs/heads/* && "$remote_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] &&
+        [[ "${#remote_oid}" == "${#local_oid}" ]] &&
+        git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
+        baselines+=(--exclude "$remote_oid")
+    else
+        full_history=true
+    fi
+done
+if (( ${#objects[@]} )); then
+    args=(--history "${objects[@]}" --show-paths)
+    if ! "$full_history"; then
+        args+=("${baselines[@]}")
+    fi
+    exec python3 scripts/check-publication.py "${args[@]}"
+fi

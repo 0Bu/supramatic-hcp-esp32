@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "name": "esp-homekit-sdk",
+      "version": "4.0",
+      "commit": "676fabac4a4a05184be020611cb069faa0016411",
+      "url": "https://codeload.github.com/espressif/esp-homekit-sdk/tar.gz/676fabac4a4a05184be020611cb069faa0016411",
+      "sha256": "35c1fa466739d5882acc84b3b20b4dab82b485f14d381c716783cc679c269775"
+    }
+  ],
+  "managed": {
+    "espressif/mdns": "1.12.0",
+    "espressif/libsodium": "1.0.20~1",
+    "espressif/jsmn": "1.1.0",
+    "espressif/json_generator": "1.1.2",
+    "espressif/json_parser": "1.0.3"
+  },
+  "managed_hashes": {
+    "espressif/mdns": "3ba256ac95e07c274be53cbd73f06cb846c403b61e8fbdf1be57bdb79db7a63e",
+    "espressif/libsodium": "f6e982479a2389cb6868e8fb761cf23aba6c355a8090b3e906299807775f58a3",
+    "espressif/jsmn": "d80350c41bbaa827c98a25b6072df00884e72f54885996fab4a4f0aebce6b6c3",
+    "espressif/json_generator": "45033e1c199b13f1c8c1b544fb7d4e2df6a8e3071ebdcb1b22582b61a7974ff2",
+    "espressif/json_parser": "d74b81729ad06ec11ff5eb5b1b0d7df1d00e6027fc11471f4b139c70dcf1b1e4"
+  },
+  "protocol_reference": {
+    "repo": "https://github.com/esphome/esphome",
+    "commit": "fd902a646ac2b0cfa5650edc1b2d16740135f009",
+    "path": "esphome/components/hoermann_hcp/hoermann_hcp.cpp"
+  },
+  "matter": {
+    "esp_matter_commit": "33b042e85360dd7a352167a6cba204f7087eba67",
+    "chip_commit": "efefc94fee39d8d1fbbc3c27b9d7fc9025095887",
+    "managed": {
+      "espressif/cjson": "1.7.19~2",
+      "espressif/esp_delta_ota": "1.1.4",
+      "espressif/esp_encrypted_img": "2.7.0",
+      "espressif/esp_secure_cert_mgr": "2.9.3",
+      "espressif/libsodium": "1.0.20~1",
+      "espressif/mdns": "1.12.0",
+      "espressif/jsmn": "1.1.0",
+      "espressif/json_generator": "1.1.2",
+      "espressif/json_parser": "1.0.3"
+    },
+    "managed_hashes": {
+      "espressif/cjson": "e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469",
+      "espressif/esp_delta_ota": "147161b602ef51e9f6649eb6d90c4d4ac3c94228cb264fa0e68be7877180462d",
+      "espressif/esp_encrypted_img": "a3d20984246263bf8f3fabb0cf5ced72e1499dcc0073fc7334646c0882fd1b3c",
+      "espressif/esp_secure_cert_mgr": "0b83e150f48d6839f0a0a8753850be55a51cc298cfca7658f21d355d5f41dd67",
+      "espressif/libsodium": "f6e982479a2389cb6868e8fb761cf23aba6c355a8090b3e906299807775f58a3",
+      "espressif/mdns": "3ba256ac95e07c274be53cbd73f06cb846c403b61e8fbdf1be57bdb79db7a63e",
+      "espressif/jsmn": "d80350c41bbaa827c98a25b6072df00884e72f54885996fab4a4f0aebce6b6c3",
+      "espressif/json_generator": "45033e1c199b13f1c8c1b544fb7d4e2df6a8e3071ebdcb1b22582b61a7974ff2",
+      "espressif/json_parser": "d74b81729ad06ec11ff5eb5b1b0d7df1d00e6027fc11471f4b139c70dcf1b1e4"
+    }
+  }
+}

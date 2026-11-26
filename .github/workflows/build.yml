@@ -1,0 +1,85 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  workflow_dispatch:
+
+# Keep every main build; no publication exists in this project phase.
+concurrency:
+  group: build-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.run_id) || github.ref }}
+  queue: max
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mechanical_gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the source snapshot for private data
+        run: python3 scripts/check-publication.py --index
+      - name: Fetch exact sources for dependency and runtime checks
+        run: python3 scripts/fetch-components.py
+      - name: Source, partition and workflow contracts
+        run: scripts/run-contract-tests.sh
+      - name: Install pinned C++ formatter
+        run: |
+          if ! command -v clang-format-18 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-format-18
+          fi
+      - name: First-party C++ formatting
+        env:
+          CLANG_FORMAT: clang-format-18
+        run: scripts/run-format-check.sh
+      - name: Pure production logic and deterministic hostile inputs
+        run: scripts/run-mock-tests.sh
+      - name: Node.js for the delivered UI tests
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Production-unit runtime adapters and Matter setup
+        run: scripts/run-runtime-integration-tests.sh
+      - name: Memory safety with ASan, UBSan and leak detection
+        run: scripts/run-sanitizer-tests.sh
+
+  compile_esp32s3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch exact dependency sources
+        run: python3 scripts/fetch-components.py
+      - name: Compile ESP32-S3 bus-only and combined HomeKit status profiles
+        run: scripts/idf-docker.sh scripts/ci-build-all.sh
+      - name: Compile AtomS3 Lite Matter-to-HomeKit setup
+        run: scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter
+      - name: Compile ULP and verify authenticated bridge import with a disposable key
+        run: bash scripts/ci-build-ulp-bridge.sh
+
+  build:
+    # Keep the required check name and reject skipped, failed and cancelled jobs.
+    needs: [mechanical_gates, compile_esp32s3]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require host and firmware checks
+        env:
+          MECHANICAL_RESULT: ${{ needs.mechanical_gates.result }}
+          COMPILE_RESULT: ${{ needs.compile_esp32s3.result }}
+        run: test "$MECHANICAL_RESULT" = success && test "$COMPILE_RESULT" = success
+
+# No signing secret, publishing permission, cache write, Pages or device access.

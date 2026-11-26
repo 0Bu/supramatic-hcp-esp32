@@ -1,0 +1,141 @@
+"""Exercise OTA client recovery through actual HTTP on loopback."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import threading
+import unittest
+from unittest.mock import Mock, call, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('deploy_ota', ROOT / 'scripts/deploy-ota.py')
+ota = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = ota
+spec.loader.exec_module(ota)
+
+
+class ClientFlow(unittest.TestCase):
+    def test_transient_management_busy_waits_for_admission(self):
+        receiver = Mock()
+        ready = {'busy': False, 'pending_verify': False, 'development_ota': True,
+                 'update_blocked': ''}
+        receiver.get.side_effect = [{**ready, 'development_ota': False, 'update_blocked': reason}
+                                    for reason in ('update_busy', 'ulp_crc_observation_incomplete',
+                                                   'update_health')] + [ready]
+        with patch.object(ota.time, 'sleep'):
+            ota.qualify(receiver)
+        self.assertEqual(receiver.get.call_args_list, [call('/ota/status')] * 4)
+        receiver.post.assert_not_called()
+
+    def test_retry_requires_receiver_proof_and_rollback_requires_explicit_new_attempt(self):
+        origin = {'version': '0.7.49-dev', 'elf_sha256': '1' * 64, 'slot': 'ota_0'}
+        second = {'version': '0.7.50-dev', 'elf_sha256': '2' * 64, 'slot': 'ota_1'}
+        third = {'version': '0.7.51-dev', 'elf_sha256': '3' * 64, 'slot': 'ota_0'}
+        transfers = []
+        qualification = []
+        restart = {"nonce": 0, "software_reset_observed": False}
+        flash = {"nonce": 0, "state": 0, "recoverable": False}
+        current = origin
+        guard = {}
+        failure = ''
+        phase = 'ready'
+        token = 'a' * 32
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, http, item):
+                body = json.dumps(item).encode()
+                self.send_response(http)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                routes = {
+                    '/session': {'token': token},
+                    '/diagnostics': current,
+                    '/debug/ulp': restart,
+                    '/debug/ulp/flash': flash,
+                    '/ota/status': {'slot': current['slot'], 'busy': False,
+                                    'pending_verify': False, 'boot_confirmed': True,
+                                    'phase': phase, 'update_blocked': failure,
+                                    'development_ota': not failure, 'hcp_guard': guard},
+                }
+                self.reply(200 if self.path in routes else 404, routes.get(self.path, {}))
+
+            def do_POST(self):
+                nonlocal current, guard, failure, phase
+                if self.headers.get('X-Setup-Token') != token:
+                    self.reply(403, {'message': 'unauthorized'})
+                    return
+                ticket = int(self.headers['X-ULP-Nonce'], 16)
+                if self.path == '/debug/ulp/restart':
+                    qualification.append(('RESTART', ticket))
+                    restart.update(nonce=ticket, software_reset_observed=True)
+                    self.reply(202, {'message': 'restart scheduled'})
+                    return
+                if self.path == '/debug/ulp/flash':
+                    operation = self.headers['X-Confirm-ULP-Flash']
+                    qualification.append((operation, ticket))
+                    if operation == 'FLASH':
+                        flash.update(nonce=ticket, state=7, error=5, recoverable=True)
+                    elif operation == 'RECOVER' and flash['recoverable'] and ticket != flash['nonce']:
+                        flash.update(nonce=ticket, state=6, restored=True, error=0, recoverable=False)
+                        failure = ''
+                    else:
+                        self.reply(409, {'message': 'wrong flash request'})
+                        return
+                    self.reply(202, {'message': 'flash test queued'})
+                    return
+                if self.path != '/ota':
+                    self.reply(404, {'message': 'unknown route'})
+                    return
+                payload = self.rfile.read(int(self.headers['Content-Length']))
+                transfers.append((ticket, payload))
+                guard = {'nonce': ticket, 'retryable': False}
+                if len(transfers) == 1:
+                    phase = 'rejected'
+                    guard['retryable'] = True
+                    self.close_connection = True
+                elif len(transfers) == 3:
+                    phase = 'ready'
+                    failure = 'ulp_previous_attempt_failed'
+                    self.reply(202, {'message': 'staged'})
+                else:
+                    current = second if payload == b'first image' else third
+                    phase = 'confirmed'
+                    self.reply(202, {'message': 'staged'})
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                device = ota.Device(f'http://127.0.0.1:{server.server_port}')
+                first_bundle = ota.Bundle(second, b'first image')
+                final_bundle = ota.Bundle(third, b'second image')
+                ota.deploy(device, first_bundle, origin)
+                self.assertEqual(len(transfers), 2)
+                self.assertNotEqual(transfers[0][0], transfers[1][0])
+                self.assertEqual(device.get('/diagnostics'), second)
+                with self.assertRaisesRegex(ota.DeploymentError, 'ulp_previous_attempt_failed'):
+                    ota.deploy(device, final_bundle, second)
+                self.assertEqual(len(transfers), 3)
+                self.assertEqual(device.get('/diagnostics'), second)
+                with patch.object(ota.time, 'sleep', side_effect=AssertionError('state not observed')):
+                    ota.deploy(device, final_bundle, second)
+                self.assertEqual([operation for operation, _ in qualification],
+                                 ['RESTART', 'FLASH', 'RECOVER'])
+                self.assertEqual(len({ticket for _, ticket in qualification}), 3)
+                self.assertEqual(device.get('/diagnostics'), third)
+                self.assertEqual([p for _, p in transfers],
+                                 [b'first image', b'first image', b'second image', b'second image'])
+            finally:
+                server.shutdown()
+                worker.join()
+
+
+if __name__ == '__main__':
+    unittest.main()

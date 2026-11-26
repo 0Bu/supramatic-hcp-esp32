@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Actual provisioning owner and setup-code response against SDK adapters; no NVS or HAP proof.
+#include "logic/setup_config.hpp"
+#include "logic/light_target.hpp"
+#include "logic/setup_form.hpp"
+#include "logic/lan_session.hpp"
+#include "logic/network_watch.hpp"
+#include "logic/mcp.hpp"
+#include "board_profile.hpp"
+#include "matter_setup.hpp"
+#include "ota.hpp"
+#include "syslog.hpp"
+#include "diagnostics.hpp"
+#include "logic/wifi_rollback.hpp"
+#include "esp_http_server.h"
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+struct FakeAppDescription {
+    char version[32] = "0.3.8-dev";
+} app_description;
+const FakeAppDescription* esp_app_get_description() { return &app_description; }
+
+namespace supramatic {
+void publish_control_fault(bool) {}
+} // namespace supramatic
+namespace supramatic::ota {
+bool update_busy{};
+bool busy() { return update_busy; }
+bool try_management() { return !update_busy; }
+void end_management() {}
+} // namespace supramatic::ota
+namespace supramatic::syslog {
+unsigned saves{};
+bool     fail_save{};
+Config   target;
+bool     configure(const Config& config) {
+    ++saves;
+    if (fail_save) return false;
+    target = config;
+    return true;
+}
+} // namespace supramatic::syslog
+namespace supramatic::setup {
+#include "home_management_types.inc"
+Config        config;
+bool          storage_fault{}, waiting_for_stop{};
+uint64_t      clock_ms{}, trial_started{}, next_checkpoint{}, lease_since{};
+RollbackWatch rollback_watch;
+const char*   operation = "idle";
+char          lan_token[33]{};
+unsigned      writes{}, unpairs{}, verifiers{};
+struct FakeBackend {
+    esp_err_t storage{ESP_OK};
+    bool      ready{true};
+    unsigned  paired{};
+    esp_err_t storageError() { return storage; }
+    bool      hapReady() { return ready; }
+    unsigned  pairedControllerCount() { return paired; }
+    esp_err_t unpairChecked() {
+        ++unpairs;
+        paired = 0;
+        return ESP_OK;
+    }
+    esp_err_t setPairingCodeChecked(const char*) {
+        ++verifiers;
+        return ESP_OK;
+    }
+} backend;
+namespace hap_backend {
+struct Fault {
+    bool load() { return backend.storage != ESP_OK; }
+} storage_fault;
+bool      ready() { return backend.hapReady(); }
+unsigned  paired() { return backend.paired; }
+esp_err_t unpair() { return backend.unpairChecked(); }
+esp_err_t set_code(const char* code) { return backend.setPairingCodeChecked(code); }
+} // namespace hap_backend
+struct HapQR {
+    const char* get(uint32_t, const char*, int) { return "X-HM://0023ISYWYABCD"; }
+};
+uint64_t now_ms() { return clock_ms; }
+void     random_code(char (&output)[9]) { std::memcpy(output, "24681357", 9); }
+bool     persist(Config next) {
+    ++writes;
+    config = next;
+    return true;
+}
+bool        reconnect() { return true; }
+std::string supplied_token, response;
+int         http_status{};
+esp_err_t   error(httpd_req_t*, int status, const char*) {
+    http_status = status;
+    response.clear();
+    return ESP_FAIL;
+}
+esp_err_t reply(httpd_req_t*, int status, const char* body) {
+    http_status = status;
+    response    = body;
+    return ESP_OK;
+}
+#include "home_management_methods.inc"
+} // namespace supramatic::setup
+
+size_t httpd_req_get_hdr_value_len(httpd_req_t*, const char*) {
+    return supramatic::setup::supplied_token.size();
+}
+esp_err_t httpd_req_get_hdr_value_str(httpd_req_t*, const char*, char* output, size_t size) {
+    const auto& supplied = supramatic::setup::supplied_token;
+    if (supplied.size() >= size) return ESP_FAIL;
+    std::memcpy(output, supplied.c_str(), supplied.size() + 1);
+    return ESP_OK;
+}
+using namespace supramatic::setup;
+Request lan(FormAction action) {
+    Request req{};
+    req.sequence = 123;
+    req.action   = action;
+    std::memcpy(req.token, lan_token, sizeof(req.token));
+    return req;
+}
+void no_writes(unsigned previous) { assert(writes + unpairs + verifiers == previous); }
+int  main() {
+    std::memcpy(config.code, "13579246", 9);
+    std::memcpy(config.active.ssid, "saved-network", 14);
+    config.pairing_pending = 0;
+    std::memset(lan_token, 'a', 32);
+    View view{};
+    view.hap_ready = true;
+    std::memcpy(view.code, config.code, sizeof(view.code));
+    std::memcpy(view.lan_token, lan_token, sizeof(view.lan_token));
+    supplied_token = lan_token;
+    httpd_req_t req;
+    const auto  original = config;
+    Request     logging  = lan(FormAction::Syslog);
+    assert(supramatic::syslog::parse_config("192.0.2.8", "1514", logging.syslog_target));
+    backend.paired = 2;
+    auto denied    = logging;
+    denied.token[0] ^= 1;
+    assert(execute(denied).status == 403 && supramatic::syslog::saves == 0);
+    supramatic::ota::update_busy = true;
+    assert(execute(logging).status == 409 && supramatic::syslog::saves == 0);
+    supramatic::ota::update_busy = false;
+    denied                       = logging;
+    denied.syslog_target.port    = 0;
+    assert(execute(denied).status == 400 && supramatic::syslog::saves == 0);
+    assert(execute(logging).status == 200 && supramatic::syslog::saves == 1);
+    supramatic::syslog::fail_save = true;
+    assert(execute(logging).status == 503 && !storage_fault);
+    supramatic::syslog::fail_save = false;
+    assert(std::memcmp(&original, &config, sizeof(config)) == 0 && backend.paired == 2);
+    no_writes(0);
+    backend.paired = 0;
+    // No button or AP window: an unpaired accessory offers its code for as long as needed.
+    for (const uint64_t elapsed : {0ULL, 300000ULL, 3600000ULL, 86400000ULL}) {
+        clock_ms = elapsed;
+        assert(send_pairing(&req, view) == ESP_OK && http_status == 200);
+        assert(response.find("135-79-246") != std::string::npos);
+    }
+    no_writes(0);
+    // UI management requires the session and source, never a physical gesture.
+    Request wrong = lan(FormAction::Rotate);
+    wrong.token[0] ^= 1;
+    assert(execute(wrong).status == 403);
+    supplied_token = std::string(32, 'z');
+    assert(send_pairing(&req, view) == ESP_FAIL && http_status == 403 && response.empty());
+    supplied_token = lan_token;
+    no_writes(0);
+    assert(execute(lan(FormAction::Rotate)).status == 200 && writes == 2 && verifiers == 1);
+    assert(std::string(config.active.ssid) == "saved-network");
+    // Pairing hides the code; code rotation cannot discard an existing pairing.
+    backend.paired = 2;
+    view.paired    = 2;
+    std::memset(view.code, 0, sizeof(view.code));
+    assert(send_pairing(&req, view) == ESP_FAIL && http_status == 409 && response.empty());
+    const unsigned previous = writes + unpairs + verifiers;
+    assert(execute(lan(FormAction::Rotate)).status == 409);
+    no_writes(previous);
+    assert(execute(lan(FormAction::Unpair)).status == 200 && unpairs == 1 && backend.paired == 0);
+    assert(std::string(config.active.ssid) == "saved-network");
+    view.paired = 0;
+    std::memcpy(view.code, config.code, sizeof(view.code));
+    assert(send_pairing(&req, view) == ESP_OK && response.find("246-81-357") != std::string::npos);
+    const unsigned after_unpair = writes + unpairs + verifiers;
+    assert(execute(lan(FormAction::Unpair)).status == 409);
+    no_writes(after_unpair);
+    storage_fault = true;
+    assert(execute(lan(FormAction::Rotate)).status == 503);
+    storage_fault   = false;
+    backend.storage = ESP_FAIL;
+    assert(execute(lan(FormAction::Rotate)).status == 503);
+    backend.storage = ESP_OK;
+    view.hap_ready  = false;
+    assert(send_pairing(&req, view) == ESP_FAIL && http_status == 503 && response.empty());
+    no_writes(after_unpair);
+    view.uptime = 100;
+    clock_ms    = 601;
+    assert(send_status(&req, view) == ESP_FAIL && http_status == 503);
+    view.connected          = true;
+    view.network.associated = view.network.gateway_verified = true;
+    view.network.rssi                                       = -48;
+    view.network.channel                                    = 14;
+    std::strcpy(view.network.ssid, "Garage \"<Lab>\"\\ é");
+    view.network.wifi_standard = "Wi-Fi 4";
+    view.network.reconnects = view.network.lease_losses = view.network.dhcp_restarts = UINT32_MAX;
+    view.network.recovery_requests = view.network.recovery_failures = UINT32_MAX;
+    view.network.probe_at_ms = clock_ms = view.uptime = UINT64_MAX;
+    view.network.last_disconnect_reason               = 212;
+    view.network.probe                                = supramatic::network::Probe::Unavailable;
+    view.network.recovery = supramatic::network::Reason::AssociationTimeout;
+    view.paired = view.free_internal = view.largest_internal = UINT32_MAX;
+    std::memset(view.hostname, 'h', sizeof(view.hostname) - 1);
+    std::memset(app_description.version, 'v', sizeof(app_description.version) - 1);
+    std::strcpy(view.ip, "255.255.255.255");
+    view.operation          = "matter_wifi_saved";
+    view.fault              = true;
+    view.matter             = "error";
+    view.matter_fault       = "leave_event_create";
+    view.matter_fault_code  = UINT32_MAX;
+    view.door_light_control = {true, true, UINT64_MAX};
+    assert(send_status(&req, view) == ESP_OK && http_status == 200);
+    assert(response.size() < 1664);
+    assert(response.find("\"light_pending\":true,\"light_target\":true,\"light_revision\":"
+                           "\"18446744073709551615\"") != std::string::npos);
+    assert(response.find("\"storage_error\":true") != std::string::npos);
+    assert(
+        response.find("\"matter_fault\":\"leave_event_create\",\"matter_fault_code\":4294967295") !=
+        std::string::npos);
+    std::printf("STATUS_JSON %s\n", response.c_str());
+    std::memset(view.network.ssid, 0x01, sizeof(view.network.ssid) - 1);
+    assert(send_status(&req, view) == ESP_OK);
+    assert(response.find("\\u0001") != std::string::npos);
+    view.network.ssid[0] = static_cast<char>(0xff);
+    assert(send_status(&req, view) == ESP_OK);
+    assert(response.find("\"ssid\":null") != std::string::npos);
+    view.connected          = false;
+    view.network.associated = false;
+    assert(send_status(&req, view) == ESP_OK);
+    std::printf("STATUS_JSON %s\n", response.c_str());
+    std::puts(
+        "Home management: untimed unpaired code access, paired-code rejection, UI rotation/unpair, "
+         "preserved Wi-Fi, session checks and storage failures passed");
+}

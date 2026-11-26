@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "mailbox.hpp"
+#include "owner.hpp"
+#include <cstring>
+namespace supramatic::ulp {
+// HP-only view. A retained responder is an opaque LP object, never an instance
+// of the HP application's current C++ responder class. Offsets are signed.
+struct ResidentLayout {
+    uint16_t word[19];
+};
+struct ResidentReport {
+    uint32_t       startup_bytes{};
+    State          state{};
+    GarageSnapshot garage{};
+    hcp::Counters  counters{};
+    uint32_t       frame_size{}, transfer_size{};
+    uint64_t       transfer_us{};
+    uint8_t        frame_header[8]{}, transfer[64]{};
+};
+// Keep successful copies sparse, but leave a busy frame's phase on the next HP
+// worker tick. Repeated fixed 10-ms attempts can miss every stable publication.
+inline uint64_t next_report_poll_us(uint64_t now, bool coherent) {
+    return now + (coherent ? 10000 : 1000);
+}
+inline bool resident_layout_valid(const Contract& c, const ResidentLayout& l) {
+    const auto*        w          = l.word;
+    constexpr uint32_t tail_bytes = 88;
+    return !std::memcmp(c.magic, "HCPULP1", 8) && c.schema == schema &&
+           c.reserve == reserve_bytes && c.immutable_bytes && !(c.immutable_bytes % 4) &&
+           c.immutable_bytes <= c.shared_offset && !(c.shared_offset % 8) &&
+           c.shared_offset <= reserve_bytes - stack_bytes &&
+           c.shared_bytes <= reserve_bytes - stack_bytes - c.shared_offset && w[0] == schema &&
+           w[1] == c.shared_bytes && w[2] == sizeof(Control) && w[4] == 24 &&
+           w[5] == c.report_offset && w[5] == w[4] + w[2] &&
+           w[3] >= 8 + sizeof(State) + tail_bytes && w[1] == w[5] + w[3] &&
+           w[6] == sizeof(GarageSnapshot) && w[7] == sizeof(hcp::Counters) &&
+           w[8] == sizeof(State) && w[9] == sizeof(Intent) && w[10] == offsetof(Control, intents) &&
+           w[11] == 8 + sizeof(State) && w[12] == w[3] - w[11] - tail_bytes &&
+           w[13] == offsetof(State, rtc_ticks) && w[14] == offsetof(GarageSnapshot, last_bus_us) &&
+           w[15] == offsetof(GarageSnapshot, last_state_us) && !(w[16] % 8) &&
+           w[16] + w[6] <= w[12] && !(w[17] % 4) && w[17] >= w[16] + w[6] &&
+           w[17] + w[7] <= w[12] && w[18] == offsetof(Control, trace_enabled);
+}
+// Word reads keep RTC traffic bounded. Publication changes at any point reject
+// the whole sample; a cached observation keeps its original LP timestamp.
+template <class Read>
+bool read_resident_report(const Contract& c, const ResidentLayout& l, Read read,
+                          ResidentReport& destination) {
+    if (!resident_layout_valid(c, l)) return false;
+    const auto* w    = l.word;
+    const auto  base = c.shared_offset + c.report_offset;
+    auto        copy = [&](uint32_t offset, void* to, size_t bytes) {
+        auto* p = static_cast<uint8_t*>(to);
+        for (size_t i = 0; i < bytes; i += 4) {
+            const uint32_t value = read(base + offset + i);
+            std::memcpy(p + i, &value, 4);
+        }
+    };
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        const uint32_t sequence = read(base);
+        if (sequence & 1U) return false; // Revisit on a later tick, without spinning on RTC memory.
+        __sync_synchronize();
+        ResidentReport sample{};
+        sample.startup_bytes = read(base + 4);
+        copy(8, &sample.state, sizeof(sample.state));
+        copy(w[11] + w[16], &sample.garage, sizeof(sample.garage));
+        copy(w[11] + w[17], &sample.counters, sizeof(sample.counters));
+        const uint32_t tail = w[3] - 88;
+        copy(tail, &sample.frame_size, 4);
+        copy(tail + 4, &sample.transfer_size, 4);
+        copy(tail + 8, &sample.transfer_us, 8);
+        copy(tail + 16, sample.frame_header, 8);
+        copy(tail + 24, sample.transfer, 64);
+        __sync_synchronize();
+        if (sequence == read(base)) {
+            destination = sample;
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace supramatic::ulp

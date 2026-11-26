@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Exercise the delivered callbacks, including completion before BLE memory reclamation.
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+using esp_err_t      = int;
+constexpr int ESP_OK = 0;
+namespace chip::DeviceLayer {
+enum class DeviceEventType {
+    kCommissioningComplete,
+    kBLEDeinitialized,
+    kSecureSessionEstablished,
+    kFabricRemoved,
+    kFailSafeTimerExpired
+};
+struct ChipDeviceEvent {
+    DeviceEventType Type;
+};
+} // namespace chip::DeviceLayer
+namespace chip {
+struct FabricTable {
+    unsigned remaining = 1;
+    unsigned FabricCount() const { return remaining; }
+};
+struct Server {
+    FabricTable    table;
+    static Server& GetInstance() {
+        static Server server;
+        return server;
+    }
+    FabricTable& GetFabricTable() { return table; }
+};
+} // namespace chip
+namespace esp_matter::identification {
+enum callback_type_t { START, STOP, EFFECT };
+}
+namespace supramatic::diagnostics {
+const char* last_memory_stage{};
+void        trace_memory(const char* stage) { last_memory_stage = stage; }
+} // namespace supramatic::diagnostics
+namespace supramatic::status_led {
+bool     active{};
+unsigned effects{};
+void     set_matter_identify(bool value) { active = value; }
+void     identify() { ++effects; }
+} // namespace supramatic::status_led
+namespace supramatic::matter_setup {
+bool              running = true, wifi_provisioned = false;
+std::atomic<bool> initial_fabric_state_known{true}, commissioned{}, credentials_dirty{},
+    ble_memory_released{}, last_fabric_removed{}, commissioning_window_open{};
+#include "matter_callbacks.inc"
+} // namespace supramatic::matter_setup
+int main() {
+    using namespace supramatic;
+    using namespace matter_setup;
+    using chip::DeviceLayer::DeviceEventType;
+    chip::DeviceLayer::ChipDeviceEvent event{DeviceEventType::kCommissioningComplete};
+    assert(!http_start_ready());
+    event_cb(&event, 0);
+    assert(commissioned && credentials_dirty && !http_start_ready());
+    event.Type = DeviceEventType::kBLEDeinitialized;
+    event_cb(&event, 0);
+    assert(http_start_ready());
+    assert(std::strcmp(diagnostics::last_memory_stage, "matter_ble_released") == 0);
+    event.Type = DeviceEventType::kSecureSessionEstablished;
+    event_cb(&event, 0);
+    assert(std::strcmp(diagnostics::last_memory_stage, "matter_session_open") == 0);
+    assert(commissioned && http_start_ready());
+    event.Type = DeviceEventType::kFabricRemoved;
+    event_cb(&event, 0);
+    assert(commissioned && !last_fabric_removed); // Another fabric still owns the accessory.
+    chip::Server::GetInstance().table.remaining = 0;
+    event_cb(&event, 0);
+    assert(!commissioned && last_fabric_removed && !credentials_dirty);
+    assert(!http_start_ready());
+    wifi_provisioned           = true;
+    initial_fabric_state_known = false;
+    ble_memory_released        = false;
+    assert(!http_start_ready()); // Initial fabric query is still in flight.
+    initial_fabric_state_known = true;
+    assert(http_start_ready()); // Saved Wi-Fi, zero fabrics after reboot.
+    commissioned = true;
+    assert(!http_start_ready()); // Retained fabric still awaits BLE reclamation.
+    running = false;
+    assert(http_start_ready());
+    using namespace esp_matter::identification;
+    assert(identify_cb(START, 1, 0, 0, nullptr) == ESP_OK);
+    assert(status_led::active);
+    assert(identify_cb(STOP, 1, 0, 0, nullptr) == ESP_OK);
+    assert(!status_led::active && status_led::effects == 0);
+    identify_cb(EFFECT, 1, 0, 0, nullptr);
+    assert(status_led::effects == 1);
+    identify_cb(EFFECT, 1, 0xFF, 0, nullptr);
+    identify_cb(EFFECT, 1, 0xFE, 0, nullptr);
+    assert(!status_led::active && status_led::effects == 1);
+    std::puts("Matter callbacks: BLE reclamation gate and physical Identify dispatch passed");
+}

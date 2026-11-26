@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "kind": "sanitized_neutral_software_conformance",
+  "board": "atoms3_lite_a131",
+  "fixture": {
+    "file": "e4-b1-manual-scan.txt",
+    "bytes": 359710,
+    "sha256": "3725752c667f0408a22b938d41bb510aa7301bba0cc80704ebd2f22abfe49e60",
+    "frames": 4725,
+    "responses": 2241,
+    "sequence_complete": true
+  },
+  "automatic_cold_start_accepted": false,
+  "physical_timing_accepted": false,
+  "hardware_acceptance": false,
+  "drive_model": "SupraMatic E4 B1"
+}

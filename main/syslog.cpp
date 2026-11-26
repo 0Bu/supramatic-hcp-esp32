@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Reused-socket, bounded best-effort forwarding follows tesla-key-esp32 main/syslog.cpp,
+// commit 8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5. This owner polls the existing
+// redacted RAM ring. Transport and trace state belong exclusively to the monitoring IO task.
+#include "syslog.hpp"
+#include "syslog_store.hpp"
+#include "syslog_udp.hpp"
+#include "logic/diagnostic_log.hpp"
+#include "logic/hcp_trace_log.hpp"
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+
+namespace supramatic::syslog {
+namespace {
+Snapshot current, published;
+struct Desired {
+    Config   config;
+    bool     storage_error{};
+    uint32_t generation{};
+};
+std::atomic<uint32_t> desired_words[5], desired_generation{};
+std::atomic<bool>     desired_error{};
+bool                  read_desired(Desired& out) {
+    const auto before = desired_generation.load(std::memory_order_acquire);
+    if (before & 1U) return false;
+    uint32_t words[5]{};
+    for (unsigned i = 0; i < 5; ++i) words[i] = desired_words[i].load();
+    out.storage_error = desired_error.load();
+    const auto after  = desired_generation.load(std::memory_order_acquire);
+    if (before != after) return false;
+    static_assert(sizeof(out.config) <= sizeof(words));
+    std::memcpy(&out.config, words, sizeof(out.config));
+    out.generation = after;
+    return true;
+}
+void write_desired(const Config& config, bool error) {
+    desired_generation.fetch_add(1, std::memory_order_acq_rel);
+    uint32_t words[5]{};
+    std::memcpy(words, &config, sizeof(config));
+    for (unsigned i = 0; i < 5; ++i) desired_words[i].store(words[i]);
+    desired_error.store(error);
+    desired_generation.fetch_add(1, std::memory_order_release);
+}
+uint32_t applied_generation{};
+// Configuration publication never performs socket work while holding this lock.
+
+std::atomic_flag         publication = ATOMIC_FLAG_INIT;
+std::atomic<bool>        diagnostic_enabled{};
+std::atomic<bool>        diagnostic_configuration_loaded{};
+diagnostics::HcpTraceLog hcp_trace;
+int                      socket = -1;
+uint64_t                 next_sequence{}, next_send{};
+uint64_t                 next_diagnostic_health{};
+void                     publish() {
+    if (publication.test_and_set(std::memory_order_acquire)) return;
+    published = current;
+    Desired wanted;
+    if (read_desired(wanted)) {
+        published.config        = wanted.config;
+        published.storage_error = wanted.storage_error;
+        if (wanted.storage_error) published.state = "config_error";
+    }
+    publication.clear(std::memory_order_release);
+}
+void close_socket() {
+    if (socket >= 0) udp::close(socket);
+    socket = -1;
+}
+bool apply_desired() {
+    Desired next;
+    if (!read_desired(next)) return false;
+    if (next.generation != applied_generation) {
+        close_socket();
+        current.config        = next.config;
+        current.storage_error = next.storage_error;
+        current.error         = 0;
+        next_sequence = next_send = 0;
+        hcp_trace                 = {};
+        next_diagnostic_health    = 0;
+        applied_generation        = next.generation;
+    }
+    return true;
+}
+} // namespace
+bool snapshot(Snapshot& output) {
+    if (publication.test_and_set(std::memory_order_acquire)) return false;
+    output = published;
+    Desired wanted;
+    if (read_desired(wanted)) {
+        output.config        = wanted.config;
+        output.storage_error = wanted.storage_error;
+        if (wanted.storage_error) output.state = "config_error";
+    }
+    publication.clear(std::memory_order_release);
+    return true;
+}
+void initialize() {
+    diagnostic_configuration_loaded.store(false, std::memory_order_release);
+    Config     config{};
+    const bool failed = load_config(config) != ESP_OK;
+    // Startup precedes any IO-task access to this configuration.
+    write_desired(config, failed);
+    diagnostic_enabled.store(config.server[0] && !failed, std::memory_order_release);
+    published.config        = config;
+    published.storage_error = failed;
+    published.state = failed ? "config_error" : config.server[0] ? "waiting_wifi" : "disabled";
+    diagnostic_configuration_loaded.store(true, std::memory_order_release);
+}
+bool configure(const Config& config) {
+    if (!valid_config(config)) return false;
+    Snapshot before;
+    if (!snapshot(before)) return false;
+    if (!before.storage_error && config.port == before.config.port &&
+        std::memcmp(config.server, before.config.server, sizeof(config.server)) == 0)
+        return true;
+    const bool failed = save_config(config) != ESP_OK;
+    write_desired(failed ? before.config : config, failed);
+    diagnostic_enabled.store(!failed && config.server[0], std::memory_order_release);
+    return !failed;
+}
+bool configuration_loaded() {
+    return diagnostic_configuration_loaded.load(std::memory_order_acquire);
+}
+bool configured() { return diagnostic_enabled.load(std::memory_order_acquire); }
+void trace_hcp(const GarageObservation& observation, uint64_t now, const char* version,
+               const uint8_t* elf, uint64_t precise_now_us) {
+    if (!apply_desired()) return;
+    hcp_trace.poll(
+        configured(), observation, now, version, elf,
+        [now](const char* line) {
+            char      stamped[256]{};
+            const int n = std::snprintf(stamped, sizeof(stamped), "obs_ms=%llu %s",
+                                        static_cast<unsigned long long>(now), line);
+            diagnostics::ram_log.append(
+                n >= 0 && static_cast<unsigned>(n) < sizeof(stamped) ? stamped : line, now);
+        },
+        precise_now_us);
+    if (configured() && now >= next_diagnostic_health) {
+        next_diagnostic_health = now + 60000;
+        diagnostics::LogWindow window;
+        if (diagnostics::ram_log.window(window)) {
+            char line[192]{};
+            std::snprintf(line, sizeof(line),
+                          "SYSLOG_DIAG sent=%u dropped=%u ram_dropped=%u error=%d "
+                          "buffered_first=%llu buffered_last=%llu",
+                          static_cast<unsigned>(current.sent),
+                          static_cast<unsigned>(current.dropped),
+                          static_cast<unsigned>(window.dropped), current.error,
+                          static_cast<unsigned long long>(window.first),
+                          static_cast<unsigned long long>(window.last));
+            diagnostics::ram_log.append(line, now);
+        }
+    }
+}
+void poll(bool connected, uint64_t now) {
+    if (!apply_desired()) return;
+    if (current.storage_error) connected = false;
+    if (!current.config.server[0] || !connected) {
+        close_socket();
+        current.state = current.storage_error      ? "config_error"
+                        : current.config.server[0] ? "waiting_wifi"
+                                                   : "disabled";
+        publish();
+        return;
+    }
+    if (std::strcmp(current.state, "waiting_wifi") == 0) {
+        current.state = "ready";
+        publish();
+    }
+    if (now < next_send) return;
+    next_send = now + 100; // At most ten datagrams/second, including after a queued burst.
+    diagnostics::LogWindow window;
+    if (!diagnostics::ram_log.window(window)) return;
+    if (!next_sequence) next_sequence = window.first;
+    if (next_sequence && next_sequence < window.first) {
+        current.dropped += static_cast<uint32_t>(window.first - next_sequence);
+        next_sequence = window.first;
+    }
+    if (!next_sequence || next_sequence > window.last) {
+        publish();
+        return;
+    }
+    diagnostics::LogEntry entry;
+    if (!diagnostics::ram_log.read(next_sequence, entry)) return;
+    ++next_sequence;
+    char       packet[320]{};
+    const auto bytes = encode(packet, sizeof(packet), entry.text);
+    if (!bytes) return;
+    if (socket < 0) socket = udp::open();
+    const int count = socket < 0 ? -1 : udp::send(socket, current.config, packet, bytes);
+    const int error = count < 0 ? errno : EIO;
+    if (count != static_cast<int>(bytes)) {
+        ++current.dropped;
+        current.error = error;
+        current.state = "send_error";
+        close_socket();
+        next_send = now + 5000; // No error logging feedback loop or per-line reconnect storm.
+    } else {
+        ++current.sent;
+        current.error = 0;
+        current.state = "sending"; // UDP acceptance is not collector acknowledgement.
+    }
+    publish();
+}
+} // namespace supramatic::syslog

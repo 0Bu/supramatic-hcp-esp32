@@ -1,0 +1,33 @@
+CONFIG_SUPRAMATIC_HCP_RESPONDER=y
+CONFIG_SUPRAMATIC_HOMEKIT=y
+# Setup HTTP uses the IDF default of seven sockets (+2 internal); captive DNS adds one.
+# Twenty provides room for the native HAP server and controller sessions.
+CONFIG_LWIP_MAX_SOCKETS=20
+
+# Crash capture is inspected only after the HCP worker has started. No normal-path flash writes.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_SHA256=y
+CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=16
+CONFIG_ESP_COREDUMP_STACK_SIZE=2048
+# CONFIG_ESP_COREDUMP_CAPTURE_DRAM is not set
+# CONFIG_ESP_COREDUMP_CHECK_BOOT is not set
+# CONFIG_ESP_COREDUMP_LOGS is not set
+
+# Native signed-update verification without hardware Secure Boot or eFuse changes.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
+CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
+CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y
+# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set
+
+# Separate native HAP and project HTTP listeners; no Arduino network owner.
+CONFIG_HAP_HTTP_SERVER_PORT=51826
+CONFIG_HAP_HTTP_MAX_OPEN_SOCKETS=4
+CONFIG_HAP_HTTP_STACK_SIZE=12288
+
+# Independent task/user watchdogs report stalls; only the qualified HCP actor may reset.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=60
+# CONFIG_ESP_TASK_WDT_PANIC is not set

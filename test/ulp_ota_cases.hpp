@@ -1,0 +1,367 @@
+// Included inside the production OTA fixture's main(), only for the ULP family.
+auto live_ulp = [&](unsigned epoch, unsigned progress) {
+    observation.responder_ready = true;
+    observation.garage.bus_seen = observation.garage.state_valid = true;
+    observation.garage.actuator_error_valid                      = true;
+    observation.garage.state                                     = DoorState::Closed;
+    observation.counters.scan_polls                              = 1;
+    observation.counters.status_polls = observation.transport.replies = progress;
+    observation.transport.ulp                                         = {true, true, 7, 1, 322};
+    observation.transport.ulp.control_epoch                           = epoch;
+    observation.transport.ulp.max_status_gap_ticks                    = 21030;
+    refresh_ulp();
+};
+auto source_proof = [&] {
+    live_ulp(1, 1000);
+    auto& f  = hcp_ulp_flash_receipt;
+    f        = {};
+    f.magic  = 0x55465031;
+    f.state  = ulp::flash::Passed;
+    f.nonce  = 12;
+    f.cookie = 7;
+    std::memcpy(f.elf, description.app_elf_sha256, 32);
+    f.written = f.verified = f.erased = 0x400000;
+    f.restored                        = 1;
+    f.pass                            = 8;
+    f.scans                           = 1;
+    f.gap                             = 21030;
+    f.check                           = ulp::flash::checksum(f);
+    flash_probe::used                 = true;
+    ota::previous_restart             = {0x55525031, 9, 7, {}, 0};
+    std::memcpy(ota::previous_restart.elf, description.app_elf_sha256, 32);
+    ota::previous_restart.check = ulp::restart_check(ota::previous_restart);
+    headers.erase("X-OTA-Bench");
+    headers["X-OTA-Mode"]  = "development";
+    headers["X-OTA-Guard"] = "ulp-continuation";
+    headers["X-ULP-Nonce"] = "12345678";
+};
+for (unsigned scenario = 0; scenario < 10; ++scenario) {
+    reset();
+    source_proof();
+    if (scenario == 0) hcp_ulp_flash_receipt = {};
+    if (scenario == 1) ota::previous_restart = {};
+    if (scenario == 2) ++hcp_ulp_flash_receipt.check;
+    if (scenario == 3) ++observation.transport.ulp.cookie;
+    if (scenario == 4) ++observation.counters.crc_errors;
+    if (scenario == 5) headers.erase("X-OTA-Guard");
+    if (scenario == 6) headers["X-ULP-Nonce"] = "00000000";
+    if (scenario == 7) body[384] ^= 1;
+    if (scenario == 8) body[376] = 0; // Old locked ULP family is not a trial candidate.
+    if (scenario == 9) observation.garage.state = DoorState::Closing;
+    assert(upload() == ESP_FAIL && begins == 0 && writes == 0 && selections == 0 &&
+           pause_requests == 0);
+}
+for (unsigned scenario = 0; scenario < 4; ++scenario) {
+    reset();
+    source_proof();
+    if (scenario == 0) lose_pause_during = true;
+    if (scenario == 1) end_fail = true;
+    if (scenario == 2) lose_pause_end = true;
+    if (scenario == 3) write_fail = true;
+    assert(upload() == ESP_FAIL && selections == 0 && restarts == 0 && pause_requests == 0);
+    assert(hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+    const auto old_begins = begins;
+    position              = 0;
+    assert(upload() == ESP_FAIL && begins == old_begins); // A failed transaction cannot replay.
+}
+for (const bool abort_fails : {false, true}) {
+    reset();
+    source_proof();
+    disconnected_during_upload = true;
+    ota_abort_fails            = abort_fails;
+    assert(upload() == ESP_FAIL && aborts == 1 && writes > 0 && selections == 0);
+    assert(hcp_ulp_update_receipt.state ==
+           (abort_fails ? ulp::continuation::Failed : ulp::continuation::Retryable));
+    disconnected_during_upload = false;
+    position                   = 0;
+    assert(upload() == ESP_FAIL && begins == 1); // Consumed nonce cannot be replayed.
+    position               = 0;
+    headers["X-ULP-Nonce"] = "12345679";
+    if (abort_fails)
+        assert(upload() == ESP_FAIL && begins == 1);
+    else
+        assert(upload() == ESP_OK && http_status == 202 && begins == 2 && selections == 0);
+}
+reset();
+source_proof();
+assert(upload() == ESP_OK && http_status == 202 && selections == 0 && pause_requests == 0);
+char status[1792]{};
+int  count = ota::build_status_json(status, sizeof(status));
+assert(count > 0 && static_cast<size_t>(count) < sizeof(status));
+assert(std::strstr(status, "\"kind\":\"retained_ulp\"") &&
+       std::strstr(status, "\"required\":false") && !hcp_pause_valid());
+++observation.transport.ulp.rx_timing_errors;
+clock_ms += 1600;
+refresh_ulp();
+ota::poll();
+assert(restarts == 0 && boot_restores == 0 && selections == 0 &&
+       hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+
+auto commit_boot = [&] {
+    clock_ms += 1600;
+    refresh_ulp();
+    try {
+        ota::poll();
+        assert(false);
+    } catch (const Restart&) {}
+    assert(restarts == 1 && selections == 1);
+};
+reset();
+source_proof();
+status_stalled   = true;
+receive_delay_ms = 200;
+assert(upload() == ESP_FAIL && begins == 1 && writes > 0 && selections == 0 && restarts == 0);
+assert(hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+
+auto candidate_boot = [&](uint32_t crc_count = 0) {
+    reset(true);
+    running    = &part1;
+    boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+    std::memcpy(description.version, "0.2.21-dev", 11);
+    std::memset(description.app_elf_sha256, 0x22, 32);
+    live_ulp(2, 2000);
+    observation.counters.crc_errors = crc_count;
+    ota::initialize();
+};
+reset();
+source_proof();
+observation.counters.crc_errors = 1;
+assert(upload() == ESP_FAIL && begins == 0);
+ulp_update::observe_crc();
+clock_ms += 9'999;
+live_ulp(1, 1100);
+ulp_update::observe_crc();
+assert(!ulp_update::eligible(ota::previous_restart));
+++clock_ms;
+live_ulp(1, 1101);
+healthy_tick(clock_ms);
+assert(ulp_update::eligible(ota::previous_restart));
+assert(upload() == ESP_OK);
+assert(hcp_ulp_ota_watermarks.upload.count == 1);
+commit_boot();
+candidate_boot(1);
+assert(ota::approved_boot);
+for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1 && !ota::pending.load());
+
+reset();
+source_proof();
+assert(upload() == ESP_OK);
+clock_ms += 1600;
+refresh_ulp();
+try {
+    ota::poll();
+    assert(false);
+} catch (const Restart&) {}
+assert(restarts == 1);
+hcp_ulp_ota_watermarks.upload = {}; // Compatible with a zero-CRC legacy sender.
+candidate_boot();
+assert(ota::approved_boot&& ota::pending.load() && ota::require_protocol && barrier_held);
+assert(hcp_ulp_flash_receipt.elf[0] == 0x11 &&
+       hcp_ulp_update_receipt.state == ulp::continuation::Probation);
+supervision_ok = false;
+healthy_tick(1000);
+assert(confirmations == 0 && (ota::current_attempt.issues & ota::SupervisionReserve));
+supervision_ok = true;
+for (uint64_t t = 2000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1 && !ota::pending.load() && !barrier_held);
+assert(hcp_ulp_update_receipt.state == ulp::continuation::Confirmed);
+assert(ulp_update::eligible({})); // The new image has completed its own real OTA probation.
+reset(true);
+running    = &part1;
+boot_state = ESP_OTA_IMG_VALID;
+std::memset(description.app_elf_sha256, 0x22, 32);
+live_ulp(3, 3000);
+ota::initialize();
+assert(ulp_update::eligible({})); // A normal same-image reset preserves accepted evidence.
+
+reset();
+source_proof();
+assert(upload() == ESP_OK);
+commit_boot();
+candidate_boot();
+healthy_tick(1000);
+++observation.counters.crc_errors;
+healthy_tick(31000);
+assert(confirmations == 0 && (ota::current_attempt.issues & ota::UlpContinuity));
+try {
+    healthy_tick(61000);
+    assert(false);
+} catch (const Restart&) {}
+assert(rollbacks == 1 && hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+reset(true);
+boot_state = ESP_OTA_IMG_VALID;
+live_ulp(3, 3000);
+observation.counters.crc_errors = 1;
+ota::initialize();
+assert(ota::boot_ok.load() && !ota::pending.load() && !ulp_update::eligible({}));
+assert(hcp_ulp_flash_receipt.state == ulp::flash::Passed);
+assert(ota::previous_attempt.stage == 3);
+httpd_req_t requalify_request{};
+headers["X-Confirm-ULP-Flash"] = "FLASH";
+headers["X-ULP-Mode"]          = "development";
+headers["X-ULP-Nonce"]         = "10203040";
+ota::probe_ulp_flash(&requalify_request, std::string(32, 'a').c_str(), authorized);
+assert(http_status == 409 && hcp_ulp_flash_receipt.state == ulp::flash::Passed);
+ota::previous_restart = {0x55525031, 42, 7, {}, 0};
+std::memcpy(ota::previous_restart.elf, description.app_elf_sha256, 32);
+ota::previous_restart.check    = ulp::restart_check(ota::previous_restart);
+hcp_ulp_ota_watermarks.restart = ulp::watermark(7, 42, 1);
+ota::probe_ulp_flash(&requalify_request, std::string(32, 'a').c_str(), authorized);
+assert(http_status == 202 && flash_probe::queued == 1 &&
+       hcp_ulp_update_receipt.state == ulp::continuation::Empty);
+// Corrupt retained context, a missing ticket and an unchanged HP epoch cannot
+// authorize the candidate merely because the signed app is pending.
+for (unsigned scenario = 0; scenario < 3; ++scenario) {
+    reset();
+    source_proof();
+    assert(upload() == ESP_OK);
+    commit_boot();
+    if (scenario == 0) ++hcp_ulp_update_receipt.check;
+    if (scenario == 1) ota::ticket.magic = 0;
+    reset(true);
+    running    = &part1;
+    boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+    std::memcpy(description.version, "0.2.21-dev", 11);
+    std::memset(description.app_elf_sha256, 0x22, 32);
+    live_ulp(scenario == 2 ? 1 : 2, 2000);
+    ota::initialize();
+    assert(!ota::approved_boot);
+    healthy_tick(1000);
+    healthy_tick(31000);
+    assert(confirmations == 0 && ota::pending.load());
+}
+// A setter can change boot selection and still report a failure. Recovery
+// must invalidate only the unbooted candidate, never the running valid slot.
+reset();
+source_proof();
+assert(upload() == ESP_OK);
+select_then_error = true;
+clock_ms += 1600;
+refresh_ulp();
+ota::poll();
+assert(ota::recovery_inhibits_motion() && !ota::busy() && restarts == 0);
+assert(selected_boot == &part1 && running == &part0 && boot_restores == 0);
+assert(std::strcmp(ota::admission_block(), "boot_selection_recovery_required") == 0);
+httpd_req_t boot_recovery{};
+headers["X-Confirm-OTA-Recovery"] = "RESTORE";
+invalidate_fails                  = true;
+assert(ota::recover_boot_selection(&boot_recovery, std::string(32, 'a').c_str(), authorized) ==
+       ESP_FAIL);
+assert(selected_boot == &part1 && ota::recovery_inhibits_motion());
+invalidate_fails = false;
+assert(ota::recover_boot_selection(&boot_recovery, std::string(32, 'a').c_str(), authorized) ==
+       ESP_OK);
+assert(boot_restores == 1 && selected_boot == &part0 && !ota::recovery_inhibits_motion());
+
+// Exercise two confirmed updates over the production HTTP handler with SDK adapters.
+auto boot_ulp = [&](const esp_partition_t* slot, const char* version, uint8_t identity,
+                    unsigned epoch, esp_ota_img_states_t state) {
+    reset(true);
+    running    = slot;
+    boot_state = state;
+    std::memcpy(description.version, version, std::strlen(version) + 1);
+    std::memset(description.app_elf_sha256, identity, 32);
+    live_ulp(epoch, 2000 + epoch * 1000);
+    ota::initialize();
+};
+auto stage_next = [&] {
+    std::memcpy(body.data() + 0x30, "0.2.22-dev", 11);
+    std::memset(body.data() + 0xb0, 0x33, 32);
+    headers.erase("X-OTA-Bench");
+    headers["X-OTA-Mode"]  = "development";
+    headers["X-OTA-Guard"] = "ulp-continuation";
+    headers["X-ULP-Nonce"] = "56781234";
+};
+reset();
+source_proof();
+disconnected_during_upload = true;
+assert(upload() == ESP_FAIL && aborts == 1 && selections == 0);
+assert(hcp_ulp_update_receipt.state == ulp::continuation::Retryable);
+disconnected_during_upload = false;
+position                   = 0;
+headers["X-ULP-Nonce"]     = "12345679";
+assert(upload() == ESP_OK);
+commit_boot();
+boot_ulp(&part1, "0.2.21-dev", 0x22, 2, ESP_OTA_IMG_PENDING_VERIFY);
+reset_after_confirmation = true;
+try {
+    for (uint64_t time = 1000; time <= 32000; time += 250) healthy_tick(time);
+    assert(false);
+} catch (const Restart&) {}
+assert(boot_state == ESP_OTA_IMG_VALID &&
+       hcp_ulp_update_receipt.state == ulp::continuation::CommitReady);
+boot_ulp(&part1, "0.2.21-dev", 0x22, 3, ESP_OTA_IMG_VALID);
+assert(ota::phase.load() == ota::Phase::Confirmed && !ota::admission_block());
+stage_next();
+assert(upload() == ESP_OK);
+commit_boot();
+boot_ulp(&part0, "0.2.22-dev", 0x33, 4, ESP_OTA_IMG_PENDING_VERIFY);
+++observation.counters.crc_errors;
+try {
+    healthy_tick(61000);
+    assert(false);
+} catch (const Restart&) {}
+assert(rollbacks == 1 && confirmations == 0);
+boot_ulp(&part1, "0.2.21-dev", 0x22, 5, ESP_OTA_IMG_VALID);
+assert(!ota::pending.load() && running == &part1 && ota::admission_block());
+// The public requalification entry point retires the old proof only after
+// the signed original established a fresh same-image restart.
+ota::previous_restart = {0x55525031, 42, 7, {}, 0};
+std::memcpy(ota::previous_restart.elf, description.app_elf_sha256, 32);
+ota::previous_restart.check    = ulp::restart_check(ota::previous_restart);
+hcp_ulp_ota_watermarks.restart = ulp::watermark(7, 42, 0);
+headers["X-Confirm-ULP-Flash"] = "FLASH";
+headers["X-ULP-Mode"]          = "development";
+headers["X-ULP-Nonce"]         = "87654322";
+assert(ota::probe_ulp_flash(&requalify_request, std::string(32, 'a').c_str(), authorized) ==
+       ESP_OK);
+assert(hcp_ulp_update_receipt.state == ulp::continuation::Empty);
+// The real scratch driver's independent fixture tests all write/erase/readback.
+const auto restart = ota::previous_restart;
+source_proof();
+ota::previous_restart = restart;
+live_ulp(5, 7000);
+flash_probe::outcome = 1;
+ota::poll();
+stage_next();
+assert(upload() == ESP_OK);
+commit_boot();
+boot_ulp(&part0, "0.2.22-dev", 0x33, 6, ESP_OTA_IMG_PENDING_VERIFY);
+for (uint64_t time = 1000; time <= 32000; time += 250) healthy_tick(time);
+assert(confirmations == 1 && ota::phase.load() == ota::Phase::Confirmed && running == &part0);
+std::puts("Two successive OTA confirmations: interrupted transfer, commit reset, rollback, "
+          "remote requalification and next confirmation passed (SDK adapters)");
+
+// Both HTTP and the MCP serializer must retain capacity for maximal counters.
+std::memset(ota::current_attempt.elf, 0xff, 32);
+ota::current_attempt.uptime_ms = ota::current_attempt.issues = ota::current_attempt.last_issues =
+    UINT32_MAX;
+ota::current_attempt.interruptions          = ota::current_attempt.healthy_ms =
+    ota::current_attempt.longest_healthy_ms = UINT32_MAX;
+ota::current_attempt.minimum_free = ota::current_attempt.minimum_largest = UINT32_MAX;
+ota::current_attempt.sdk_error                                           = INT32_MIN;
+ota::previous_attempt                                                    = ota::current_attempt;
+ota::previous_attempt.magic                                              = 0x534d4f44;
+ota::previous_attempt.schema                                             = 1;
+ota::previous_attempt.stage                                              = UINT32_MAX;
+ota::previous_attempt.check =
+    ota::report_crc(&ota::previous_attempt, offsetof(ota::AttemptReport, check));
+ota::received.store(UINT32_MAX);
+ota::total.store(UINT32_MAX);
+ota::phase.store(ota::Phase::AwaitingPause);
+std::memset(ota::message, 'a', 95);
+ota::message[95] = 0;
+std::memset(ota::image_sha, 'f', 64);
+ota::image_sha[64] = 0;
+auto maximal       = ulp_update::snapshot();
+maximal.state      = ulp::continuation::Empty;
+maximal.nonce = maximal.cookie = maximal.root_nonce = maximal.gap = maximal.scans = UINT32_MAX;
+ulp_update::publish(maximal);
+char      maximal_status[1536]{};
+const int maximal_bytes = ota::build_status_json(maximal_status, sizeof(maximal_status));
+assert(maximal_bytes > 0 && static_cast<size_t>(maximal_bytes) < sizeof(maximal_status));
+std::printf("ULP OTA maximal status: %d bytes, MCP/HTTP bounds passed\n", maximal_bytes);
+std::puts("ULP OTA transaction: current-ELF root evidence, explicit guard, old-family refusal, "
+          "zero drive ACKs, loss/signature/write aborts, reboot/epoch handoff, probation and "
+          "rollback/no-replay passed");

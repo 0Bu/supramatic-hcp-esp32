@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+# Isolated passive USB diagnosis; never part of the product or OTA graph.
+set(IDF_TARGET esp32s3)
+set(PROJECT_VER "0.0.1-startup-capture")
+set(SUPRAMATIC_BOARD "atoms3_lite_a131" CACHE STRING "Only supported hardware")
+if(NOT SUPRAMATIC_BOARD STREQUAL "atoms3_lite_a131")
+    message(FATAL_ERROR "Only AtomS3 Lite + A131 is supported")
+endif()
+set(COMPONENTS main)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(supramatic-hcp-esp32)

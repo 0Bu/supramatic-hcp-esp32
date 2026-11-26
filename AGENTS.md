@@ -1,0 +1,20 @@
+# supramatic-hcp-esp32
+
+Use **supramatic-hcp-esp32** as the project and product name. Wi-Fi commissioning uses Matter/BLE and its device-specific QR only; do not create a setup AP or captive portal.
+
+Write all project documentation and source comments in English. User-facing conversation may follow the user's language. Preserve upstream license notices and attribution; do not translate or rewrite third-party vendor sources merely to change language.
+
+The only supported hardware is ESP32-S3 / AtomS3 Lite + A131 (`atoms3_lite_a131`). XIAO is not supported, including as a bench profile. Never infer the board model from the ESP32-S3 chip identity alone. Preserve the pinned SDK/dependency contract. Use the repository build and test wrappers documented in `docs/BUILD.md`.
+
+The product profile is `homekit_matter`: Matter/BLE Wi-Fi setup and a permanent Matter OnOff Light for the drive lamp, plus native Espressif HAP GarageDoorOpener for the door. Both surfaces submit bounded intents to the sole HCP bus owner. Motion requires fresh valid drive feedback, is inserted only into a matching status poll, expires and is never retried automatically. Do not invent position or obstruction readings. Keep host tests, SDK builds, USB evidence, Wi-Fi/client tests and actual drive acceptance distinct in reports. Preserve Wi-Fi and HomeKit NVS data during ordinary firmware changes.
+
+The setup flow is Clean flash -> Matter QR -> Wi-Fi -> native HomeKit QR. Matter remains commissioned after HomeKit pairing as the drive-lamp accessory; do not tear it down automatically. External removal of the last Matter fabric clears the commissioned state and must let the UI reopen Matter setup without erasing Wi-Fi/HomeKit NVS. No captive portal, AP, HTTP or USB Wi-Fi credential provisioning is provided.
+While unpaired, keep the HomeKit QR/setup code available without a time limit or physical-button permission. HomeKit code changes and unpairing are UI operations. Do not add a HomeKit button-hold or maintenance-window gesture. Three seconds only warn of a pending factory reset; five seconds perform it.
+
+Signed updates are performed through the authenticated MCP/POST interface
+(`POST /ota` with session token, origin check and the explicit development update
+mode); the browser UI has no update control. Keep motion inhibited during upload,
+reboot and probation, and retain neutral bus processing. Preserve signature,
+newer-version, NVS and rollback checks. Regular future updates use OTA; reserve USB
+for initial installation and recovery. Do not claim connected-drive timing
+acceptance from host or disconnected tests.

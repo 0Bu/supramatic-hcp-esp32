@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "board": "atoms3_lite_a131",
+  "reserve_bytes": 6144,
+  "ulp_bytes": 3048,
+  "ulp_sha256": "556d2f0aea56479bbcb6468432704394f905552d50c83270586dc8880248457a",
+  "shared_offset": 3604,
+  "shared_bytes": 1024,
+  "report_bytes": 148,
+  "mutable_start": 3048,
+  "rx_gpio": 5,
+  "tx_gpio": 6
+}

@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "ulp/resident_view.hpp"
+namespace supramatic {
+class UlpHcpBus {
+public:
+    bool                  start();
+    void                  poll(uint64_t now_us);
+    void                  set_inhibited(bool value);
+    void                  set_diagnostics(bool enabled);
+    bool                  drained() const;
+    bool                  submit(DoorCommand command, uint64_t now_us, uint64_t expires = 0);
+    void                  cancel_commands();
+    void                  cancel_motion();
+    void                  cancel_light();
+    const GarageSnapshot& snapshot() const { return garage_; }
+    const hcp::Counters&  counters() const { return counters_; }
+    const BusDiagnostics& diagnostics() const { return diagnostics_; }
+    uint32_t              expired_intents() const { return report_.state.expired_intents; }
+    uint16_t              take_last_action();
+    bool                  healthy() const { return healthy_; }
+#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
+    bool reattach(); // same owner task, after an explicitly recorded keeper handoff
+#endif
+    // The experimental backend never claims a drive pause ACK or OTA permission.
+    void                    request_pause(uint64_t, uint32_t) { pause_.transport_fault = true; }
+    void                    end_pause() { pause_ = {}; }
+    void                    poll_pause(uint64_t) {}
+    const hcp::PauseReport& pause() const { return pause_; }
+
+private:
+    void                publish_control();
+    bool                read_report(ulp::ResidentReport& report) const;
+    bool                read_state(ulp::State& state) const;
+    ulp::ResidentReport report_{};
+    ulp::Control        control_{};
+    GarageSnapshot      garage_{};
+    hcp::Counters       counters_{};
+    BusDiagnostics      diagnostics_{};
+    hcp::PauseReport    pause_{};
+    uint32_t            hz_{}, cookie_{}, drain_sequence_{}, action_sequence_{};
+    uint64_t            next_control_us_{}, next_report_us_{};
+    bool                started_{}, healthy_{};
+    bool                reattaching_{};
+};
+} // namespace supramatic

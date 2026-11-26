@@ -1,0 +1,40 @@
+# Build, test and install
+
+Use Docker, Python 3, CMake, a C++17 compiler, clang-format 18 and Node.js 22+.
+The wrappers use pinned ESP-IDF 5.5.4 and ESP-Matter. Fetching verifies the
+pinned vendor archives and patches. Use `--check` to verify cached sources offline.
+
+```sh
+python3 scripts/fetch-components.py
+scripts/run-contract-tests.sh
+CLANG_FORMAT=clang-format-18 scripts/run-format-check.sh
+scripts/run-mock-tests.sh
+scripts/run-runtime-integration-tests.sh
+scripts/idf-docker.sh scripts/run-sanitizer-tests.sh
+```
+
+Run SDK builds sequentially because they share the component manager directory.
+UART is the default. `homekit_matter` is the product profile. `bus_only` and
+`homekit` are development profiles.
+
+```sh
+scripts/idf-docker.sh scripts/ci-build-all.sh bus_only homekit
+scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter
+scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter
+```
+
+For a live update, [check device admission](OTA.md) before building.
+Use the matching build directory in both commands below. The private signing
+key must match the [project trust anchor](../security/README.md).
+
+```sh
+scripts/sign-ota.sh /absolute/private/project-key.pem dist/ota/unique \
+  --profile homekit_matter --build-dir build/homekit_matter_ulp
+scripts/idf-docker.sh python3 scripts/verify-ota-artifact.py dist/ota/unique
+python3 scripts/serve-installer.py --profile homekit_matter \
+  --build-dir build/homekit_matter_ulp --artifact-dir dist/ota/unique
+```
+
+Open `http://127.0.0.1:8765/` in Chrome or Edge for Web Serial.
+Use USB for [initial installation or recovery](PROVISIONING.md).
+For an active ULP kernel change, see [kernel handoff](ULP_KERNEL_OTA.md).

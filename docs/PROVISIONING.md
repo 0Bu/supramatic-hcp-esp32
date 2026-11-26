@@ -1,0 +1,24 @@
+# Setup and LAN operation
+
+1. Confirm the physical AtomS3 Lite + A131 and its USB MAC in the
+   [Web Flasher](BUILD.md). **Clean flash** erases device configuration.
+   **Flash** preserves NVS after verifying the installed project and partition layout.
+2. Scan the device-specific Matter QR to commission Wi-Fi over BLE and add
+   the lamp. This is the only Wi-Fi provisioning route.
+3. Scan the native HomeKit QR to add the door. The code remains available
+   while unpaired. Matter stays commissioned for the lamp.
+
+Open `http://supramatic-hcp-esp32.local/` or the station IP. Settings manages
+HomeKit pairing, code rotation and Syslog. After the last Matter fabric is
+removed, Settings can reopen Matter setup with saved Wi-Fi and HomeKit intact.
+
+LAN writes use the per-boot token from `GET /session` and Host/Origin
+checks. Any LAN client can obtain the token. Restrict who can reach the
+device at the network boundary.
+
+Release the button once after boot. Holding it for three seconds warns of a
+factory reset. At five seconds it requests a reset, which waits for ongoing
+flash or ownership transfer before clearing Wi-Fi, Matter and HomeKit.
+Ordinary flash and [signed OTA](OTA.md) preserve these data.
+
+[Diagnostics](DIAGNOSTICS.md) · [LED signals](LED.md)

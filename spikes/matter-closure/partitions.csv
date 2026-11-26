@@ -1,0 +1,5 @@
+# Name,   Type, SubType, Offset,   Size
+# Spike-only layout. Flash is erased before writing and restored from a full backup afterwards.
+nvs,      data, nvs,     0x10000,  0xC000,
+phy_init, data, phy,     0x1C000,  0x1000,
+factory,  app,  factory, 0x20000,  0x300000,
