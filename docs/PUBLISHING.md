@@ -25,6 +25,7 @@ Run `ota-release` from a `main` revision whose GitHub build passed.
 The default run verifies the key and bundle privately. Set `publish` to
 publish the Web Installer, signed OTA ZIP and matching source archive.
 `OTA_SIGNING_KEY` must contain the RSA key matching the project trust anchor.
+The public development build is limited to the `0.7.58-dev` bootstrap.
 
 Before public distribution, resolve the linked
 [Espressif HAP license](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) in the

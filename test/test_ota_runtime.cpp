@@ -375,6 +375,13 @@ void reset(bool preserve_ticket = false) {
 #endif
     if (!preserve_ticket) ota::initialize();
 }
+void stable_candidate() {
+    std::memcpy(body.data() + 0x30, "0.2.21", sizeof("0.2.21"));
+    ota::Descriptor identity{};
+    const char      stable_channel[sizeof(identity.identity.channel)] = "stable";
+    std::memcpy(identity.identity.channel, stable_channel, sizeof(stable_channel));
+    std::memcpy(body.data() + 288, &identity, sizeof(identity));
+}
 int upload() {
     httpd_req_t request{};
     request.content_len = body.size();
@@ -665,11 +672,14 @@ int main() {
     ota::previous_attempt = {};
     ota::initialize();
     assert(!ota::report_valid(ota::previous_attempt));
-    // The mode cannot make a non-development image accept OTA.
+    // A stable receiver cannot be moved back to dev, even with explicit update mode.
     reset();
     headers["X-OTA-Mode"] = "development";
     std::strcpy(description.version, "0.2.20");
-    assert(upload() == ESP_FAIL && http_status == 409 && begins == 0);
+    assert(upload() == ESP_FAIL && http_status == 400 && begins == 0);
+    reset();
+    stable_candidate();
+    assert(upload() == ESP_FAIL && http_status == 400 && begins == 0 && pause_requests == 0);
     reset();
     headers["Content-Type"] = "multipart/form-data";
     assert(upload() == ESP_FAIL && http_status == 415 && begins == 0);

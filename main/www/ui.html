@@ -31,6 +31,7 @@ header { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
 }
 .device-meta span:empty,
 .device-meta:has(#deviceIp:empty, #version:empty) .device-meta-separator { display:none; }
+.device-source { margin-inline-start:.4em; color:var(--accent); }
 .product-icon { display:grid; place-items:center; flex:none; width:48px; height:48px; border-radius:14px; background:var(--blue); }
 .product-icon svg { width:26px; height:26px; }
 .door-card {
@@ -172,6 +173,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
   <h1>supramatic-hcp-esp32</h1>
   <p class="device-meta">
    <span id="deviceIp"></span> <span class="device-meta-separator" aria-hidden="true">·</span> <span id="version"></span>
+   <a id="firmwareSource" class="device-source" rel="noreferrer" hidden>Quellcode</a>
   </p>
  </div>
 </header>
@@ -528,7 +530,14 @@ function render(){
  const bars=[-85,-75,-65,-55].filter(threshold=>hasSignal&&rssi>=threshold).length;
  const ip=s?.connected&&typeof s.ip==='string'&&s.ip!=='0.0.0.0'?s.ip:'';
  text('deviceIp',ip);
- if(s)text('version',s.version||'');
+ if(s){
+  const version=s.version||'';
+  text('version',version);
+  const source=/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev)?$/.test(version)
+   ?'https://0bu.github.io/supramatic-hcp-esp32/versions/'+version+'/source.tar.gz':null;
+  attribute('firmwareSource','href',source);
+  update('firmwareSource','hidden',!source);
+ }
  const wifiDetails=s?.connected?[s.network?.ssid||wifi,s.network?.standard,hasSignal?rssi+' dBm':null,ip]:
   [s?wifi:'Nicht erreichbar'];
  text('wifi',wifiDetails.filter(Boolean).join(' · '));
