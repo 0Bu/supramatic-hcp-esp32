@@ -5,10 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
-# Keep every main build; no publication exists in this project phase.
+# Keep every main build. The release workflow signs a checked main revision separately.
 concurrency:
   group: build-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.run_id) || github.ref }}
   queue: max
@@ -60,7 +60,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Free space for the pinned SDK images
+      - &free_sdk_space
+        name: Free space for the pinned SDK images
         if: runner.environment == 'github-hosted'
         run: scripts/free-ci-sdk-space.sh
       - name: Fetch exact dependency sources
@@ -69,12 +70,23 @@ jobs:
         run: scripts/idf-docker.sh scripts/ci-build-all.sh
       - name: Compile AtomS3 Lite Matter-to-HomeKit setup
         run: scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter
+
+  compile_ulp_bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *free_sdk_space
+      - name: Fetch exact dependency sources
+        run: python3 scripts/fetch-components.py
       - name: Compile ULP and verify authenticated bridge import with a disposable key
         run: bash scripts/ci-build-ulp-bridge.sh
 
   build:
     # Keep the required check name and reject skipped, failed and cancelled jobs.
-    needs: [mechanical_gates, compile_esp32s3]
+    needs: [mechanical_gates, compile_esp32s3, compile_ulp_bridge]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -83,6 +95,10 @@ jobs:
         env:
           MECHANICAL_RESULT: ${{ needs.mechanical_gates.result }}
           COMPILE_RESULT: ${{ needs.compile_esp32s3.result }}
-        run: test "$MECHANICAL_RESULT" = success && test "$COMPILE_RESULT" = success
+          BRIDGE_RESULT: ${{ needs.compile_ulp_bridge.result }}
+        run: |
+          test "$MECHANICAL_RESULT" = success
+          test "$COMPILE_RESULT" = success
+          test "$BRIDGE_RESULT" = success
 
 # No signing secret, publishing permission, cache write, Pages or device access.

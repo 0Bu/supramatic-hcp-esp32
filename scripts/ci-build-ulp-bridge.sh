@@ -9,9 +9,13 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/source"
 for path in CMakeLists.txt version.txt sdkconfig.defaults partitions.csv esp-idf-toolchain.txt \
     esp-matter-toolchain.txt dependencies.lock.json dependencies.lock.homekit \
-    dependencies.lock.homekit_matter main profiles scripts integrations patches security; do
+    dependencies.lock.homekit_matter main profiles scripts integrations security; do
     cp -R "$path" "$work/source/"
 done
+# A fresh Git checkout has a patches directory only when patches are tracked.
+if [ -d patches ]; then
+    cp -R patches "$work/source/"
+fi
 mkdir "$work/source/.cache"
 cp -R .cache/vendor "$work/source/.cache/"
 umask 077
@@ -20,6 +24,6 @@ openssl pkey -in "$work/key.pem" -pubout -out "$work/source/security/ota-public-
 cd "$work/source"
 scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter
 scripts/sign-ota.sh "$work/key.pem" dist/resident --build-dir build/homekit_matter_ulp
-scripts/idf-docker.sh python3 scripts/verify-ota-artifact.py dist/resident
+scripts/matter-docker.sh python3 scripts/verify-ota-artifact.py dist/resident
 scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp \
     --resident-bundle dist/resident homekit_matter

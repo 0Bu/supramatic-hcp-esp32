@@ -128,14 +128,17 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertNotIn("secrets.", text)
         self.assertNotRegex(text, r"(?m)^\s+(?:contents|pages|packages|actions): write\s*$")
         self.assertNotIn("pull_request_target:", text)
-        compile_job, required_job = text.split("  compile_esp32s3:\n")[1].split("  build:\n")
+        compile_job, bridge_and_build = text.split("  compile_esp32s3:\n")[1].split("  compile_ulp_bridge:\n")
+        bridge_job, required_job = bridge_and_build.split("  build:\n")
         self.assertNotIn("needs:", compile_job)
-        self.assertIn("scripts/ci-build-all.sh homekit_matter", compile_job)
-        self.assertIn("scripts/ci-build-ulp-bridge.sh", compile_job)
-        self.assertIn("needs: [mechanical_gates, compile_esp32s3]", required_job)
+        self.assertNotIn("needs:", bridge_job)
+        self.assertIn("scripts/idf-docker.sh scripts/ci-build-all.sh", compile_job)
+        self.assertIn("scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter", compile_job)
+        self.assertIn("scripts/ci-build-ulp-bridge.sh", bridge_job)
+        self.assertIn("needs: [mechanical_gates, compile_esp32s3, compile_ulp_bridge]", required_job)
         self.assertIn("if: always()", required_job)
-        self.assertIn('test "$MECHANICAL_RESULT" = success && test "$COMPILE_RESULT" = success',
-                      required_job)
+        for variable in ("MECHANICAL_RESULT", "COMPILE_RESULT", "BRIDGE_RESULT"):
+            self.assertIn(f'test "${variable}" = success', required_job)
         self.assertLess(text.index("run: python3 scripts/fetch-components.py\n"),
                         text.index("run: scripts/run-contract-tests.sh"))
 
