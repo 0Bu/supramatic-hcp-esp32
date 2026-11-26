@@ -2,8 +2,11 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("serve_installer", ROOT / "scripts" / "serve-installer.py")
@@ -90,6 +93,68 @@ class InstallerAssemblyTests(unittest.TestCase):
                 with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, 'verified signed OTA bundle'):
                     serve_installer.assemble('atoms3_lite_a131',build,site,check_board=False,profile=profile)
                 self.assertFalse(site.exists())
+
+    def test_public_installer_requires_a_signed_product_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, _ = self.fake_build(directory)
+            site = Path(directory) / "installer"
+            with self.assertRaisesRegex(ValueError, "verified signed homekit_matter build"):
+                serve_installer.assemble_public("atoms3_lite_a131", build, site, None, "homekit_matter")
+            self.assertFalse(site.exists())
+
+    def test_public_installer_copies_only_verified_parts_and_known_assets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            shutil.copytree(ROOT / "installer", project / "installer")
+            shutil.copyfile(ROOT / "LICENSE", project / "LICENSE")
+            (project / "installer" / "local-only.txt").write_text("synthetic excluded extra")
+            build, files = self.fake_build(directory)
+            (build / "sdkconfig").write_text("CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y\n")
+            bundle = project / "signed"
+            bundle.mkdir()
+            unsigned = files["supramatic-hcp-esp32.bin"]
+            signed = unsigned + b"synthetic-signature"
+            (bundle / "signed-app.bin").write_bytes(signed)
+            initial = b"verified OTA baseline"
+            (bundle / "ota-data-initial.bin").write_bytes(initial)
+            (bundle / "ota-artifact.json").write_text(json.dumps({
+                "file": "signed-app.bin", "version": "0.2.10-setup", "profile": "homekit_matter",
+                "unsigned_bytes": len(unsigned), "sha256": hashlib.sha256(signed).hexdigest(),
+                "partition_table_sha256": hashlib.sha256(files["partition_table/partition-table.bin"]).hexdigest(),
+                "bootloader_sha256": hashlib.sha256(files["bootloader/bootloader.bin"]).hexdigest(),
+                "initial_otadata_sha256": hashlib.sha256(initial).hexdigest(),
+            }))
+            release = project / "release"
+            release.mkdir()
+            site = release / "installer"
+            operations = []
+            run = subprocess.run
+
+            def sdk_boundary(command, *, check):
+                if command[0] == str(project / "scripts" / "matter-docker.sh"):
+                    operations.append(command[2:])
+                    return subprocess.CompletedProcess(command, 0)
+                return run([command[0], str(ROOT / "scripts/check-web-installer-plan.py"),
+                            command[2], str(ROOT / "partitions.csv")], check=check)
+
+            with patch.object(serve_installer, "ROOT", project), patch.object(subprocess, "run", sdk_boundary):
+                offer = serve_installer.assemble_public("atoms3_lite_a131", build, site, bundle, "homekit_matter")
+                with self.assertRaisesRegex(FileExistsError, "output already exists"):
+                    serve_installer.assemble_public("atoms3_lite_a131", build, site, bundle, "homekit_matter")
+
+            self.assertEqual(operations, [
+                ["scripts/check-target-build.py", "homekit_matter", "--board", "atoms3_lite_a131", "--build-dir", "build"],
+                ["scripts/verify-ota-artifact.py", "signed"],
+            ])
+            self.assertEqual(offer["provenance"]["app_sha256"], hashlib.sha256(signed).hexdigest())
+            self.assertEqual((site / "supramatic-hcp-esp32.bin").read_bytes(), signed)
+            self.assertEqual((site / "supramatic-hcp-esp32-web-ota_data_initial.bin").read_bytes(), initial)
+            self.assertFalse((site / "local-only.txt").exists())
+            self.assertTrue((site / "LICENSE").is_file())
+            self.assertTrue((site / "vendor/esptool-js-0.7.0.THIRD-PARTY-NOTICES.txt").is_file())
+            self.assertIn('data-install-mode="public"', (site / "index.html").read_text())
+            self.assertIn('href="../source.tar.gz"', (site / "index.html").read_text())
+            self.assertEqual([path.name for path in release.iterdir()], ["installer"])
 
     def test_foreign_or_incomplete_builds_are_rejected(self):
         cases = [

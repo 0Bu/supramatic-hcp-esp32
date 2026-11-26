@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Assemble the local web installer from a homekit build and serve it on http://localhost.
+"""Assemble the Web Serial installer from an ESP32-S3 build.
 
 In the offer, manifest.json binds the application SHA-256, artifacts.json binds every part's size
 and SHA-256 to that exact manifest, and scripts/check-web-installer-plan.py verifies the flash geometry against partitions.csv. Web Serial
-requires a secure context, which includes localhost; the server binds to 127.0.0.1 only. This script
-never touches USB or flashes hardware; the browser does that after the user selects a port.
+requires HTTPS or localhost. The local server binds to 127.0.0.1. Static publication requires a
+verified signed product bundle and creates the site without opening a listening socket.
 """
 import argparse
 import functools
@@ -14,6 +14,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,13 @@ PARTS = {
     "partition_table/partition-table.bin": "supramatic-hcp-esp32-web-partition-table.bin",
     "ota_data_initial.bin": "supramatic-hcp-esp32-web-ota_data_initial.bin",
 }
+STATIC_ASSETS = (
+    "index.html", "garage-icon.svg",
+    "web-installer.mjs", "serial-port-release.mjs", "matter-setup.mjs", "setup-card.mjs",
+    "vendor/esptool-js-0.7.0.bundle.js", "vendor/esptool-js-0.7.0.LICENSE",
+    "vendor/esptool-js-0.7.0.THIRD-PARTY-NOTICES.txt",
+    "vendor/qrcode-generator-2.0.4.mjs", "vendor/qrcode-generator-MIT.txt",
+)
 
 
 def build_dir(board, profile="homekit"):
@@ -32,14 +40,22 @@ def build_dir(board, profile="homekit"):
     return ROOT / "build" / profile
 
 
-def assemble(board, build, site, check_board=True, artifact_dir=None, profile="homekit"):
+def assemble(board, build, site, check_board=True, artifact_dir=None, profile="homekit", *, public=False):
     if profile not in ("homekit", "homekit_matter"):
         raise ValueError("unsupported firmware profile")
     if board not in BOARDS:
         raise ValueError("unsupported board")
+    config_path = build / "sdkconfig"
+    requires_signed = (
+        config_path.is_file()
+        and "CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y" in config_path.read_text().splitlines()
+    )
+    if public and (profile != "homekit_matter" or not requires_signed or artifact_dir is None):
+        raise ValueError("static publication requires a verified signed homekit_matter build")
+    sdk_wrapper = ROOT / ('scripts/matter-docker.sh' if profile == 'homekit_matter' else 'scripts/idf-docker.sh')
     if check_board:
         # The actual compiler arguments must name the selected hardware (scripts/check-target-build.py).
-        subprocess.run([str(ROOT/'scripts/idf-docker.sh'), 'python3', 'scripts/check-target-build.py',
+        subprocess.run([str(sdk_wrapper), 'python3', 'scripts/check-target-build.py',
                         profile, '--board', board, '--build-dir',
                         str(build.resolve().relative_to(ROOT))], check=True)
     description = json.loads((build / "project_description.json").read_text())
@@ -47,8 +63,6 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
     if description["project_name"] != "supramatic-hcp-esp32" or description["target"] != "esp32s3":
         raise ValueError("not a supramatic-hcp-esp32 ESP32-S3 build")
     signed_data = None
-    config_path = build / 'sdkconfig'
-    requires_signed = config_path.is_file() and 'CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y\n' in config_path.read_text()
     if requires_signed:
         if artifact_dir is None:
             raise ValueError('This build requires a verified signed OTA bundle; pass --artifact-dir')
@@ -56,7 +70,7 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
         relative = artifact_dir.relative_to(ROOT)
         index = artifact_dir/'ota-artifact.json'
         raw_index = index.read_bytes()
-        subprocess.run([str(ROOT/'scripts/idf-docker.sh'), 'python3', 'scripts/verify-ota-artifact.py', str(relative)], check=True)
+        subprocess.run([str(sdk_wrapper), 'python3', 'scripts/verify-ota-artifact.py', str(relative)], check=True)
         if index.read_bytes() != raw_index:
             raise ValueError('Bundle index changed during verification')
         signed_info = json.loads(raw_index)
@@ -103,8 +117,12 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
     index = {"schema_version": 1, "manifest_sha256": hashlib.sha256(raw_manifest).hexdigest(),
              "artifacts": [{"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                            for name, data in sorted(files.items())]}
-    shutil.rmtree(site, ignore_errors=True)
-    shutil.copytree(ROOT / "installer", site)
+    if public:
+        copy_static_installer(site)
+    else:
+        shutil.rmtree(site, ignore_errors=True)
+        shutil.copytree(ROOT / "installer", site)
+    shutil.copyfile(ROOT / "LICENSE", site / "LICENSE")
     for name, data in files.items():
         (site / name).write_bytes(data)
     (site / "manifest.json").write_bytes(raw_manifest)
@@ -112,6 +130,39 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
     subprocess.run([sys.executable, str(ROOT / "scripts/check-web-installer-plan.py"),
                     str(site / "manifest.json"), str(ROOT / "partitions.csv")], check=True)
     return manifest
+
+
+def copy_static_installer(site):
+    source = ROOT / "installer"
+    site.mkdir()
+    for name in STATIC_ASSETS:
+        asset = source / name
+        if not asset.is_file() or asset.resolve() != asset:
+            raise ValueError(f"missing or linked installer asset: {name}")
+        target = site / name
+        target.parent.mkdir(exist_ok=True)
+        shutil.copyfile(asset, target)
+    page = site / "index.html"
+    markup = page.read_text(encoding="utf-8")
+    local_mode = 'data-install-mode="local"'
+    if markup.count(local_mode) != 1:
+        raise ValueError("installer page has no unique installation mode")
+    page.write_text(markup.replace(local_mode, 'data-install-mode="public"'), encoding="utf-8")
+
+
+def assemble_public(board, build, site, artifact_dir, profile):
+    if site.exists() or site.is_symlink():
+        raise FileExistsError(f"installer output already exists: {site}")
+    with tempfile.TemporaryDirectory(prefix=".installer-", dir=site.parent) as folder:
+        staged = Path(folder) / "installer"
+        manifest = assemble(board, build, staged, artifact_dir=artifact_dir, profile=profile, public=True)
+        site.mkdir()
+        try:
+            staged.replace(site)
+        except OSError:
+            site.rmdir()
+            raise
+        return manifest
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -132,9 +183,18 @@ def main():
     parser.add_argument("--artifact-dir", type=Path, help="verified signed OTA bundle for this exact build")
     parser.add_argument("--build-dir", type=Path, help="explicit SDK build directory, including a ULP bridge")
     parser.add_argument("--no-serve", action="store_true", help="assemble only")
+    parser.add_argument("--output-dir", type=Path, help="new directory for a signed static installer, without serving")
     args = parser.parse_args()
-    site = ROOT / "build" / "installer" / args.board
     build = args.build_dir or build_dir(args.board, args.profile)
+    if args.output_dir is not None:
+        site = args.output_dir.absolute()
+        try:
+            manifest = assemble_public(args.board, build, site, args.artifact_dir, args.profile)
+        except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+            parser.exit(1, f"Installer assembly failed: {error}\n")
+        print(f"static installer {manifest['version']} for {args.board} in {site}")
+        return
+    site = ROOT / "build" / "installer" / args.board
     manifest = assemble(args.board, build, site, artifact_dir=args.artifact_dir, profile=args.profile)
     print(f"installer: {manifest['version']} for {args.board} in {site.relative_to(ROOT)}")
     if args.no_serve:
