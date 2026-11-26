@@ -82,15 +82,34 @@ class BuildContracts(unittest.TestCase):
             fake_docker.chmod(0o755)
             output = path / "arguments"
             env = dict(os.environ, PATH=f"{path}:{os.environ['PATH']}", DOCKER_ARGS=str(output))
-            subprocess.run(["bash", str(ROOT / "scripts/idf-docker.sh"), "idf.py", "a spaced argument"],
-                           env=env, check=True, capture_output=True, text=True)
-            arguments = output.read_text().splitlines()
-            image = subprocess.check_output(["bash", str(ROOT / "scripts/idf-version.sh"), "--image"], text=True).strip()
-            self.assertEqual(arguments[arguments.index("--cpus") + 1], "1.5")
-            self.assertEqual(arguments[arguments.index("--memory") + 1], "1800m")
-            self.assertIn("IDF_CCACHE_ENABLE=0", arguments)
-            self.assertIn("CCACHE_DISABLE=1", arguments)
-            self.assertEqual(arguments[-3:], [image, "idf.py", "a spaced argument"])
+            idf_image = subprocess.check_output(
+                ["bash", str(ROOT / "scripts/idf-version.sh"), "--image"], text=True
+            ).strip()
+            matter_image = "espressif/esp-matter:" + (ROOT / "esp-matter-toolchain.txt").read_text().strip()
+            for mode, cpus, memory, nested_jobs in (("0", "1.5", "1800m", "-j1"), ("1", "2", "5g", "-j2")):
+                env["SUPRAMATIC_CI_BUILD"] = mode
+                for wrapper, image in (("idf-docker.sh", idf_image), ("matter-docker.sh", matter_image)):
+                    with self.subTest(wrapper=wrapper, hosted=mode):
+                        subprocess.run(
+                            ["bash", str(ROOT / "scripts" / wrapper), "idf.py", "a spaced argument"],
+                            env=env, check=True, capture_output=True, text=True,
+                        )
+                        arguments = output.read_text().splitlines()
+                        self.assertEqual(arguments[arguments.index("--cpus") + 1], cpus)
+                        self.assertEqual(arguments[arguments.index("--memory") + 1], memory)
+                        self.assertIn("IDF_CCACHE_ENABLE=0", arguments)
+                        self.assertIn("CCACHE_DISABLE=1", arguments)
+                        self.assertIn(image, arguments)
+                        self.assertEqual(arguments[-2:], ["idf.py", "a spaced argument"])
+                        if wrapper == "matter-docker.sh":
+                            self.assertIn(f"SUPRAMATIC_CI_BUILD={mode}", arguments)
+
+                with self.subTest(nested_ninja=mode):
+                    subprocess.run(
+                        ["bash", str(ROOT / "scripts/matter-ninja.sh"), "-C", "a spaced directory"],
+                        env=dict(env, SUPRAMATIC_REAL_NINJA=str(fake_docker)), check=True,
+                    )
+                    self.assertEqual(output.read_text().splitlines(), [nested_jobs, "-C", "a spaced directory"])
 
     def test_partition_negative_controls(self):
         valid = """nvs,data,nvs,0x9000,0x6000
@@ -128,16 +147,33 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertNotIn("secrets.", text)
         self.assertNotRegex(text, r"(?m)^\s+(?:contents|pages|packages|actions): write\s*$")
         self.assertNotIn("pull_request_target:", text)
-        compile_job, bridge_and_build = text.split("  compile_esp32s3:\n")[1].split("  compile_ulp_bridge:\n")
+        host_job, sdk_and_build = text.split("  compile_esp32s3:\n")
+        idf_job, matter_and_build = sdk_and_build.split("  compile_matter:\n")
+        matter_job, bridge_and_build = matter_and_build.split("  compile_ulp_bridge:\n")
         bridge_job, required_job = bridge_and_build.split("  build:\n")
-        self.assertNotIn("needs:", compile_job)
-        self.assertNotIn("needs:", bridge_job)
-        self.assertIn("scripts/idf-docker.sh scripts/ci-build-all.sh", compile_job)
-        self.assertIn("scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter", compile_job)
-        self.assertIn("scripts/ci-build-ulp-bridge.sh", bridge_job)
-        self.assertIn("needs: [mechanical_gates, compile_esp32s3, compile_ulp_bridge]", required_job)
+        for job in (idf_job, matter_job, bridge_job):
+            self.assertNotIn("needs:", job)
+        self.assertNotIn("SUPRAMATIC_CI_BUILD", host_job)
+        self.assertIn("SUPRAMATIC_CI_BUILD: '1'", idf_job)
+        for job in (matter_job, bridge_job):
+            self.assertIn("env: *sdk_build_env", job)
+        for job, command in (
+            (idf_job, "scripts/idf-docker.sh scripts/ci-build-all.sh"),
+            (matter_job, "scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter"),
+            (bridge_job, "scripts/ci-build-ulp-bridge.sh"),
+        ):
+            self.assertIn(command, job)
+            self.assertEqual(text.count(command), 1)
+        self.assertIn(
+            "needs: [mechanical_gates, compile_esp32s3, compile_matter, compile_ulp_bridge]", required_job)
         self.assertIn("if: always()", required_job)
-        for variable in ("MECHANICAL_RESULT", "COMPILE_RESULT", "BRIDGE_RESULT"):
+        for variable, job in (
+            ("MECHANICAL_RESULT", "mechanical_gates"),
+            ("COMPILE_RESULT", "compile_esp32s3"),
+            ("MATTER_RESULT", "compile_matter"),
+            ("BRIDGE_RESULT", "compile_ulp_bridge"),
+        ):
+            self.assertIn(f"{variable}: ${{{{ needs.{job}.result }}}}", required_job)
             self.assertIn(f'test "${variable}" = success', required_job)
         self.assertLess(text.index("run: python3 scripts/fetch-components.py\n"),
                         text.index("run: scripts/run-contract-tests.sh"))
