@@ -154,6 +154,7 @@ class InstallerAssemblyTests(unittest.TestCase):
             self.assertTrue((site / "vendor/esptool-js-0.7.0.THIRD-PARTY-NOTICES.txt").is_file())
             self.assertIn('data-install-mode="public"', (site / "index.html").read_text())
             self.assertIn('href="../source.tar.gz"', (site / "index.html").read_text())
+            self.assertIn('href="../ota.zip"', (site / "index.html").read_text())
             self.assertEqual([path.name for path in release.iterdir()], ["installer"])
 
     def test_foreign_or_incomplete_builds_are_rejected(self):

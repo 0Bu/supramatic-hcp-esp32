@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Store immutable releases on gh-pages and export only the tracked Pages files.
 set -euo pipefail
+scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+[[ ! -L "$1" ]]
 payload=$(cd "$1" && pwd -P)
 site=$2
 [[ "$GITHUB_REF" == refs/heads/main ]]
 [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]]
-[[ ! -e "$site" ]]
-[[ -f "$payload/installer/index.html" ]]
+[[ ! -e "$site" && ! -L "$site" ]]
+python3 "$scripts/check-ota-site.py" "$payload"
 version=$(jq -er '.version' "$payload/release.json")
 [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev$ ]]
 [[ "$(jq -er '.git_commit' "$payload/release.json")" == "$GITHUB_SHA" ]]
@@ -20,6 +22,7 @@ remote_git() {
 }
 if remote_git ls-remote --exit-code "$remote" refs/heads/gh-pages >/dev/null; then
     remote_git fetch --quiet --depth=1 --no-tags "$remote" refs/heads/gh-pages
+    python3 "$scripts/check-ota-site.py" "$work" FETCH_HEAD
     git -C "$work" switch --quiet -C gh-pages FETCH_HEAD
 else
     [[ "$?" == 2 ]]
@@ -34,7 +37,6 @@ else
     cp -- "$payload/ota.zip" "$payload/source.tar.gz" "$payload/release.json" "$release/"
     cp -R -- "$payload/installer" "$release/installer"
 fi
-[[ -f "$release/installer/index.html" ]]
 for spec in 'ota.zip ota_zip_sha256' 'source.tar.gz source_tar_gz_sha256'; do
     read -r filename field <<< "$spec"
     expected=$(jq -er --arg field "$field" '.[$field]' "$release/release.json")
@@ -63,14 +65,12 @@ cat > "$work/index.html" <<PAGE
 </html>
 PAGE
 git -C "$work" add --all
-# Git records a 120000 entry for a symlink. Pages must receive regular files only.
-if git -C "$work" ls-files --stage | awk '$1 == 120000 || $1 == 160000 {found=1} END {exit !found}'; then
-    exit 1
-fi
+tree=$(git -C "$work" write-tree)
+python3 "$scripts/check-ota-site.py" "$work" "$tree"
 if ! git -C "$work" diff --cached --quiet; then
     git -C "$work" -c user.name=github-actions -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' \
         commit --quiet -m "Archive OTA release $version"
     remote_git push "$remote" HEAD:refs/heads/gh-pages
 fi
 mkdir "$site"
-git -C "$work" archive --format=tar HEAD | tar -xf - -C "$site"
+git -C "$work" archive --format=tar "$tree" | tar -xf - -C "$site"
