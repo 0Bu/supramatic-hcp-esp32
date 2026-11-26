@@ -60,6 +60,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Free space for the pinned SDK images
+        if: runner.environment == 'github-hosted'
+        run: |
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          df -h -- "$GITHUB_WORKSPACE" "$docker_root"
+          # Remove only unused software preinstalled by the Ubuntu runner image.
+          for sdk in /usr/local/lib/android/sdk /usr/share/dotnet /usr/local/.ghcup /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$sdk" ] && [ ! -L "$sdk" ]; then
+              sudo -n du -sh -- "$sdk"
+              sudo -n rm -rf --one-file-system -- "$sdk"
+            fi
+          done
+          df -h -- "$GITHUB_WORKSPACE" "$docker_root"
       - name: Fetch exact dependency sources
         run: python3 scripts/fetch-components.py
       - name: Compile ESP32-S3 bus-only and combined HomeKit status profiles
