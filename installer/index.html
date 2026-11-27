@@ -30,7 +30,11 @@ button { font:inherit; }
   background:linear-gradient(155deg,var(--card),var(--bg));
 }
 .installer-head { display:flex; align-items:center; gap:12px; }
-.installer-logo { width:32px; height:32px; flex:none; border-radius:8px; }
+.installer-logo {
+  width:var(--installer-logo-size,45px); height:var(--installer-logo-size,45px);
+  flex:none; object-fit:contain; border-radius:8px;
+}
+.installer-identity { min-width:0; overflow-wrap:anywhere; }
 h1 { margin:0; font-size:17px; font-weight:600; letter-spacing:-.01em; }
 .installer-version { min-height:1.5em; margin:0; color:var(--muted); font-size:13px; }
 
@@ -116,7 +120,7 @@ button:disabled { cursor:default; opacity:.5; }
   <section class="installer-card" aria-labelledby="installer-title">
     <header class="installer-head">
       <img class="installer-logo" src="./garage-icon.svg" alt="" aria-hidden="true">
-      <div>
+      <div class="installer-identity">
         <h1 id="installer-title">supramatic-hcp-esp32</h1>
         <p class="installer-version" id="firmware-version"><span id="firmware-version-value"></span></p>
       </div>
@@ -165,18 +169,22 @@ button:disabled { cursor:default; opacity:.5; }
     </section>
   </section>
   <p class="installer-footer"><a href="./LICENSE">AGPL-3.0</a>
-    <span id="installer-source" hidden>· <a href="../ota.zip">Signed OTA</a> · <a href="../source.tar.gz">Source code</a></span>
-    · <a href="./vendor/esptool-js-0.7.0.LICENSE">esptool-js</a> (Apache-2.0)
-    · <a href="./vendor/esptool-js-0.7.0.THIRD-PARTY-NOTICES.txt">Third-party notices</a>
-    · not affiliated with Hörmann</p>
+    <span id="installer-source" hidden>· <a href="../source.tar.gz">Source code</a></span></p>
 </main>
 
 <script type="module">
-  import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.0.bundle.js";
+  import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.1.bundle.js";
   import { attachWebInstaller } from "./web-installer.mjs";
   import { attachSetupCard } from "./setup-card.mjs";
   const root = document.getElementById("web-installer");
   document.getElementById("installer-source").hidden = root.dataset.installMode !== "public";
+  const logo = root.querySelector(".installer-logo");
+  new ResizeObserver(([entry]) => {
+    const size = `${entry.contentRect.height}px`;
+    // Resizing the logo can reflow the title, so apply it outside observer delivery.
+    if (logo.style.getPropertyValue("--installer-logo-size") !== size)
+      requestAnimationFrame(() => logo.style.setProperty("--installer-logo-size", size));
+  }).observe(root.querySelector(".installer-identity"));
   const setup = attachSetupCard(document);
   const controller = attachWebInstaller({
     root,

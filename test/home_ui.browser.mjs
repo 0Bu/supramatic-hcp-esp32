@@ -324,6 +324,20 @@ function readPalette(page,selectors){
  },selectors);
 }
 
+async function checkInstallerLogo(page,wrapped=false){
+ await page.waitForFunction(expectWrap=>{
+  const icon=document.querySelector('.installer-logo');
+  const title=document.getElementById('installer-title');
+  const stack=document.querySelector('.installer-identity').getBoundingClientRect();
+  const frame=icon.getBoundingClientRect();
+  const sameSize=Math.abs(frame.width-frame.height)<1&&Math.abs(frame.height-stack.height)<1;
+  const aligned=Math.abs(frame.top-stack.top)<1&&Math.abs(frame.bottom-stack.bottom)<1;
+  const titleWrapped=title.getBoundingClientRect().height>parseFloat(getComputedStyle(title).lineHeight)+1;
+  return icon.complete&&icon.naturalWidth>0&&sameSize&&aligned&&(!expectWrap||titleWrapped);
+ },wrapped,{timeout:5000});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+}
+
 await fs.mkdir(output,{recursive:true});
 for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
  const browser=await type.launch({headless:true});
@@ -533,15 +547,39 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    if(width===390){
     const flasher=await context.newPage();
+    const flasherErrors=[];
+    flasher.on('pageerror',error=>flasherErrors.push(error.message));
+    const publicPrefix='versions/0.7.60/installer/';
     await flasher.route('http://flasher.test/**',async route=>{
-     const path=new URL(route.request().url()).pathname.slice(1);
-     if(path==='manifest.json'||path==='favicon.ico')return route.fulfill({status:404});
+     const requestPath=new URL(route.request().url()).pathname.slice(1);
+     const publicMode=requestPath.startsWith(publicPrefix);
+     const path=publicMode?requestPath.slice(publicPrefix.length):requestPath;
+     if(['manifest.json','artifacts.json','favicon.ico'].includes(path))return route.fulfill({status:404});
      const contentType=path.endsWith('.svg')?'image/svg+xml':path?'text/javascript':'text/html';
-     return route.fulfill({contentType,body:await fs.readFile(new URL(path||'index.html',installer))});
+     const file=await fs.readFile(new URL(path||'index.html',installer));
+     const body=publicMode&&!path?file.toString().replace('data-install-mode="local"','data-install-mode="public"'):file;
+     return route.fulfill({contentType,body});
     });
     await flasher.goto('http://flasher.test/');
+    const footerLinks=flasher.locator('.installer-footer a:visible');
+    assert.deepEqual(await footerLinks.allTextContents(),['AGPL-3.0']);
+    await flasher.goto('http://flasher.test/'+publicPrefix);
+    await flasher.getByRole('link',{name:'Source code',exact:true}).waitFor();
+    assert.deepEqual(await footerLinks.allTextContents(),['AGPL-3.0','Source code']);
+    assert.equal(await footerLinks.nth(0).getAttribute('href'),'./LICENSE');
+    assert.equal(await footerLinks.nth(1).evaluate(link=>link.href),'http://flasher.test/versions/0.7.60/source.tar.gz');
+    await checkInstallerLogo(flasher);
+    await flasher.setViewportSize({width:320,height});
+    await checkInstallerLogo(flasher);
+    const title=flasher.locator('#installer-title');
+    await title.evaluate(heading=>{heading.style.fontSize='22px';});
+    await checkInstallerLogo(flasher,true);
+    await title.evaluate(heading=>{heading.style.removeProperty('font-size');});
+    await flasher.setViewportSize({width:1280,height:1000});
+    await checkInstallerLogo(flasher);
+    await flasher.setViewportSize({width,height});
     await flasher.evaluate(async()=>{
-     const {attachSetupCard}=await import('/setup-card.mjs');
+     const {attachSetupCard}=await import(new URL('./setup-card.mjs',location.href));
      const setup=attachSetupCard(document);
      setup.line('SETUP_STATE matter=active wifi=1 saved=1 paired=0 confirmed=0 restored=0 ready=1 error=0');
      setup.line('HOMEKIT_SETUP payload=X-HM://0042WQMBXABCD code=246-81-357');
@@ -598,6 +636,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     });
     assert.equal(await flasher.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await flasher.screenshot({path:new URL(`${engine}-${scheme}-flasher.png`,output).pathname,fullPage:true});
+    assert.deepEqual(flasherErrors,[]);
    }
    await context.close();
    console.log(`${engine} ${width} ${scheme}: compact metadata, layout, real polling, SVG identity, settings draft, direction, bounded freshness and late session rejection passed`);
