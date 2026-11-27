@@ -13,6 +13,7 @@ struct StaticQueue_t {
 };
 inline constexpr BaseType_t pdTRUE  = 1;
 inline constexpr BaseType_t pdFALSE = 0;
+inline constexpr BaseType_t pdPASS  = pdTRUE;
 #define pdMS_TO_TICKS(ms) (ms)
 using portMUX_TYPE = std::recursive_mutex;
 #define portMUX_INITIALIZER_UNLOCKED                                                               \

@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "ota_release.hpp"
+#include "ota_release_source.hpp"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <new>
+
+namespace supramatic::ota::release {
+namespace {
+using release_source::Offer;
+enum class Phase { Idle, Checking, Available, Current, Error, Installing, Submitted };
+constexpr const char* phases[]      = {"idle",  "checking",   "available", "current",
+                                       "error", "installing", "submitted"};
+constexpr uint32_t    memory_caps   = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+constexpr uint32_t    worker_stack  = 12288;
+constexpr int64_t     offer_life_us = 120000000;
+struct State {
+    Phase       phase{};
+    Offer       offer{};
+    int64_t     valid_until{};
+    uint32_t    nonce{};
+    const char* reason = "";
+};
+struct Job {
+    char       session[33]{};
+    Authorized authorized{};
+    Offer      offer{};
+    uint32_t   nonce{};
+};
+State        state;
+portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
+
+bool adequate_heap(uint32_t extra = 0) {
+    return heap_caps_get_free_size(memory_caps) >= heap_reserve_bytes + extra &&
+           heap_caps_get_largest_free_block(memory_caps) >= largest_block_reserve_bytes;
+}
+State snapshot() {
+    portENTER_CRITICAL(&lock);
+    const auto value = state;
+    portEXIT_CRITICAL(&lock);
+    return value;
+}
+void finish(Phase phase, uint32_t nonce, const Offer& offer = {}, const char* reason = "") {
+    const auto until = phase == Phase::Available ? esp_timer_get_time() + offer_life_us : 0;
+    portENTER_CRITICAL(&lock);
+    state = {phase, offer, until, nonce, reason};
+    portEXIT_CRITICAL(&lock);
+}
+int reply(httpd_req_t* request, const char* status, const char* body) {
+    httpd_resp_set_status(request, status);
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const auto sent = httpd_resp_send(request, body, HTTPD_RESP_USE_STRLEN);
+    return status[0] >= '4' ? ESP_FAIL : sent;
+}
+void hex(char (&output)[65], const std::array<uint8_t, 32>& bytes) {
+    constexpr char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        output[i * 2]     = digits[bytes[i] >> 4U];
+        output[i * 2 + 1] = digits[bytes[i] & 15U];
+    }
+    output[64] = '\0';
+}
+bool header(httpd_req_t* request, const char* key, char* value, size_t size) {
+    return httpd_req_get_hdr_value_len(request, key) == size - 1 &&
+           httpd_req_get_hdr_value_str(request, key, value, size) == ESP_OK;
+}
+uint32_t install_nonce(httpd_req_t* request) {
+    char value[9]{};
+    if (!header(request, "X-ULP-Nonce", value, sizeof(value))) return 0;
+    uint32_t nonce = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        const char c = value[i];
+        if (c >= '0' && c <= '9')
+            nonce = (nonce << 4U) | static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            nonce = (nonce << 4U) | static_cast<uint32_t>(c - 'a' + 10);
+        else
+            return 0;
+    }
+    return nonce;
+}
+void check_worker(const Job& job) {
+    bool        newer = false;
+    Offer       offer{};
+    const auto* reason = [&]() -> const char* {
+        const ManagementGuard guard(true);
+        if (!guard || !job.authorized(job.session) || !adequate_heap()) return "update_blocked";
+        return release_source::fetch_offer(offer, newer);
+    }();
+    if (reason)
+        finish(Phase::Error, 0, {}, reason);
+    else
+        finish(newer ? Phase::Available : Phase::Current, 0, offer);
+}
+void install_worker(const Job& job) {
+    StableInput source{};
+    const auto* reason = [&]() -> const char* {
+        // Hold the management slot during TLS setup. The common writer acquires its own
+        // slot after this scope and rechecks admission before the first flash write.
+        const ManagementGuard guard(true);
+        if (!guard || !job.authorized(job.session) || !adequate_heap()) return "update_blocked";
+        return release_source::open_image(job.offer, source);
+    }();
+    if (reason) {
+        finish(Phase::Error, job.nonce, {}, reason);
+        return;
+    }
+    if (!adequate_heap()) {
+        source.close(source.context);
+        finish(Phase::Error, job.nonce, {}, "update_blocked");
+        return;
+    }
+    if (install_stable(source, job.offer.image, job.nonce, job.session, job.authorized))
+        finish(Phase::Submitted, job.nonce, job.offer);
+    else
+        finish(Phase::Error, job.nonce, {}, "install_rejected");
+}
+void worker(void* context) {
+    {
+        const std::unique_ptr<Job> job(static_cast<Job*>(context));
+        if (job->nonce)
+            install_worker(*job);
+        else
+            check_worker(*job);
+    }
+    vTaskDelete(nullptr);
+}
+int start(httpd_req_t* request, const char* session, Authorized authorized, const State& previous,
+          uint32_t nonce) {
+    if (busy() || !adequate_heap(worker_stack))
+        return reply(request, "409 Conflict", R"({"ok":false,"reason":"update_blocked"})");
+    std::unique_ptr<Job> job(new (std::nothrow) Job);
+    if (!job) return reply(request, "503 Service Unavailable", R"({"ok":false,"reason":"busy"})");
+    std::memcpy(job->session, session, sizeof(job->session));
+    job->authorized = authorized;
+    job->offer      = previous.offer;
+    job->nonce      = nonce;
+    const auto now  = esp_timer_get_time();
+    portENTER_CRITICAL(&lock);
+    const bool occupied = state.phase == Phase::Checking || state.phase == Phase::Installing;
+    const bool matched  = !nonce || (state.phase == Phase::Available && state.valid_until > now &&
+                                    state.offer.manifest_sha == previous.offer.manifest_sha);
+    if (!occupied && matched)
+        state = {nonce ? Phase::Installing : Phase::Checking, {}, 0, nonce, ""};
+    portEXIT_CRITICAL(&lock);
+    if (occupied || !matched)
+        return reply(request, "409 Conflict", R"({"ok":false,"reason":"busy"})");
+    Job* context = job.release();
+    if (xTaskCreate(worker, "release_ota", worker_stack, context, 2, nullptr) != pdPASS) {
+        delete context;
+        finish(Phase::Error, nonce, {}, "busy");
+        return reply(request, "503 Service Unavailable", R"({"ok":false,"reason":"busy"})");
+    }
+    return reply(request, "202 Accepted", R"({"ok":true})");
+}
+} // namespace
+
+int status(httpd_req_t* request) {
+    const auto value = snapshot();
+    char       id[65]{}, digest[65]{}, elf[65]{}, body[368]{};
+    auto       phase = value.phase;
+    if (phase == Phase::Available && value.valid_until <= esp_timer_get_time()) phase = Phase::Idle;
+    const bool offered = phase == Phase::Available || phase == Phase::Submitted;
+    if (offered) {
+        hex(id, value.offer.manifest_sha);
+        hex(digest, value.offer.image.sha256);
+        hex(elf, value.offer.image.elf);
+    }
+    std::snprintf(body, sizeof(body),
+                  "{\"state\":\"%s\",\"reason\":\"%s\",\"nonce\":%u,\"offer\":\"%s\","
+                  "\"version\":\"%.31s\",\"sha256\":\"%s\",\"elf\":\"%s\",\"bytes\":%u}",
+                  phases[static_cast<unsigned>(phase)], value.reason,
+                  static_cast<unsigned>(value.nonce), id, offered ? value.offer.image.version : "",
+                  digest, elf, offered ? static_cast<unsigned>(value.offer.image.size) : 0U);
+    return reply(request, "200 OK", body);
+}
+int check(httpd_req_t* request, const char* session, Authorized authorized) {
+    if (!authorized(session))
+        return reply(request, "403 Forbidden", R"({"ok":false,"reason":"update_blocked"})");
+    if (request->content_len)
+        return reply(request, "400 Bad Request", R"({"ok":false,"reason":"invalid_release"})");
+    return start(request, session, authorized, {}, 0);
+}
+int install(httpd_req_t* request, const char* session, Authorized authorized) {
+    if (!authorized(session))
+        return reply(request, "403 Forbidden", R"({"ok":false,"reason":"update_blocked"})");
+    char       approval[7]{}, supplied[65]{}, expected[65]{};
+    const auto nonce    = install_nonce(request);
+    const auto previous = snapshot();
+    hex(expected, previous.offer.manifest_sha);
+    if (request->content_len || !nonce || previous.phase != Phase::Available ||
+        !header(request, "X-Confirm-OTA", approval, sizeof(approval)) ||
+        std::strcmp(approval, "UPDATE") != 0 ||
+        !header(request, "X-OTA-Offer", supplied, sizeof(supplied)) ||
+        std::strcmp(supplied, expected) != 0)
+        return reply(request, "409 Conflict", R"({"ok":false,"reason":"invalid_release"})");
+    return start(request, session, authorized, previous, nonce);
+}
+} // namespace supramatic::ota::release

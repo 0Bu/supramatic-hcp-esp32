@@ -102,6 +102,20 @@ class OtaArtifact(unittest.TestCase):
         for version in ('0.2.20','0.2.20-stable','00.2.20-dev','0.2.65536-dev','-1.2.3-dev'):
             data=self.image();data[0x30:0x50]=bytes(32);data[0x30:0x30+len(version)]=version.encode()
             with self.subTest(version=version),self.assertRaises(ValueError):module.image_info(data)
+    def test_stable_identity_requires_a_canonical_matching_stable_version(self):
+        data = self.image()
+        data[0x30:0x50] = b"0.7.59" + bytes(26)
+        data[288:352] = module.app_identity("stable")
+        info = module.image_info(data)
+        self.assertEqual((info["version"], info["channel"]), ("0.7.59", "stable"))
+        data[335] ^= 1
+        with self.assertRaises(ValueError):
+            module.image_info(data)
+        data[335] ^= 1
+        data[0x30:0x50] = b"0.7.59-dev" + bytes(22)
+        with self.assertRaises(ValueError):
+            module.image_info(data)
+
     def test_truncated_metadata_is_rejected(self):
         with self.assertRaises(ValueError):module.image_info(self.image()[:351])
 

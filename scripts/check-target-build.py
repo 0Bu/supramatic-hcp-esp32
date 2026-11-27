@@ -42,6 +42,14 @@ def validate(profile, description, config, size, resident_bridge=False):
     if profile == "homekit_matter":
         expected.add("SUPRAMATIC_MATTER_SETUP")
         sources.update({"matter_setup.cpp", "matter_store.cpp"})
+        version = description.get("project_version", "")
+        if ulp and not resident_bridge and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            sources.update({"ota_release.cpp", "ota_release_source.cpp", "ota-public-key.txt.S"})
+            if not {"esp-tls", "json"} <= components:
+                raise ValueError("Stable OTA HTTPS components missing from actual build graph")
+            for setting in ("MBEDTLS_CERTIFICATE_BUNDLE", "MBEDTLS_HAVE_TIME_DATE"):
+                if f"CONFIG_{setting}=y\n" not in config:
+                    raise ValueError("Stable OTA TLS trust configuration disabled")
         if not {"esp_matter", "chip"} <= components:
             raise ValueError("Matter integration missing from actual build graph")
         if "CONFIG_USE_MINIMAL_MDNS=y" in config or "CONFIG_SPIRAM=y" in config:

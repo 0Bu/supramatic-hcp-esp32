@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Runs the production orchestration with scheduled jobs, HTTPS and flash replaced by adapters.
+#include "ota_release.hpp"
+#include "ota_release_source.hpp"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+
+using namespace supramatic;
+namespace {
+constexpr char                     session[]       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+constexpr char                     other_session[] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+constexpr auto                     nonce           = 0x12345678U;
+const std::string                  offer_id(64, '1');
+const std::string                  image_sha(64, '2');
+const std::string                  image_elf(64, '3');
+httpd_req_t                        request{};
+std::map<std::string, std::string> headers;
+std::string                        response;
+int                                http_status{};
+int64_t                            clock_us{};
+size_t                             free_heap{200000};
+bool           permission{true}, management{}, fail_creation{}, empty_heap_after_open{};
+bool           competing_management{}, image_open{};
+unsigned       creates{}, fetches{}, opens{}, closes{}, writes{};
+TaskFunction_t pending_worker{};
+void*          pending_context{};
+
+bool authorized(const char* token) { return permission && std::strcmp(token, session) == 0; }
+
+void expect(int code, const std::string& content) {
+    assert(http_status == code);
+    assert(response.find(content) != std::string::npos);
+}
+void status(const std::string& state, unsigned nonce_value = 0) {
+    assert(ota::release::status(&request) == ESP_OK);
+    expect(200, "\"state\":\"" + state + "\"");
+    expect(200, "\"nonce\":" + std::to_string(nonce_value) + ",");
+}
+void run_worker() {
+    const auto run     = pending_worker;
+    void*      context = pending_context;
+    assert(run && context);
+    pending_worker  = nullptr;
+    pending_context = nullptr;
+    run(context);
+    assert(!pending_worker && !pending_context);
+}
+void check_available() {
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    status("checking");
+    run_worker();
+    status("available");
+    expect(200, "\"offer\":\"" + offer_id + "\"");
+    expect(200, "\"version\":\"0.7.59\"");
+    expect(200, "\"sha256\":\"" + image_sha + "\"");
+    expect(200, "\"elf\":\"" + image_elf + "\"");
+    expect(200, "\"bytes\":8192");
+}
+void install_headers() {
+    headers = {{"X-Confirm-OTA", "UPDATE"}, {"X-OTA-Offer", offer_id}, {"X-ULP-Nonce", "12345678"}};
+}
+int read_input(void*, uint8_t*, size_t) {
+    assert(image_open);
+    return 0;
+}
+void close_input(void* context) {
+    assert(context == &image_open && image_open);
+    image_open = false;
+    ++closes;
+}
+} // namespace
+
+size_t heap_caps_get_free_size(unsigned caps) {
+    assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    return free_heap;
+}
+size_t  heap_caps_get_largest_free_block(unsigned caps) { return heap_caps_get_free_size(caps); }
+int64_t esp_timer_get_time() { return clock_us; }
+size_t  httpd_req_get_hdr_value_len(httpd_req_t*, const char* key) {
+    const auto found = headers.find(key);
+    return found == headers.end() ? 0 : found->second.size();
+}
+esp_err_t httpd_req_get_hdr_value_str(httpd_req_t*, const char* key, char* dest, size_t length) {
+    const auto found = headers.find(key);
+    if (found == headers.end() || found->second.size() >= length) return ESP_FAIL;
+    std::memcpy(dest, found->second.c_str(), found->second.size() + 1);
+    return ESP_OK;
+}
+esp_err_t httpd_resp_set_status(httpd_req_t*, const char* status_line) {
+    http_status = std::stoi(status_line);
+    return ESP_OK;
+}
+esp_err_t httpd_resp_set_type(httpd_req_t*, const char* type) {
+    assert(std::strcmp(type, "application/json") == 0);
+    return ESP_OK;
+}
+esp_err_t httpd_resp_set_hdr(httpd_req_t*, const char* key, const char* value) {
+    assert(std::strcmp(key, "Cache-Control") == 0 && std::strcmp(value, "no-store") == 0);
+    return ESP_OK;
+}
+esp_err_t httpd_resp_send(httpd_req_t*, const char* value, int length) {
+    assert(length == HTTPD_RESP_USE_STRLEN);
+    response = value;
+    return ESP_OK;
+}
+BaseType_t xTaskCreate(TaskFunction_t work, const char* name, uint32_t stack, void* context,
+                       UBaseType_t priority, TaskHandle_t* handle) {
+    assert(!pending_worker && !pending_context);
+    assert(std::strcmp(name, "release_ota") == 0 && stack > 0 && priority > 0 && handle == nullptr);
+    ++creates;
+    if (fail_creation) return pdFALSE;
+    pending_worker  = work;
+    pending_context = context;
+    return pdPASS;
+}
+void vTaskDelete(TaskHandle_t task) { assert(task == nullptr); }
+
+namespace supramatic::ota {
+bool busy() { return false; }
+bool try_management() {
+    if (management) return false;
+    management = true;
+    return true;
+}
+void end_management() {
+    assert(management);
+    management = image_open && competing_management;
+}
+bool install_stable(StableInput input, const StableImage& image, uint32_t received_nonce,
+                    const char* token, Authorized authorize) {
+    assert(input.context == &image_open && image_open);
+    assert(input.read == read_input && input.close == close_input);
+    assert(received_nonce == nonce && authorize(token));
+    assert(image.size == 8192 && std::strcmp(image.version, "0.7.59") == 0);
+    assert(image.sha256.front() == 0x22 && image.elf.front() == 0x33);
+    input.close(input.context);
+    if (management) return false;
+    ++writes;
+    return true;
+}
+} // namespace supramatic::ota
+
+namespace supramatic::ota::release_source {
+const char* fetch_offer(Offer& result, bool& newer) {
+    assert(management);
+    ++fetches;
+    newer             = true;
+    result.image.size = 8192;
+    std::strcpy(result.image.version, "0.7.59");
+    result.image.sha256.fill(0x22);
+    result.image.elf.fill(0x33);
+    result.manifest_sha.fill(0x11);
+    return nullptr;
+}
+const char* open_image(const Offer& current, StableInput& source) {
+    assert(management && !image_open && current.manifest_sha.front() == 0x11);
+    ++opens;
+    image_open = true;
+    if (empty_heap_after_open) free_heap = 0;
+    source = {&image_open, read_input, close_input};
+    return nullptr;
+}
+} // namespace supramatic::ota::release_source
+
+int main() {
+    status("idle");
+    assert(ota::release::check(&request, other_session, authorized) == ESP_FAIL);
+    expect(403, "\"ok\":false");
+    assert(ota::release::install(&request, other_session, authorized) == ESP_FAIL);
+    expect(403, "\"ok\":false");
+    request.content_len = 1;
+    assert(ota::release::check(&request, session, authorized) == ESP_FAIL);
+    expect(400, "invalid_release");
+    request.content_len = 0;
+    assert(creates == 0 && fetches == 0 && opens == 0);
+
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    assert(ota::release::check(&request, session, authorized) == ESP_FAIL);
+    expect(409, "busy");
+    assert(creates == 1 && fetches == 0);
+    permission = false;
+    run_worker();
+    status("error");
+    expect(200, "update_blocked");
+    assert(fetches == 0);
+    permission = true;
+
+    check_available();
+    install_headers();
+    const auto checked     = creates;
+    headers["X-OTA-Offer"] = image_sha;
+    assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
+    expect(409, "invalid_release");
+    install_headers();
+    headers["X-ULP-Nonce"] = "00000000";
+    assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
+    expect(409, "invalid_release");
+    install_headers();
+    clock_us = 120000000;
+    status("idle");
+    assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
+    expect(409, "\"ok\":false");
+    assert(creates == checked && opens == 0 && writes == 0);
+
+    check_available();
+    free_heap = 0;
+    assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
+    expect(409, "update_blocked");
+    assert(opens == 0 && creates == checked + 1);
+    free_heap             = 200000;
+    empty_heap_after_open = true;
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    run_worker();
+    status("error", nonce);
+    expect(200, "update_blocked");
+    assert(opens == 1 && closes == 1 && !image_open && writes == 0);
+    empty_heap_after_open = false;
+    free_heap             = 200000;
+
+    check_available();
+    competing_management = true;
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    status("installing", nonce);
+    const auto started = creates;
+    assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
+    expect(409, "\"ok\":false");
+    assert(ota::release::check(&request, session, authorized) == ESP_FAIL);
+    expect(409, "\"ok\":false");
+    assert(creates == started && opens == 1);
+    run_worker();
+    status("error", nonce);
+    expect(200, "install_rejected");
+    assert(opens == 2 && closes == 2 && !image_open && writes == 0);
+    competing_management = false;
+    management           = false;
+
+    check_available();
+    fail_creation = true;
+    assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
+    expect(503, "busy");
+    status("error", nonce);
+    assert(opens == 2 && writes == 0);
+    fail_creation = false;
+
+    check_available();
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    run_worker();
+    status("submitted", nonce);
+    expect(200, "\"offer\":\"" + offer_id + "\"");
+    expect(200, "\"sha256\":\"" + image_sha + "\"");
+    assert(opens == 3 && closes == 3 && !image_open && writes == 1 && !management);
+    std::puts("stable release runtime passed");
+}

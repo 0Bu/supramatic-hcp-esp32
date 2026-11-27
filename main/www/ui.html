@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>supramatic-hcp-esp32</title>
 <style>
 :root {
@@ -31,6 +31,7 @@ header { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
 }
 .device-meta span:empty,
 .device-meta:has(#deviceIp:empty, #version:empty) .device-meta-separator { display:none; }
+#firmwareUpdate { min-height:0; padding:0 2px; border:0; border-radius:3px; background:none; text-decoration:underline; }
 .device-source { margin-inline-start:.4em; color:var(--accent); }
 .product-icon { display:grid; place-items:center; flex:none; width:48px; height:48px; border-radius:14px; background:var(--blue); }
 .product-icon svg { width:26px; height:26px; }
@@ -172,17 +173,17 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
  <div class="identity">
   <h1>supramatic-hcp-esp32</h1>
   <p class="device-meta">
-   <span id="deviceIp"></span> <span class="device-meta-separator" aria-hidden="true">·</span> <span id="version"></span>
-   <a id="firmwareSource" class="device-source" rel="noreferrer" hidden>Quellcode</a>
+   <span id="deviceIp"></span> <span class="device-meta-separator" aria-hidden="true">·</span> <span id="version"></span><button id="firmwareUpdate" type="button" aria-haspopup="dialog" data-i18n-aria-label="firmwareTitle" hidden disabled></button>
+   <a id="firmwareSource" class="device-source" data-i18n="sourceCode" rel="noreferrer" hidden>Source code</a>
   </p>
  </div>
 </header>
 <main>
  <section id="doorCard" class="door-card" aria-labelledby="doorTitle">
   <div class="door-main">
-   <h2 id="doorTitle">Garagentor</h2>
+   <h2 id="doorTitle" data-i18n="garageDoor">Garage door</h2>
    <div class="door-stage">
-    <button id="doorArt" class="door-art" type="button" aria-label="Garagentor" aria-describedby="message" disabled>
+    <button id="doorArt" class="door-art" type="button" aria-label="Garage door" data-i18n-aria-label="garageDoor" aria-describedby="message" disabled>
      <svg viewBox="0 0 240 176" class="door-svg" fill="none" aria-hidden="true">
       <defs>
        <clipPath id="doorClip"><rect x="30" y="23" width="180" height="136" rx="3"/></clipPath>
@@ -205,14 +206,14 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
     <p id="message" role="status"></p>
    </div>
   </div>
-  <div class="tools" role="group" aria-label="Status und Einstellungen">
+  <div class="tools" role="group" aria-label="Status and settings" data-i18n-aria-label="settings">
    <div class="tool-slot">
-    <button id="doorLight" type="button" class="tool" aria-label="Licht" aria-describedby="lightTip" aria-pressed="false" aria-busy="false" disabled><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M9 18h6m-5 3h4M8 15a7 7 0 1 1 8 0l-1 3H9Z"/></svg></span></button>
-    <span id="lightTip" class="tool-tip" role="tooltip">Licht<small id="lightState"></small></span>
+    <button id="doorLight" type="button" class="tool" aria-label="Light" data-i18n-aria-label="light" aria-describedby="lightTip" aria-pressed="false" aria-busy="false" disabled><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M9 18h6m-5 3h4M8 15a7 7 0 1 1 8 0l-1 3H9Z"/></svg></span></button>
+    <span id="lightTip" class="tool-tip" role="tooltip"><span data-i18n="light">Light</span><small id="lightState"></small></span>
    </div>
    <div class="tool-slot">
-    <button id="settingWifi" type="button" class="tool" aria-label="WLAN" aria-describedby="wifiTip"><span class="tool-icon" aria-hidden="true"><span id="wifiSignal" class="signal" data-bars="0" hidden><i></i><i></i><i></i><i></i></span><svg id="wifiIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0m-9 3a4.5 4.5 0 0 1 6 0m-3 3h.01"/></svg></span></button>
-    <span id="wifiTip" class="tool-tip" role="tooltip">WLAN<small id="wifi"></small><small id="homeAddress"></small></span>
+    <button id="settingWifi" type="button" class="tool" aria-label="Wi-Fi" data-i18n-aria-label="wifi" aria-describedby="wifiTip"><span class="tool-icon" aria-hidden="true"><span id="wifiSignal" class="signal" data-bars="0" hidden><i></i><i></i><i></i><i></i></span><svg id="wifiIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0m-9 3a4.5 4.5 0 0 1 6 0m-3 3h.01"/></svg></span></button>
+    <span id="wifiTip" class="tool-tip" role="tooltip"><span data-i18n="wifi">Wi-Fi</span><small id="wifi"></small><small id="homeAddress"></small></span>
    </div>
    <div class="tool-slot">
     <button id="settingHomekit" type="button" class="tool" aria-label="HomeKit" aria-describedby="homekitTip" aria-haspopup="dialog"><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-8 9 8m-3-2v11H6V9m4 11v-6h4v6"/></svg></span></button>
@@ -228,15 +229,15 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
    </div>
   </div>
  </section>
- <div class="support-tools"><button id="settingDiagnosis" type="button" aria-haspopup="dialog">Diagnose</button></div>
+ <div class="support-tools"><button id="settingDiagnosis" type="button" aria-haspopup="dialog" data-i18n="diagnostics">Diagnostics</button></div>
 </main>
 <dialog id="settingsDialog" aria-labelledby="popupTitle">
  <div class="dialog-content">
   <div class="dialog-heading">
    <h2 id="popupTitle" tabindex="-1" autofocus></h2>
    <div id="newCodeSlot" class="tool-slot" hidden>
-    <button id="newCode" class="tool" type="button" aria-label="HomeKit-Code erneuern" aria-describedby="newCodeTip" disabled><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v5h-5m4.5 0a8 8 0 1 0 .1 4"/></svg></span></button>
-    <span id="newCodeTip" class="tool-tip" role="tooltip">HomeKit-Code erneuern</span>
+    <button id="newCode" class="tool" type="button" aria-label="Renew HomeKit code" data-i18n-aria-label="renewHomekitCode" aria-describedby="newCodeTip" disabled><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v5h-5m4.5 0a8 8 0 1 0 .1 4"/></svg></span></button>
+    <span id="newCodeTip" class="tool-tip" role="tooltip" data-i18n="renewHomekitCode">Renew HomeKit code</span>
    </div>
   </div>
   <p id="popupMessage" role="status"></p>
@@ -244,68 +245,342 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
   <div id="homekitPanel" class="dialog-body" hidden>
    <p id="homekitDetail">—</p>
    <div id="pairing" class="pairing-code" hidden>
-    <div id="qr" class="qr" role="img" aria-label="HomeKit-QR-Code"></div>
-    <p id="code" aria-label="HomeKit-Setup-Code">—</p>
+    <div id="qr" class="qr" role="img" aria-label="HomeKit QR code" data-i18n-aria-label="homekitQr"></div>
+    <p id="code" aria-label="HomeKit setup code" data-i18n-aria-label="homekitSetupCode">—</p>
    </div>
-   <div id="paired" class="dialog-actions" hidden><button id="unpair" class="only-action destructive" type="button" disabled>Entkoppeln</button></div>
+   <div id="paired" class="dialog-actions" hidden><button id="unpair" class="only-action destructive" type="button" disabled data-i18n="unpair">Unpair</button></div>
   </div>
   <div id="matterPanel" class="dialog-body" hidden>
    <p id="matterDetail">—</p>
    <div id="matterPairing" class="pairing-code" hidden>
-    <div id="matterQr" class="qr" role="img" aria-label="Matter-QR-Code"></div>
-    <p id="matterCode" aria-label="Matter-Setup-Code">—</p>
+    <div id="matterQr" class="qr" role="img" aria-label="Matter QR code" data-i18n-aria-label="matterQr"></div>
+    <p id="matterCode" aria-label="Matter setup code" data-i18n-aria-label="matterSetupCode">—</p>
    </div>
-   <div id="matterPaired" class="dialog-actions" hidden><button id="matterUnpair" class="only-action destructive" type="button" disabled>Entkoppeln</button></div>
-   <div id="matterClosed" class="dialog-actions" hidden><button id="matterOpen" class="only-action primary" type="button" disabled>Matter verbinden</button></div>
+   <div id="matterPaired" class="dialog-actions" hidden><button id="matterUnpair" class="only-action destructive" type="button" disabled data-i18n="unpair">Unpair</button></div>
+   <div id="matterClosed" class="dialog-actions" hidden><button id="matterOpen" class="only-action primary" type="button" disabled data-i18n="connectMatter">Connect Matter</button></div>
   </div>
   <div id="syslogPanel" class="dialog-body" hidden>
    <form id="syslogForm" class="dialog-form" novalidate>
     <div class="field"><label for="syslogTarget">Server (IP:PORT)</label><input id="syslogTarget" inputmode="url" placeholder="192.0.2.10:514" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="syslogHint" disabled></div>
-    <p id="syslogHint">Ein leeres Feld deaktiviert Syslog.</p>
+    <p id="syslogHint" data-i18n="syslogHint">Leave this field empty to disable Syslog.</p>
     <div class="dialog-actions">
-     <button id="syslogCancel" type="button">Abbrechen</button><button id="syslogSave" class="primary" type="submit" disabled>Speichern</button>
+     <button id="syslogCancel" type="button" data-i18n="cancel">Cancel</button><button id="syslogSave" class="primary" type="submit" disabled data-i18n="save">Save</button>
     </div>
    </form>
   </div>
   <div id="diagnosisPanel" class="dialog-body" hidden>
    <p id="diagnosisMessage" role="status"></p>
    <dl class="diagnosis-values">
-    <dt>Firmware</dt><dd id="diagnosisVersion">Nicht verfügbar</dd>
-    <dt>WLAN</dt><dd id="diagnosisWifi">Nicht verfügbar</dd>
-    <dt>HomeKit</dt><dd id="diagnosisHomeKit">Nicht verfügbar</dd>
-    <dt>Matter</dt><dd id="diagnosisMatter">Nicht verfügbar</dd>
-    <dt>HCP-Bus</dt><dd id="diagnosisHcp">Nicht verfügbar</dd>
-    <dt>Interner Heap</dt><dd id="diagnosisHeap">Nicht verfügbar</dd>
-    <dt>Heap-Verlauf</dt><dd id="diagnosisHeapHistory">Nicht verfügbar</dd>
-    <dt>Letzter Neustart</dt><dd id="diagnosisReset">Nicht verfügbar</dd>
-    <dt>Gespeicherter Crashdump</dt><dd id="diagnosisCrash">Nicht verfügbar</dd>
+    <dt>Firmware</dt><dd id="diagnosisVersion" data-i18n="unavailable">Not available</dd>
+    <dt data-i18n="wifi">Wi-Fi</dt><dd id="diagnosisWifi" data-i18n="unavailable">Not available</dd>
+    <dt>HomeKit</dt><dd id="diagnosisHomeKit" data-i18n="unavailable">Not available</dd>
+    <dt>Matter</dt><dd id="diagnosisMatter" data-i18n="unavailable">Not available</dd>
+    <dt data-i18n="hcpBus">HCP bus</dt><dd id="diagnosisHcp" data-i18n="unavailable">Not available</dd>
+    <dt data-i18n="internalHeap">Internal heap</dt><dd id="diagnosisHeap" data-i18n="unavailable">Not available</dd>
+    <dt data-i18n="heapHistory">Heap history</dt><dd id="diagnosisHeapHistory" data-i18n="unavailable">Not available</dd>
+    <dt data-i18n="lastRestart">Last restart</dt><dd id="diagnosisReset" data-i18n="unavailable">Not available</dd>
+    <dt data-i18n="savedCrashDump">Saved crash dump</dt><dd id="diagnosisCrash" data-i18n="unavailable">Not available</dd>
    </dl>
    <figure id="diagnosisHeapPlot" class="heap-plot" hidden>
-    <canvas id="diagnosisHeapGraph" width="432" height="74" role="img" aria-label="Heap-Messwerte von alt nach neu" aria-describedby="diagnosisHeapHistory"></canvas>
-    <figcaption><span>Freier Heap</span><span>Größter freier Block</span></figcaption>
+    <canvas id="diagnosisHeapGraph" width="432" height="74" role="img" aria-label="Heap measurements from oldest to newest" data-i18n-aria-label="heapGraph" aria-describedby="diagnosisHeapHistory"></canvas>
+    <figcaption><span data-i18n="freeHeap">Free heap</span><span data-i18n="largestFreeBlock">Largest free block</span></figcaption>
    </figure>
-   <p id="diagnosisCrashHint" hidden>Ein gespeicherter Dump kann aus einem früheren Neustart stammen.</p>
+   <p id="diagnosisCrashHint" hidden data-i18n="crashHint">A saved dump may be from an earlier restart.</p>
    <details id="supportDetails" hidden>
-    <summary>Supportbericht ansehen</summary>
-    <textarea id="supportPreview" readonly spellcheck="false" aria-label="Vorschau des Supportberichts"></textarea>
+    <summary data-i18n="viewSupportReport">View support report</summary>
+    <textarea id="supportPreview" readonly spellcheck="false" aria-label="Support report preview" data-i18n-aria-label="supportPreview"></textarea>
     <div class="dialog-actions report-actions">
-     <button id="supportCopy" type="button">Kopieren</button>
+     <button id="supportCopy" type="button" data-i18n="copy">Copy</button>
      <a id="supportDownload" class="report-download" download="supramatic-hcp-esp32-support.txt">Download</a>
     </div>
     <p id="supportFeedback" role="status"></p>
    </details>
    <div class="dialog-actions">
-    <button id="diagnosisClose" type="button">Schließen</button>
-    <button id="diagnosisReload" type="button">Neu laden</button>
+    <button id="diagnosisClose" type="button" data-i18n="close">Close</button>
+    <button id="diagnosisReload" type="button" data-i18n="reload">Reload</button>
    </div>
+  </div>
+ </div>
+</dialog>
+<dialog id="firmwareDialog" aria-labelledby="firmwareTitle">
+ <div class="dialog-content">
+  <h2 id="firmwareTitle" data-i18n="firmwareTitle">Firmware updates</h2>
+  <p id="firmwareStatus" role="status"></p>
+  <p id="firmwareNotice" data-i18n="firmwareNotice" hidden>Garage controls may be temporarily unavailable during the installation. Keep the door stationary.</p>
+  <p id="firmwareStationary" data-i18n="firmwareStationary" hidden>Installation requires fresh feedback from a stationary door.</p>
+  <div class="dialog-actions">
+   <button id="firmwareClose" type="button" data-i18n="close" autofocus>Close</button>
+   <button id="firmwareInstall" class="primary" type="button" data-i18n="firmwareInstall" disabled hidden>Install</button>
   </div>
  </div>
 </dialog>
 <script>
 'use strict';
+const preferredLanguages=navigator.languages?.length?navigator.languages:[navigator.language];
+const locale=preferredLanguages.find(value=>/^(de|en)(-|$)/i.test(value))||'en';
+const language=locale.split('-')[0].toLowerCase();
+const languageIndex=language==='de'?1:0;
+const numberFormat=new Intl.NumberFormat(locale);
+const translations={
+ sourceCode:["Source code", "Quellcode"],
+ garageDoor:["Garage door", "Garagentor"],
+ settings:["Status and settings", "Status und Einstellungen"],
+ light:["Light", "Licht"],
+ wifi:["Wi-Fi", "WLAN"],
+ diagnostics:["Diagnostics", "Diagnose"],
+ renewHomekitCode:["Renew HomeKit code", "HomeKit-Code erneuern"],
+ homekitQr:["HomeKit QR code", "HomeKit-QR-Code"],
+ homekitSetupCode:["HomeKit setup code", "HomeKit-Setup-Code"],
+ matterQr:["Matter QR code", "Matter-QR-Code"],
+ matterSetupCode:["Matter setup code", "Matter-Setup-Code"],
+ unpair:["Unpair", "Entkoppeln"],
+ connectMatter:["Connect Matter", "Matter verbinden"],
+ syslogHint:["Leave this field empty to disable Syslog.", "Ein leeres Feld deaktiviert Syslog."],
+ cancel:["Cancel", "Abbrechen"],
+ save:["Save", "Speichern"],
+ unavailable:["Not available", "Nicht verfügbar"],
+ hcpBus:["HCP bus", "HCP-Bus"],
+ internalHeap:["Internal heap", "Interner Heap"],
+ heapHistory:["Heap history", "Heap-Verlauf"],
+ lastRestart:["Last restart", "Letzter Neustart"],
+ savedCrashDump:["Saved crash dump", "Gespeicherter Crashdump"],
+ heapGraph:["Heap measurements from oldest to newest", "Heap-Messwerte von alt nach neu"],
+ freeHeap:["Free heap", "Freier Heap"],
+ largestFreeBlock:["Largest free block", "Größter freier Block"],
+ crashHint:["A saved dump may be from an earlier restart.", "Ein gespeicherter Dump kann aus einem früheren Neustart stammen."],
+ viewSupportReport:["View support report", "Supportbericht ansehen"],
+ supportPreview:["Support report preview", "Vorschau des Supportberichts"],
+ copy:["Copy", "Kopieren"],
+ close:["Close", "Schließen"],
+ reload:["Reload", "Neu laden"],
+ timeout:["Request timed out. Checking the connection again.", "Zeitüberschreitung. Verbindung wird erneut geprüft."],
+ invalidResponse:["Invalid response. Checking the connection again.", "Ungültige Antwort. Verbindung wird erneut geprüft."],
+ connectionLost:["Connection lost. Checking again.", "Verbindung verloren. Sie wird erneut geprüft."],
+ requestFailed:["Action failed.", "Aktion fehlgeschlagen."],
+ driveFault:["Drive fault", "Antriebsfehler"],
+ doorUnavailable:["Door unavailable", "Tor nicht verfügbar"],
+ commandAwaitingFeedback:["Command accepted. Awaiting feedback.", "Auftrag angenommen. Rückmeldung offen."],
+ commandFeedbackMissing:["No matching feedback for the command.", "Keine passende Rückmeldung zum Auftrag."],
+ commandAwaitingBus:["Command accepted. Awaiting HCP bus processing.", "Auftrag angenommen. Busverarbeitung offen."],
+ commandStaged:["Queued for the HCP bus. Awaiting feedback.", "Für den HCP-Bus eingeplant. Rückmeldung offen."],
+ openingObserved:["Opening movement observed.", "Öffnungsbewegung beobachtet."],
+ closingObserved:["Closing movement observed.", "Schließbewegung beobachtet."],
+ openObserved:["Door reported open.", "Tor als offen gemeldet."],
+ closedObserved:["Door reported closed.", "Tor als geschlossen gemeldet."],
+ stopObserved:["Stop observed.", "Stillstand beobachtet."],
+ commandExpired:["Command expired. Execution unconfirmed.", "Auftrag abgelaufen. Ausführung nicht bestätigt."],
+ hcpRejected:["The HCP adapter rejected the command.", "Auftrag vom HCP-Adapter abgelehnt."],
+ commandUnconfirmed:["Execution unconfirmed.", "Ausführung nicht bestätigt."],
+ stopDoor:["Stop garage door", "Garagentor anhalten"],
+ closeDoor:["Close garage door", "Garagentor schließen"],
+ openDoor:["Open garage door", "Garagentor öffnen"],
+ turningOn:["Turning on", "Wird eingeschaltet"],
+ turningOff:["Turning off", "Wird ausgeschaltet"],
+ on:["On", "An"],
+ off:["Off", "Aus"],
+ testing:["Testing", "Wird getestet"],
+ connected:["Connected", "Verbunden"],
+ disconnected:["Disconnected", "Getrennt"],
+ storageError:["Storage error", "Speicherfehler"],
+ gettingReady:["Getting ready", "Wird vorbereitet"],
+ paired:["Paired", "Gekoppelt"],
+ notPaired:["Not paired", "Nicht gekoppelt"],
+ disabled:["Disabled", "Deaktiviert"],
+ setupInProgress:["Setup in progress", "Einrichtung läuft"],
+ notConnected:["Not connected", "Nicht verbunden"],
+ setupError:["Setup error", "Einrichtungsfehler"],
+ unreachable:["Cannot reach device", "Nicht erreichbar"],
+ controllerCountOne:["{count} controller", "{count} Controller"],
+ controllerCountMany:["{count} controllers", "{count} Controller"],
+ driveLightConnected:["Drive light connected", "Antriebsbeleuchtung verbunden"],
+ invalidStatus:["Invalid device status.", "Ungültiger Status."],
+ sessionNotReady:["Session is not ready yet.", "Sitzung noch nicht bereit."],
+ invalidHomekitStatus:["Invalid HomeKit status.", "Ungültiger HomeKit-Status."],
+ sessionRecheck:["Checking the session again. Try again once it is ready.", "Sitzung wird erneut geprüft. Danach erneut versuchen."],
+ statusChanged:["The status changed. Check it again.", "Der Status hat sich geändert. Bitte erneut prüfen."],
+ actionUnconfirmed:["No confirmation received. The action will not repeat automatically. {reason}", "Keine Bestätigung erhalten. Die Aktion wird nicht automatisch wiederholt. {reason}"],
+ powerOn:["Power on", "Einschalten"],
+ externalReset:["External reset", "Externer Reset"],
+ softwareReset:["Software reset", "Software-Reset"],
+ firmwareCrash:["Firmware crash", "Firmware-Absturz"],
+ interruptWatchdog:["Interrupt watchdog", "Interrupt-Watchdog"],
+ taskWatchdog:["Task watchdog", "Task-Watchdog"],
+ watchdog:["Watchdog", "Watchdog"],
+ deepSleepWakeup:["Wake from deep sleep", "Aufwachen aus Tiefschlaf"],
+ undervoltage:["Undervoltage", "Unterspannung"],
+ powerGlitch:["Power glitch", "Spannungsstörung"],
+ cpuLockup:["CPU lockup", "CPU-Stillstand"],
+ unknown:["Unknown", "Unbekannt"],
+ noCrashDump:["None found", "Keiner gefunden"],
+ readableCrashDump:["Readable dump", "Lesbarer Dump"],
+ corruptCrashDump:["Corrupt dump", "Beschädigter Dump"],
+ readError:["Read error", "Lesefehler"],
+ missingSummary:["Summary unavailable", "Zusammenfassung fehlt"],
+ matchingFirmware:["Same firmware", "gleiche Firmware"],
+ differentFirmware:["Different firmware", "andere Firmware"],
+ unknownFirmware:["Firmware unknown", "Firmware unbekannt"],
+ noMeasurements:["No measurements yet", "Noch keine Messwerte"],
+ heapHistorySummary:["{free} B free · {largest} B largest block · Minimums across {count}/{total} 5 min intervals · Intervals start {interval} min after boot", "{free} B frei · {largest} B größter Block · Minima aus {count}/{total} 5-Min.-Intervallen · Intervallstarts nach {interval} min Laufzeit"],
+ ready:["Ready", "Bereit"],
+ freshBusContact:["Fresh bus contact", "Frischer Buskontakt"],
+ noFreshBusContact:["No fresh bus contact", "Kein frischer Buskontakt"],
+ freeBytes:["{size} B free", "{size} B frei"],
+ largestBlockBytes:["{size} B largest free block", "{size} B größter freier Block"],
+ supportReport:["Support report", "Supportbericht"],
+ deviceDiagnostics:["Device diagnostics", "Gerätediagnose"],
+ retrieved:["Retrieved", "Abgerufen"],
+ uptime:["Uptime", "Laufzeit"],
+ dumpFirmwareMatch:["Dump firmware match", "Firmwareabgleich des Dumps"],
+ wifiAtLastPoll:["Wi-Fi during the last fresh status check", "WLAN beim letzten frischen Statusabruf"],
+ wifiReconnects:["Wi-Fi reconnects", "WLAN-Neuverbindungen"],
+ wifiLeaseLosses:["Wi-Fi IP address losses", "WLAN-Verluste der IP-Adresse"],
+ lastBusContactAge:["Time since last bus contact", "Alter des letzten Buskontakts"],
+ hcpStatusPolls:["HCP status polls", "HCP-Statusanfragen"],
+ hcpCrcErrors:["HCP CRC errors", "HCP-CRC-Fehler"],
+ hcpFormatErrors:["HCP format errors", "HCP-Formatfehler"],
+ minimumInternalHeap:["Minimum free internal heap since boot", "Seit Start minimal freier interner Heap"],
+ largestInternalBlock:["Largest free internal block", "Größter freier interner Block"],
+ heapHistorySinceBoot:["Heap history since boot", "Heap-Verlauf dieses Starts"],
+ monitoringLimited:["Monitoring reports a limitation", "Überwachung meldet Einschränkung"],
+ yes:["Yes", "Ja"],
+ no:["No", "Nein"],
+ diagnosisRefreshing:["Refreshing diagnostics. Showing the last report.", "Diagnose wird neu abgerufen. Sichtbar ist der letzte Bericht."],
+ diagnosisLoading:["Reading diagnostics …", "Diagnose wird abgerufen …"],
+ diagnosisSnapshot:["Snapshot from the last check.", "Momentaufnahme vom letzten Abruf."],
+ diagnosisRefreshFailed:["Could not refresh diagnostics. Showing the last report.", "Diagnose konnte nicht aktualisiert werden. Sichtbar ist der letzte Bericht."],
+ diagnosisReadFailed:["Could not read device diagnostics. The report contains only available status data.", "Gerätediagnose konnte nicht abgerufen werden. Der Bericht enthält nur verfügbare Statusdaten."],
+ reportCopied:["Report copied.", "Bericht kopiert."],
+ reportSelected:["Report selected. Copy it from the browser menu or download it.", "Bericht markiert. Kopiere ihn über das Browsermenü oder lade ihn herunter."],
+ invalidSyslogStatus:["Invalid Syslog status.", "Ungültiger Syslog-Status."],
+ waitingForWifi:["Waiting for Wi-Fi", "Wartet auf WLAN"],
+ udpReady:["UDP ready", "UDP bereit"],
+ udpActive:["UDP active", "UDP aktiv"],
+ sendError:["Send error", "Sendefehler"],
+ saveFailed:["Could not save the configuration.", "Speichern fehlgeschlagen."],
+ syslogAddressHint:["Enter an IPv4 address with an optional UDP port.", "Server als IPv4-Adresse mit optionalem UDP-Port eingeben."],
+ invalidIpv4:["Enter a valid IPv4 address.", "Gültige IPv4-Adresse eingeben."],
+ invalidUdpPort:["The UDP port must be between 1 and 65535.", "UDP-Port muss zwischen 1 und 65535 liegen."],
+ invalidSession:["Session is invalid. Refresh the page and try again.", "Sitzung ungültig. Lade die Seite neu und versuche es erneut."],
+ homekitStorageNotReady:["HomeKit storage is not ready.", "Der HomeKit-Speicher ist noch nicht bereit."],
+ alreadyPaired:["Already paired.", "Bereits gekoppelt."],
+ commissioningClosed:["The commissioning window is closed.", "Das Einrichtungsfenster ist geschlossen."],
+ matterCodesUnavailable:["Matter codes are unavailable.", "Matter-Codes sind nicht verfügbar."],
+ deviceStatusUnavailable:["Device status is unavailable.", "Der Gerätestatus ist nicht verfügbar."],
+ statusTooLarge:["The device could not provide its status.", "Das Gerät konnte seinen Status nicht bereitstellen."],
+ homeNetworkRequired:["Connect to the device's local network.", "Verbinde dich mit dem lokalen Netzwerk des Geräts."],
+ invalidRequest:["Invalid request.", "Ungültige Anfrage."],
+ syslogBusy:["Syslog is busy. Try again.", "Syslog ist beschäftigt. Erneut versuchen."],
+ storageUnchanged:["Storage is unavailable. Settings were preserved.", "Speicher nicht verfügbar. Die Einstellungen wurden beibehalten."],
+ notFound:["The requested function is unavailable.", "Die angefragte Funktion ist nicht verfügbar."],
+ storageUnavailable:["Storage is unavailable.", "Der Speicher ist nicht verfügbar."],
+ invalidOrigin:["Open the device page directly and try again.", "Öffne die Geräteseite direkt und versuche es erneut."],
+ commandRejected:["Command rejected.", "Befehl abgelehnt."],
+ unknownCommand:["Unknown command.", "Unbekannter Befehl."],
+ confirmationRequired:["Confirm the action and try again.", "Bestätige die Aktion und versuche es erneut."],
+ invalidSyslogTarget:["Enter a valid IPv4 address and UDP port from 1 to 65535.", "Gib eine gültige IPv4-Adresse und einen UDP-Port von 1 bis 65535 ein."],
+ managementBusy:["Device is busy. Try again.", "Gerät ist beschäftigt. Erneut versuchen."],
+ outcomeUnknown:["Outcome unknown. Refresh the status before trying again.", "Ergebnis unbekannt. Prüfe den Status, bevor du es erneut versuchst."],
+ outOfMemory:["The device has insufficient memory.", "Das Gerät hat zu wenig freien Speicher."],
+ updateInProgress:["A firmware update is in progress.", "Ein Firmware-Update läuft."],
+ sessionExpired:["The session expired. Refresh the page and try again.", "Die Sitzung ist abgelaufen. Lade die Seite neu und versuche es erneut."],
+ homekitNotReady:["HomeKit is not ready.", "HomeKit ist noch nicht bereit."],
+ syslogSaveFailed:["Could not save the Syslog settings. Refresh the status.", "Die Syslog-Einstellungen konnten nicht gespeichert werden. Prüfe den Status."],
+ notPairedError:["No pairing found.", "Keine Kopplung gefunden."],
+ unpairSaveFailed:["Could not save the unpairing.", "Die Entkopplung konnte nicht gespeichert werden."],
+ matterUnpairFailed:["Could not unpair Matter.", "Matter konnte nicht entkoppelt werden."],
+ matterOpenFailed:["Could not open Matter commissioning.", "Die Matter-Einrichtung konnte nicht gestartet werden."],
+ codeStoreFailed:["Could not store the new code.", "Der neue Code konnte nicht gespeichert werden."],
+ firmwareTitle:["Firmware updates", "Firmware-Updates"],
+ firmwareVersionUpdates:["Firmware {version}, check for updates", "Firmware {version}, nach Updates suchen"],
+ firmwareCheck:["Checking for updates…", "Suche nach Updates …"],
+ firmwareCurrent:["Firmware is up to date.", "Die Firmware ist aktuell."],
+ firmwareAvailable:["Version {version} is available.", "Version {version} ist verfügbar."],
+ firmwareInstall:["Install", "Installieren"],
+ firmwareNotice:["Garage controls may be temporarily unavailable during the installation. Keep the door stationary.", "Während der Installation kann die Torsteuerung vorübergehend ausfallen. Das Tor muss stillstehen."],
+ firmwareStationary:["Installation requires fresh feedback from a stationary door.", "Für die Installation braucht das Gerät eine aktuelle Rückmeldung vom stillstehenden Tor."],
+ firmwareRestart:["Restarting and checking the HCP bus…", "Neustart und Prüfung des HCP-Busses …"],
+ firmwareScratch:["Checking the flash test area…", "Der Flash-Testbereich wird geprüft …"],
+ firmwareDownload:["Downloading and verifying firmware…", "Die Firmware wird geladen und geprüft …"],
+ firmwareProbation:["Waiting for firmware confirmation…", "Die Firmware-Bestätigung steht aus …"],
+ firmwareInstalled:["Version {version} installed.", "Version {version} wurde installiert."],
+ firmwareRestored:["The previous firmware is active. Check diagnostics before trying again.", "Die bisherige Firmware ist aktiv. Prüfe vor einem neuen Versuch die Diagnose."],
+ firmwareUnknown:["Installation status is unknown. Check the device status.", "Der Installationsstatus ist unklar. Prüfe den Gerätestatus."],
+ firmwareNotRecorded:["The device recorded no installation. Open Firmware updates again to check.", "Das Gerät hat keine Installation erfasst. Öffne die Firmware-Updates erneut."],
+ firmwareUnknownPreparation:["Preparation is unconfirmed. Check the device status.", "Die Vorbereitung ist unbestätigt. Prüfe den Gerätestatus."],
+ firmwarePreparationFailed:["Update preparation failed. Check diagnostics.", "Die Update-Vorbereitung ist fehlgeschlagen. Prüfe die Diagnose."],
+ firmwareSessionChanged:["The device session changed. Open Firmware updates again to check.", "Die Gerätesitzung hat sich geändert. Öffne die Firmware-Updates erneut."],
+ firmwareChanged:["The available release changed. Check again before installing.", "Das verfügbare Release hat sich geändert. Prüfe vor der Installation erneut."],
+ firmwareOfferExpired:["The update offer expired. Open Firmware updates again to check.", "Das Update-Angebot ist abgelaufen. Öffne die Firmware-Updates erneut."],
+ firmwareClock:["The device clock is not ready.", "Die Gerätezeit ist noch nicht verfügbar."],
+ firmwareUnavailable:["The release service is unavailable.", "Der Release-Dienst ist nicht erreichbar."],
+ firmwareInvalid:["The device could not verify the release.", "Das Gerät konnte das Release nicht verifizieren."],
+ firmwareBlocked:["The device blocked the update. Check diagnostics.", "Das Gerät hat das Update gesperrt. Prüfe die Diagnose."],
+ firmwareDownloadFailed:["The firmware download failed.", "Der Firmware-Download ist fehlgeschlagen."],
+ firmwareInstallRejected:["The device rejected the installation. Check diagnostics.", "Das Gerät hat die Installation abgelehnt. Prüfe die Diagnose."]
+};
+function t(key,values){
+ const translated=translations[key][languageIndex];
+ return values?translated.replace(/\{(\w+)\}/g,(_,name)=>values[name]):translated;
+}
+document.documentElement.lang=language;
+for(const label of document.querySelectorAll('[data-i18n]'))label.textContent=t(label.dataset.i18n);
+for(const label of document.querySelectorAll('[data-i18n-aria-label]'))
+ label.setAttribute('aria-label',t(label.dataset.i18nAriaLabel));
+
+const deviceErrors={
+ "Invalid session token":"invalidSession",
+ "HomeKit storage is not ready":"homekitStorageNotReady",
+ "Already paired":"alreadyPaired",
+ "Commissioning window is closed":"commissioningClosed",
+ "Matter codes unavailable":"matterCodesUnavailable",
+ "Device status unavailable":"deviceStatusUnavailable",
+ "Status response exceeds buffer":"statusTooLarge",
+ "Home-network access required":"homeNetworkRequired",
+ "GET requires an empty body":"invalidRequest",
+ "Syslog status busy":"syslogBusy",
+ "Storage unavailable; no configuration was erased":"storageUnchanged",
+ "Not found":"notFound",
+ "Method not allowed":"invalidRequest",
+ "Storage unavailable":"storageUnavailable",
+ "Cross-origin request rejected":"invalidOrigin",
+ "Befehl abgelehnt":"commandRejected",
+ "Unknown command":"unknownCommand",
+ "Expected URL-encoded form":"invalidRequest",
+ "Invalid body length":"invalidRequest",
+ "Invalid form":"invalidRequest",
+ "Explicit confirmation required":"confirmationRequired",
+ "Unexpected fields":"invalidRequest",
+ "Expected IPv4 server and UDP port 1-65535":"invalidSyslogTarget",
+ "Management busy":"managementBusy",
+ "Outcome unknown; refresh status before retrying":"outcomeUnknown",
+ "Out of memory":"outOfMemory",
+ "Request failed":"requestFailed",
+ "Firmware update in progress":"updateInProgress",
+ "Home-network session expired":"sessionExpired",
+ "HomeKit is not ready":"homekitNotReady",
+ "Invalid Syslog target":"invalidSyslogTarget",
+ "Syslog persistence failed; refresh status":"syslogSaveFailed",
+ "Not paired":"notPairedError",
+ "Unpair persistence failed":"unpairSaveFailed",
+ "Matter unpair failed":"matterUnpairFailed",
+ "Matter open failed":"matterOpenFailed",
+ "Code could not be stored":"codeStoreFailed",
+ "Verifier persistence failed":"codeStoreFailed",
+ "Code activation could not be stored":"codeStoreFailed"
+};
+class UiRequestError extends Error{
+ constructor(key,status){
+  super(t(key));
+  this.key=key;
+  this.status=status;
+ }
+}
+const errorMessage=error=>error instanceof UiRequestError?error.message:t('requestFailed');
+
 let state=null, statusAt=null, token='', busy=false, reading=null, pair=null, matterPair=null;
 let connectionError=false, doorMessage='';
 let doorReceiptWatch=null;
+let firmwareOffer=null, firmwareOfferExpires=0, firmwareAttempt=null, firmwareRunning=false;
 const el=id=>document.getElementById(id);
 function update(id,key,value){
  const element=el(id);
@@ -324,16 +599,26 @@ function message(value){
  renderDoorMessage(freshDoor());
  connectionError=false;
 }
-async function api(path,options={},timeout=10000){
+async function api(path,options={},timeout=10000,expectedStatus){
  const controller=new AbortController();
  let timer;
  const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{
-  controller.abort();reject(Error('Zeitüberschreitung. Verbindung wird erneut geprüft.'));
+  controller.abort();reject(new UiRequestError('timeout'));
  },timeout);});
  try{return await Promise.race([(async()=>{
-  const response=await fetch(path,{cache:'no-store',...options,signal:controller.signal});
-  let data;try{data=await response.json();}catch{throw Error('Ungültige Antwort. Verbindung wird erneut geprüft.');}
-  if(!response.ok){const error=Error(data.message||'Aktion fehlgeschlagen.');error.status=response.status;throw error;}
+  let response;
+  try{response=await fetch(path,{cache:'no-store',...options,signal:controller.signal});}
+  catch{throw new UiRequestError('connectionLost');}
+  let data;try{data=await response.json();}catch{throw new UiRequestError('invalidResponse');}
+  if(!response.ok){
+    if(path.startsWith(firmwareFeed+'/')&&typeof data?.reason==='string')
+     throw new UiRequestError(firmwareError(data.reason),response.status);
+   const wireMessage=data?.message;
+   const key=typeof wireMessage==='string'&&Object.hasOwn(deviceErrors,wireMessage)?deviceErrors[wireMessage]:'requestFailed';
+   throw new UiRequestError(key,response.status);
+  }
+   if(expectedStatus!==undefined&&response.status!==expectedStatus)
+    throw new UiRequestError('invalidResponse');
   return data;
  })(),deadline]);}finally{clearTimeout(timer);}
 }
@@ -417,7 +702,7 @@ function cancelDrag(){
  renderDoor();
 }
 function renderDoorMessage(door){
- text('message',doorMessage||(door?.error?'Antriebsfehler':state&&!door?'Tor nicht verfügbar':receiptMessage(door)));
+ text('message',doorMessage||(door?.error?t('driveFault'):state&&!door?t('doorUnavailable'):receiptMessage(door)));
 }
 function receiptMessage(door){
  const watch=doorReceiptWatch;
@@ -426,19 +711,19 @@ function receiptMessage(door){
  const receipt=watch.receipt;
  if(receipt?.revision!==watch.revision||receipt.command!==watch.command){
   if(watch.matched)return '';
-  return now<watch.waitUntil?'Auftrag angenommen. Rückmeldung offen.':'Keine passende Rückmeldung zum Auftrag.';
+  return now<watch.waitUntil?t('commandAwaitingFeedback'):t('commandFeedbackMissing');
  }
  watch.matched=true;
  switch(receipt.state){
-  case 'planning':return 'Auftrag angenommen. Busverarbeitung offen.';
-  case 'staged':return 'Für den HCP-Bus eingeplant. Rückmeldung offen.';
+  case 'planning':return t('commandAwaitingBus');
+  case 'staged':return t('commandStaged');
   case 'direction_observed':
-   return watch.command==='open'?'Öffnungsbewegung beobachtet.':watch.command==='close'?'Schließbewegung beobachtet.':'';
+   return watch.command==='open'?t('openingObserved'):watch.command==='close'?t('closingObserved'):'';
   case 'target_observed':
-   return watch.command==='open'?'Tor als offen gemeldet.':watch.command==='close'?'Tor als geschlossen gemeldet.':'Stillstand beobachtet.';
-  case 'expired':return 'Auftrag abgelaufen. Ausführung nicht bestätigt.';
-  case 'rejected':return 'Auftrag vom HCP-Adapter abgelehnt.';
-  case 'unknown':return 'Ausführung nicht bestätigt.';
+   return watch.command==='open'?t('openObserved'):watch.command==='close'?t('closedObserved'):t('stopObserved');
+  case 'expired':return t('commandExpired');
+  case 'rejected':return t('hcpRejected');
+  case 'unknown':return t('commandUnconfirmed');
   default:return '';
  }
 }
@@ -452,8 +737,8 @@ function renderDoor(){
  }
  attribute('doorArt','data-grabbable',grabbable?'':null);
  const command=door?.error?null:tapCommand(door);
- attribute('doorArt','aria-label',command==='stop'?'Garagentor anhalten':command==='close'?'Garagentor schließen':
-  command==='open'?'Garagentor öffnen':'Garagentor');
+ attribute('doorArt','aria-label',command==='stop'?t('stopDoor'):command==='close'?t('closeDoor'):
+  command==='open'?t('openDoor'):t('garageDoor'));
  update('doorArt','disabled',blocked);
  renderDoorMessage(door);
  const feedback=freshBusFeedback();
@@ -464,8 +749,8 @@ function renderDoor(){
  attribute('doorLight','aria-pressed',knownLight?String(light):'mixed');
  attribute('doorLight','aria-busy',String(knownLight&&(requesting||!!lightDebounce)));
  attribute('doorCard','data-light',knownLight?String(light):null);
- text('lightState',!knownLight?'Nicht verfügbar':typeof lightTarget==='boolean'?
-  (lightTarget?'Wird eingeschaltet':'Wird ausgeschaltet'):light?'An':'Aus');
+ text('lightState',!knownLight?t('unavailable'):typeof lightTarget==='boolean'?
+  (lightTarget?t('turningOn'):t('turningOff')):light?t('on'):t('off'));
  update('doorLight','disabled',busy||!token||!knownLight||requesting);
  paintDoor(door);
 }
@@ -520,11 +805,10 @@ window.addEventListener('pagehide',cancelDrag);
 
 function render(){
  const s=state;
- const wifi=s?.pending?'Wird getestet':s?.connected?'Verbunden':'Getrennt';
- const homekit=s?.storage_error?'Speicherfehler':!s?.hap_ready?'Wird vorbereitet':
-  s.paired_controllers?'Gekoppelt':'Nicht gekoppelt';
- const matter=({disabled:'Deaktiviert',commissioning:'Einrichtung läuft',active:'Verbunden',
-  closed:'Nicht verbunden',error:'Einrichtungsfehler'})[s?.matter||'disabled']||'—';
+ const wifi=s?.pending?t('testing'):s?.connected?t('connected'):t('disconnected');
+ const homekit=s?.storage_error?t('storageError'):!s?.hap_ready?t('gettingReady'):
+  s.paired_controllers?t('paired'):t('notPaired');
+ const matter=diagnosticLabel(matterLabels,s?.matter||'disabled','—');
  const rssi=s?.connected?s.network?.rssi:null;
  const hasSignal=Number.isFinite(rssi);
  const bars=[-85,-75,-65,-55].filter(threshold=>hasSignal&&rssi>=threshold).length;
@@ -533,23 +817,30 @@ function render(){
  if(s){
   const version=s.version||'';
   text('version',version);
+  text('firmwareUpdate',version);
+  attribute('firmwareUpdate','aria-label',t('firmwareVersionUpdates',{version}));
   const source=/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev)?$/.test(version)
    ?'https://0bu.github.io/supramatic-hcp-esp32/versions/'+version+'/source.tar.gz':null;
   attribute('firmwareSource','href',source);
   update('firmwareSource','hidden',!source);
  }
+ update('version','hidden',s?.stable_ota===true);
+ update('firmwareUpdate','hidden',s?.stable_ota!==true);
  const wifiDetails=s?.connected?[s.network?.ssid||wifi,s.network?.standard,hasSignal?rssi+' dBm':null,ip]:
-  [s?wifi:'Nicht erreichbar'];
+  [s?wifi:t('unreachable')];
  text('wifi',wifiDetails.filter(Boolean).join(' · '));
  attribute('wifiSignal','data-bars',String(bars));
  update('wifiSignal','hidden',!hasSignal);
  attribute('wifiIcon','hidden',hasSignal?'':null);
  attribute('settingWifi','data-active',String(!!s?.connected));
- text('homekit',s?homekit:'Nicht erreichbar');
- text('homekitDetail',s?homekit+(s.paired_controllers?' · '+s.paired_controllers+' Controller':''):'Nicht erreichbar');
+ text('homekit',s?homekit:t('unreachable'));
+ const controllers=s?.paired_controllers;
+ const controllerDetail=controllers?' · '+t(controllers===1?'controllerCountOne':'controllerCountMany',
+  {count:numberFormat.format(controllers)}):'';
+ text('homekitDetail',s?homekit+controllerDetail:t('unreachable'));
  attribute('settingHomekit','data-active',String(!!s?.paired_controllers));
- text('matter',s?matter:'Nicht erreichbar');
- text('matterDetail',s?.matter==='active'?'Antriebsbeleuchtung verbunden':s?matter:'Nicht erreichbar');
+ text('matter',s?matter:t('unreachable'));
+ text('matterDetail',s?.matter==='active'?t('driveLightConnected'):s?matter:t('unreachable'));
  attribute('settingMatter','data-active',String(s?.matter==='active'));
  text('homeAddress',s?.connected&&typeof s.hostname==='string'&&/^supramatic-hcp-esp32-[a-z0-9-]+\.local$/i.test(s.hostname)?
   s.hostname:'');
@@ -600,6 +891,16 @@ function controls(){
  update('unpair','disabled',blocked||state.storage_error||!(state.paired_controllers>0));
  update('matterUnpair','disabled',blocked||state.matter!=='active');
  update('matterOpen','disabled',blocked||!['commissioning','closed'].includes(state.matter));
+ update('firmwareUpdate','disabled',blocked||firmwareRunning||state?.stable_ota!==true);
+ update('firmwareClose','disabled',firmwareRunning);
+ if(firmwareOffer&&performance.now()>=firmwareOfferExpires){
+  firmwareOffer=null;
+  update('firmwareNotice','hidden',true);
+  update('firmwareInstall','hidden',true);
+  firmwareText('firmwareOfferExpired');
+ }
+ update('firmwareStationary','hidden',!firmwareOffer||firmwareStationary(state));
+ update('firmwareInstall','disabled',blocked||firmwareRunning||!firmwareOffer||!firmwareStationary(state));
  renderDoor();
 }
 function refresh(){
@@ -609,7 +910,7 @@ function refresh(){
   try{
    const next=await api('/status');
    if(typeof next.connected!=='boolean'||typeof next.storage_error!=='boolean'||
-      !Number.isInteger(next.paired_controllers)||next.paired_controllers<0)throw Error('Ungültiger Status.');
+      !Number.isInteger(next.paired_controllers)||next.paired_controllers<0)throw new UiRequestError('invalidStatus');
    const previousDoor=freshDoor();
    if(typeof next.uptime_ms==='number'&&next.uptime_ms<state?.uptime_ms)doorReceiptWatch=null;
    state=next;statusAt=performance.now();
@@ -621,14 +922,14 @@ function refresh(){
    render();
    if(state.hap_ready&&!state.storage_error){
     const session=await api('/session');
-    if(!/^[0-9a-f]{32}$/.test(session.token))throw Error('Sitzung noch nicht bereit.');
+    if(!/^[0-9a-f]{32}$/.test(session.token))throw new UiRequestError('sessionNotReady');
     if(doorReceiptWatch&&doorReceiptWatch.session!==session.token)doorReceiptWatch=null;
     let nextPair=null,nextMatter=null;
     if(state.paired_controllers===0){
      try{
       const data=await api('/pairing',{headers:{'X-Setup-Token':session.token}});
       if(data.paired!==0||!/^\d{3}-\d{2}-\d{3}$/.test(data.code)||typeof data.payload!=='string')
-       throw Error('Ungültiger HomeKit-Status.');
+       throw new UiRequestError('invalidHomekitStatus');
       nextPair=data;
      }catch(error){if(error.status!==409)throw error;}
     }
@@ -650,7 +951,7 @@ function refresh(){
    cancelLightWatch();
    doorReceiptWatch=null;
    state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
-   render();message(error.message);connectionError=true;
+   render();message(errorMessage(error));connectionError=true;
   }finally{
    controls();
    reading=null;
@@ -665,23 +966,264 @@ async function mutate(path,fields,stillAllowed,onAccepted){
  let sent=false,accepted=false;
  try{
   if(reading)await reading;
-  if(!token||!statusFresh())throw Error('Sitzung wird erneut geprüft. Danach erneut versuchen.');
-  if(document.hidden||!stillAllowed())throw Error('Der Status hat sich geändert. Bitte erneut prüfen.');
+  if(!token||!statusFresh())throw new UiRequestError('sessionRecheck');
+  if(document.hidden||!stillAllowed())throw new UiRequestError('statusChanged');
   sent=true;
   const response=await api(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
    body:new URLSearchParams({...fields,token})});
   onAccepted?.(response);
   accepted=true;
  }catch(error){
-  message(sent&&!error.status?'Keine Bestätigung erhalten. Die Aktion wird nicht automatisch wiederholt. '+error.message:error.message);
+  const reason=errorMessage(error);
+  message(sent&&!error.status?t('actionUnconfirmed',{reason}):reason);
  }finally{
   busy=false;token='';controls();await refresh();
  }
  return accepted;
 }
 
+const firmwareFeed='/ota/stable';
+const firmwareDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+const firmwareToken=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
+const stableVersion=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$/.test(value)&&
+ value.split('.').every(part=>Number(part)<=65535);
+const versionNumber=version=>version.split('.').reduce((number,part)=>number*65536+Number(part),0);
+const firmwareErrors={
+ time_unavailable:'firmwareClock',release_unavailable:'firmwareUnavailable',invalid_release:'firmwareInvalid',
+ update_blocked:'firmwareBlocked',busy:'managementBusy',download_failed:'firmwareDownloadFailed',
+ install_rejected:'firmwareInstallRejected'
+};
+const firmwareError=reason=>Object.hasOwn(firmwareErrors,reason)?firmwareErrors[reason]:'firmwareBlocked';
+const firmwareText=(key,values)=>text('firmwareStatus',t(key,values));
+const uncertainResponse=error=>error instanceof UiRequestError&&
+ ['connectionLost','timeout','invalidResponse'].includes(error.key);
+function firmwareStationary(sample){
+ const door=sample?.door;
+ return sample?.stable_ota===true&&sample.connected===true&&sample.bus_seen===true&&
+  doorStates.has(door?.state)&&!moving(door)&&door.error===false&&
+  Number.isFinite(door.age_ms)&&door.age_ms>=0&&door.age_ms<=500;
+}
+function showFirmwareOffer(offer){
+ firmwareOffer=offer;
+ firmwareOfferExpires=performance.now()+120000;
+ update('firmwareNotice','hidden',!offer);
+ update('firmwareInstall','hidden',!offer);
+ controls();
+}
+async function firmwareSession(){
+ const session=(await api('/session')).token;
+ if(!firmwareToken(session))throw new UiRequestError('sessionNotReady');
+ return session;
+}
+async function requireFirmwareSession(session){
+ if(await firmwareSession()!==session)throw new UiRequestError('firmwareSessionChanged');
+}
+function firmwarePost(path,session,headers={}){
+ return api(path,{method:'POST',headers:{'X-Setup-Token':session,...headers}},10000,202);
+}
+async function firmwareCommand(path,session,headers){
+ try{await firmwarePost(path,session,headers);return true;}
+ catch(error){if(!uncertainResponse(error))throw error;return false;}
+}
+function firmwareNonce(){
+ const number=crypto.getRandomValues(new Uint32Array(1))[0]||1;
+ return {number,header:number.toString(16).padStart(8,'0')};
+}
+async function pollFirmware(read,deadline){
+ while(performance.now()<deadline){
+  try{
+   const result=await read();
+   if(result!==undefined)return result;
+  }catch(error){
+   if(!uncertainResponse(error)&&error.status!==503)throw error;
+  }
+  await new Promise(resolve=>setTimeout(resolve,1500));
+ }
+}
+async function waitFirmware(read,seconds,expired){
+ const result=await pollFirmware(read,performance.now()+seconds*1000);
+ if(result===undefined)throw new UiRequestError(expired);
+ return result;
+}
+async function checkFirmware(runningVersion,session){
+ await firmwarePost(firmwareFeed+'/check',session);
+ return waitFirmware(async()=>{
+  const report=await api(firmwareFeed+'/status');
+  if(report.state==='checking'||report.state==='idle')return;
+  if(report.state==='current')return null;
+  if(report.state==='error')throw new UiRequestError(firmwareError(report.reason));
+  if(report.state!=='available'||!stableVersion(report.version)||!stableVersion(runningVersion)||
+     versionNumber(report.version)<=versionNumber(runningVersion)||!firmwareDigest(report.offer)||
+     !firmwareDigest(report.elf)||!firmwareDigest(report.sha256)||
+     !Number.isInteger(report.bytes)||report.bytes<8192||report.bytes>0x380000)
+   throw new UiRequestError('firmwareInvalid');
+  return {...report,session};
+ },35,'firmwareUnavailable');
+}
+function requireFirmwareStationary(sample){
+ if(!firmwareStationary(sample))throw new UiRequestError('firmwareStationary');
+}
+async function firmwareSource(){
+ const sample=await api('/status');
+ requireFirmwareStationary(sample);
+ const diagnostics=await api('/diagnostics');
+ const ota=await api('/ota/status');
+ if(!stableVersion(sample.version)||sample.version!==diagnostics.version||
+    !firmwareDigest(diagnostics.elf_sha256)||!/^ota_[01]$/.test(ota.slot)||
+    ota.slot!==ota.boot_slot||ota.boot_confirmed!==true||ota.busy!==false||ota.pending_verify!==false)
+  throw new UiRequestError('firmwarePreparationFailed');
+ return {version:sample.version,elf:diagnostics.elf_sha256,slot:ota.slot,guard:ota.hcp_guard};
+}
+async function verifyFirmwareSource(expected){
+ const actual=await firmwareSource();
+ if(actual.version!==expected.version||actual.elf!==expected.elf||actual.slot!==expected.slot)
+  throw new UiRequestError('firmwarePreparationFailed');
+ return actual;
+}
+async function firmwareAdmission(){
+ return waitFirmware(async()=>{
+  const ota=await api('/ota/status');
+  if(ota.busy!==false||ota.pending_verify!==false||ota.boot_confirmed!==true)
+   throw new UiRequestError('firmwarePreparationFailed');
+  if(!['update_health','ulp_crc_observation_incomplete'].includes(ota.update_blocked))
+   return ota.update_blocked;
+ },35,'firmwarePreparationFailed');
+}
+async function prepareFirmware(source,session){
+ const admission=await firmwareAdmission();
+ if(admission==='')return session;
+ if(admission!=='ulp_evidence_or_live_continuity_missing')
+  throw new UiRequestError('firmwarePreparationFailed');
+
+ const restart=await api('/debug/ulp');
+ if(restart.software_reset_observed!==true){
+  firmwareText('firmwareRestart');
+  requireFirmwareStationary(await api('/status'));
+  await requireFirmwareSession(session);
+  const nonce=firmwareNonce();
+  await firmwareCommand('/debug/ulp/restart',session,{
+   'X-Confirm-ULP-Restart':'RESTART','X-ULP-Mode':'development','X-ULP-Nonce':nonce.header
+  });
+  const replacement=await waitFirmware(async()=>{
+   const proof=await api('/debug/ulp');
+   if(proof.nonce!==nonce.number||proof.software_reset_observed!==true)return;
+   if(!firmwareToken(proof.restarted_session)||proof.restarted_session===session)
+    throw new UiRequestError('firmwareSessionChanged');
+   return proof.restarted_session;
+  },85,'firmwareUnknownPreparation');
+  await requireFirmwareSession(replacement);
+  await verifyFirmwareSource(source);
+  session=replacement;
+ }
+
+ const afterRestart=await firmwareAdmission();
+ if(afterRestart==='')return session;
+ if(afterRestart!=='ulp_evidence_or_live_continuity_missing')
+  throw new UiRequestError('firmwarePreparationFailed');
+ const flash=await api('/debug/ulp/flash');
+ if(flash.recoverable===true)throw new UiRequestError('firmwarePreparationFailed');
+ firmwareText('firmwareScratch');
+ requireFirmwareStationary(await api('/status'));
+ await requireFirmwareSession(session);
+ const nonce=firmwareNonce();
+ await firmwareCommand('/debug/ulp/flash',session,{
+  'X-Confirm-ULP-Flash':'FLASH','X-ULP-Mode':'development','X-ULP-Nonce':nonce.header
+ });
+ await waitFirmware(async()=>{
+  const proof=await api('/debug/ulp/flash');
+  if(proof.nonce!==nonce.number)return;
+  if(proof.state===6&&proof.restored===true&&proof.error===0)return true;
+  if(proof.state===6||proof.state===7)throw new UiRequestError('firmwarePreparationFailed');
+ },320,'firmwareUnknownPreparation');
+ if(await firmwareAdmission()!=='')throw new UiRequestError('firmwarePreparationFailed');
+ return session;
+}
+async function firmwareOutcome(attempt,reconcile=false){
+ const {offer,source,nonce}=attempt;
+ const read=path=>api(path,{},3000);
+ const [ota,work]=await Promise.all([read('/ota/status'),read(firmwareFeed+'/status')]);
+ const guard=ota.hcp_guard, matching=guard?.nonce===nonce.number;
+ if(matching||work.nonce===nonce.number)attempt.admitted=true;
+ if(work.nonce===nonce.number&&work.state==='error')return firmwareError(work.reason);
+ if(matching&&(ota.pending_verify===true||ota.phase==='rebooting'||ota.phase==='probation'))
+  firmwareText('firmwareProbation');
+ if(ota.busy!==false||ota.pending_verify!==false||ota.boot_confirmed!==true||ota.slot!==ota.boot_slot)return;
+ if(matching&&ota.phase==='confirmed'&&/^ota_[01]$/.test(ota.slot)&&ota.slot!==source.slot){
+  const diagnostics=await read('/diagnostics');
+  if(diagnostics.version===offer.version&&diagnostics.elf_sha256===offer.elf)
+   return 'firmwareInstalled';
+ }
+ if(matching&&ota.slot===source.slot&&(['rejected','fault'].includes(ota.phase)||
+    ota.update_blocked==='ulp_previous_attempt_failed'||guard.retryable===true)){
+  const diagnostics=await read('/diagnostics');
+  if(diagnostics.version===source.version&&diagnostics.elf_sha256===source.elf)
+   return 'firmwareRestored';
+ }
+ if(!reconcile||performance.now()<attempt.deadline||attempt.admitted||work.state!=='idle'||work.nonce!==0||
+    ota.slot!==source.slot||!['ready','confirmed'].includes(ota.phase)||ota.update_blocked!==''||
+    !Number.isInteger(guard?.nonce)||guard.nonce!==source.guard?.nonce||guard.state!==source.guard.state||
+    ![0,4].includes(guard.state)||guard.retryable!==false)return;
+ // A different boot session can mean the device lost its retained outcome.
+ const [diagnostics,session]=await Promise.all([read('/diagnostics'),read('/session')]);
+ if(session.token===attempt.session&&diagnostics.version===source.version&&diagnostics.elf_sha256===source.elf)
+  return 'firmwareNotRecorded';
+}
+async function observeFirmware(attempt,initial=false){
+ const observed=initial?await pollFirmware(()=>firmwareOutcome(attempt),attempt.deadline):undefined;
+ const outcome=observed??await firmwareOutcome(attempt,true);
+ if(outcome===undefined)throw new UiRequestError('firmwareUnknown');
+ firmwareAttempt=null;
+ firmwareText(outcome,{version:attempt.offer.version});
+}
+const firmwareDialog=el('firmwareDialog');
+el('firmwareUpdate').addEventListener('click',async()=>{
+ if(el('firmwareUpdate').disabled)return;
+ firmwareDialog.showModal();
+ firmwareRunning=true;showFirmwareOffer(null);
+ firmwareText(firmwareAttempt?'firmwareUnknown':'firmwareCheck');
+ try{
+  if(firmwareAttempt)await observeFirmware(firmwareAttempt);
+  else{
+   const offer=await checkFirmware(state?.version,await firmwareSession());
+   showFirmwareOffer(offer);
+   firmwareText(offer?'firmwareAvailable':'firmwareCurrent',offer);
+  }
+ }catch(error){text('firmwareStatus',firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+ finally{firmwareRunning=false;controls();}
+});
+el('firmwareClose').addEventListener('click',()=>{if(!firmwareRunning)firmwareDialog.close();});
+firmwareDialog.addEventListener('cancel',event=>{if(firmwareRunning)event.preventDefault();});
+el('firmwareInstall').addEventListener('click',async()=>{
+ controls();
+ if(el('firmwareInstall').disabled||!firmwareOffer)return;
+ const offer=firmwareOffer;
+ busy=firmwareRunning=true;cancelDrag();cancelLightWatch();showFirmwareOffer(null);
+ firmwareText('firmwareCheck');
+ try{
+  await requireFirmwareSession(offer.session);
+  const source=await firmwareSource();
+  const session=await prepareFirmware(source,offer.session);
+  await requireFirmwareSession(session);
+  const verified=await checkFirmware(source.version,session);
+  if(!verified||!['offer','version','elf','sha256','bytes'].every(field=>offer[field]===verified[field]))
+   throw new UiRequestError('firmwareChanged');
+  const finalSource=await verifyFirmwareSource(source);
+  await requireFirmwareSession(session);
+  const nonce=firmwareNonce();
+  firmwareAttempt={offer,source:finalSource,nonce,session,deadline:performance.now()+455000,admitted:false};
+  firmwareText('firmwareDownload');
+  try{
+   firmwareAttempt.admitted=await firmwareCommand(firmwareFeed+'/install',session,{
+    'X-Confirm-OTA':'UPDATE','X-OTA-Offer':offer.offer,'X-ULP-Nonce':nonce.header
+   });
+  }catch(error){firmwareAttempt=null;throw error;}
+  await observeFirmware(firmwareAttempt,true);
+ }catch(error){text('firmwareStatus',firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+ finally{busy=firmwareRunning=false;controls();refresh();}
+});
+
 const settings=el('settingsDialog');
-const panels={Homekit:'HomeKit',Matter:'Matter',Syslog:'Syslog',Diagnosis:'Diagnose'};
+const panels={Homekit:'HomeKit',Matter:'Matter',Syslog:'Syslog',Diagnosis:t('diagnostics')};
 let activePanel=null;
 function openSettings(key){
  if(settings.open)return;
@@ -744,23 +1286,24 @@ el('matterOpen').addEventListener('click',()=>{
 });
 
 const diagnosisOpen=()=>settings.open&&activePanel==='Diagnosis';
-const unavailable='Nicht verfügbar';
+const unavailable=t('unavailable');
 const resetLabels={
- power_on:'Einschalten',external:'Externer Reset',software:'Software-Reset',panic:'Firmware-Absturz',
- interrupt_watchdog:'Interrupt-Watchdog',task_watchdog:'Task-Watchdog',watchdog:'Watchdog',
- deep_sleep:'Aufwachen aus Tiefschlaf',brownout:'Unterspannung',sdio:'SDIO',usb:'USB',jtag:'JTAG',
- efuse:'eFuse',power_glitch:'Spannungsstörung',cpu_lockup:'CPU-Stillstand',unknown:'Unbekannt'
+ power_on:t('powerOn'),external:t('externalReset'),software:t('softwareReset'),panic:t('firmwareCrash'),
+ interrupt_watchdog:t('interruptWatchdog'),task_watchdog:t('taskWatchdog'),watchdog:t('watchdog'),
+ deep_sleep:t('deepSleepWakeup'),brownout:t('undervoltage'),sdio:'SDIO',usb:'USB',jtag:'JTAG',
+ efuse:'eFuse',power_glitch:t('powerGlitch'),cpu_lockup:t('cpuLockup'),unknown:t('unknown')
 };
 const crashLabels={
- none:'Keiner gefunden',valid:'Lesbarer Dump',corrupt:'Beschädigter Dump',
- read_error:'Lesefehler',summary_unavailable:'Zusammenfassung fehlt'
+ none:t('noCrashDump'),valid:t('readableCrashDump'),corrupt:t('corruptCrashDump'),
+ read_error:t('readError'),summary_unavailable:t('missingSummary')
 };
-const buildLabels={matching:'gleiche Firmware',foreign:'andere Firmware',unknown:'Firmware unbekannt'};
-const diagnosisMatterLabels={disabled:'Deaktiviert',commissioning:'Einrichtung läuft',active:'Verbunden',
- closed:'Nicht verbunden',error:'Einrichtungsfehler'};
+const buildLabels={matching:t('matchingFirmware'),foreign:t('differentFirmware'),unknown:t('unknownFirmware')};
+const matterLabels={disabled:t('disabled'),commissioning:t('setupInProgress'),active:t('connected'),
+ closed:t('notConnected'),error:t('setupError')};
 const diagnosticUint=value=>Number.isInteger(value)&&value>=0&&value<=0xffffffff;
-const diagnosticNumber=(value,unit='')=>diagnosticUint(value)?value.toLocaleString('de-DE')+unit:unavailable;
-const diagnosticLabel=(labels,value)=>typeof value==='string'&&Object.hasOwn(labels,value)?labels[value]:unavailable;
+const diagnosticNumber=(value,unit='')=>diagnosticUint(value)?numberFormat.format(value)+unit:unavailable;
+const diagnosticBytes=(value,key)=>diagnosticUint(value)?t(key,{size:numberFormat.format(value)}):unavailable;
+const diagnosticLabel=(labels,value,fallback=unavailable)=>typeof value==='string'&&Object.hasOwn(labels,value)?labels[value]:fallback;
 const diagnosticFlag=(value,yes,no)=>value===true?yes:value===false?no:unavailable;
 function diagnosticVersion(value){
  const match=typeof value==='string'&&value.match(/^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-dev(?:\.\d{1,6})?)?$/);
@@ -782,11 +1325,11 @@ function heapHistorySummary(history){
   free=Math.min(free,freeBytes);
   largest=Math.min(largest,largestBytes);
  }
- if(!count)return 'Noch keine Messwerte';
- const sinceBoot=index=>((history.first_bucket+index)*5).toLocaleString('de-DE');
- const intervalStarts=first===last?sinceBoot(first):sinceBoot(first)+'–'+sinceBoot(last);
- return diagnosticNumber(free,' B frei')+' · '+diagnosticNumber(largest,' B größter Block')+
-   ' · Minima aus '+count+'/'+samples.length+' 5-Min.-Intervallen · Intervallstarts nach '+intervalStarts+' min Laufzeit';
+ if(!count)return t('noMeasurements');
+ const sinceBoot=index=>numberFormat.format((history.first_bucket+index)*5);
+ const interval=first===last?sinceBoot(first):sinceBoot(first)+'–'+sinceBoot(last);
+ return t('heapHistorySummary',{free:numberFormat.format(free),largest:numberFormat.format(largest),
+  count:numberFormat.format(count),total:numberFormat.format(samples.length),interval});
 }
 function plotHeapHistory(samples){
  const canvas=el('diagnosisHeapGraph'),context=canvas.getContext?.('2d');
@@ -817,12 +1360,12 @@ let diagnosisRead=null,diagnosisGeneration=0,diagnosisCollected=false;
 function renderDiagnosis(report,liveStatus){
  const {heap,hcp,crash,monitoring}=report??{};
  const version=diagnosticVersion(report?.version??liveStatus?.version);
- const wifi=diagnosticFlag(liveStatus?.connected,'Verbunden','Getrennt');
- const homekit=liveStatus?.storage_error===true?'Speicherfehler':diagnosticFlag(liveStatus?.hap_ready,'Bereit','Wird vorbereitet');
- const matter=diagnosticLabel(diagnosisMatterLabels,liveStatus?.matter);
- const bus=diagnosticFlag(hcp?.connected,'Frischer Buskontakt','Kein frischer Buskontakt');
- const memory=diagnosticNumber(heap?.free_internal,' B frei');
- const largest=diagnosticNumber(heap?.largest_internal,' B größter freier Block');
+ const wifi=diagnosticFlag(liveStatus?.connected,t('connected'),t('disconnected'));
+ const homekit=liveStatus?.storage_error===true?t('storageError'):diagnosticFlag(liveStatus?.hap_ready,t('ready'),t('gettingReady'));
+ const matter=diagnosticLabel(matterLabels,liveStatus?.matter);
+ const bus=diagnosticFlag(hcp?.connected,t('freshBusContact'),t('noFreshBusContact'));
+ const memory=diagnosticBytes(heap?.free_internal,'freeBytes');
+ const largest=diagnosticBytes(heap?.largest_internal,'largestBlockBytes');
  const trend=monitoring?.heap?.history;
  const history=heapHistorySummary(trend);
  const reset=diagnosticLabel(resetLabels,report?.reset_reason);
@@ -843,31 +1386,31 @@ function renderDiagnosis(report,liveStatus){
 
  // The public snapshot is built from typed fields. No raw response text enters the preview.
  const uptime=report?.uptime_ms;
- const support=[
-  'supramatic-hcp-esp32 – Supportbericht',
-  'Gerätediagnose: '+(report?'Abgerufen':unavailable),
-  'Firmware: '+version,
-  'Build (ELF SHA-256): '+(typeof report?.elf_sha256==='string'&&/^[a-f0-9]{64}$/.test(report.elf_sha256)?report.elf_sha256:unavailable),
-  'Board: '+((report?.board??liveStatus?.board)==='atoms3_lite_a131'?'AtomS3 Lite + A131':unavailable),
-  'Laufzeit: '+diagnosticNumber(Number.isSafeInteger(uptime)&&uptime>=0?Math.floor(uptime/1000):null,' s'),
-  'Letzter Neustart: '+reset,
-  'Gespeicherter Crashdump: '+dump,
-  'Firmwareabgleich des Dumps: '+match,
-  'Ein gespeicherter Dump kann aus einem früheren Neustart stammen.',
-  'WLAN beim letzten frischen Statusabruf: '+wifi,
-  'WLAN-Neuverbindungen: '+diagnosticNumber(liveStatus?.network?.reconnects),
-  'WLAN-Verluste der IP-Adresse: '+diagnosticNumber(liveStatus?.network?.lease_losses),
-  'HCP-Bus: '+bus,
-  'Alter des letzten Buskontakts: '+diagnosticNumber(hcp?.contact_age_ms,' ms'),
-  'HCP-Statusanfragen: '+diagnosticNumber(hcp?.counters?.status_polls),
-  'HCP-CRC-Fehler: '+diagnosticNumber(hcp?.counters?.crc_errors),
-  'HCP-Formatfehler: '+diagnosticNumber(hcp?.counters?.malformed_frames),
-  'Interner Heap: '+memory,
-  'Seit Start minimal freier interner Heap: '+diagnosticNumber(heap?.minimum_internal,' B'),
-  'Größter freier interner Block: '+diagnosticNumber(heap?.largest_internal,' B'),
-  'Heap-Verlauf dieses Starts: '+history,
-  'Überwachung meldet Einschränkung: '+diagnosticFlag(monitoring?.limited,'Ja','Nein')
- ].join('\n')+'\n';
+ const reportValues=[
+  [t('deviceDiagnostics'),report?t('retrieved'):unavailable],
+  ['Firmware',version],
+  ['Build (ELF SHA-256)',typeof report?.elf_sha256==='string'&&/^[a-f0-9]{64}$/.test(report.elf_sha256)?report.elf_sha256:unavailable],
+  ['Board',(report?.board??liveStatus?.board)==='atoms3_lite_a131'?'AtomS3 Lite + A131':unavailable],
+  [t('uptime'),diagnosticNumber(Number.isSafeInteger(uptime)&&uptime>=0?Math.floor(uptime/1000):null,' s')],
+  [t('lastRestart'),reset],
+  [t('savedCrashDump'),dump],
+  [t('dumpFirmwareMatch'),match],
+  [t('crashHint')],
+  [t('wifiAtLastPoll'),wifi],
+  [t('wifiReconnects'),diagnosticNumber(liveStatus?.network?.reconnects)],
+  [t('wifiLeaseLosses'),diagnosticNumber(liveStatus?.network?.lease_losses)],
+  [t('hcpBus'),bus],
+  [t('lastBusContactAge'),diagnosticNumber(hcp?.contact_age_ms,' ms')],
+  [t('hcpStatusPolls'),diagnosticNumber(hcp?.counters?.status_polls)],
+  [t('hcpCrcErrors'),diagnosticNumber(hcp?.counters?.crc_errors)],
+  [t('hcpFormatErrors'),diagnosticNumber(hcp?.counters?.malformed_frames)],
+  [t('internalHeap'),memory],
+  [t('minimumInternalHeap'),diagnosticNumber(heap?.minimum_internal,' B')],
+  [t('largestInternalBlock'),diagnosticNumber(heap?.largest_internal,' B')],
+  [t('heapHistorySinceBoot'),history],
+  [t('monitoringLimited'),diagnosticFlag(monitoring?.limited,t('yes'),t('no'))]
+ ].map(([label,value])=>value===undefined?label:label+': '+value);
+ const support=['supramatic-hcp-esp32 – '+t('supportReport'),...reportValues].join('\n')+'\n';
  update('supportPreview','value',support);
  attribute('supportDownload','href','data:text/plain;charset=utf-8,'+encodeURIComponent(support));
  text('supportFeedback','');
@@ -889,19 +1432,19 @@ async function refreshDiagnosis(){
  if(!diagnosisOpen())return;
  const generation=++diagnosisGeneration;
  update('diagnosisReload','disabled',true);
- text('diagnosisMessage',diagnosisCollected?'Diagnose wird neu abgerufen. Sichtbar ist der letzte Bericht.':'Diagnose wird abgerufen …');
+ text('diagnosisMessage',diagnosisCollected?t('diagnosisRefreshing'):t('diagnosisLoading'));
  diagnosisRead??=readDiagnosis().finally(()=>{diagnosisRead=null;});
  const {report,liveStatus}=await diagnosisRead;
  if(!diagnosisOpen()||generation!==diagnosisGeneration)return;
  if(report){
   renderDiagnosis(report,liveStatus);
   diagnosisCollected=true;
-  text('diagnosisMessage','Momentaufnahme vom letzten Abruf.');
+  text('diagnosisMessage',t('diagnosisSnapshot'));
  }else if(diagnosisCollected){
-  text('diagnosisMessage','Diagnose konnte nicht aktualisiert werden. Sichtbar ist der letzte Bericht.');
+  text('diagnosisMessage',t('diagnosisRefreshFailed'));
  }else{
   renderDiagnosis(null,liveStatus);
-  text('diagnosisMessage','Gerätediagnose konnte nicht abgerufen werden. Der Bericht enthält nur verfügbare Statusdaten.');
+  text('diagnosisMessage',t('diagnosisReadFailed'));
  }
  update('diagnosisReload','disabled',false);
 }
@@ -913,12 +1456,12 @@ el('supportCopy').addEventListener('click',async()=>{
  if(!diagnosisOpen()||!content)return;
  try{
   await navigator.clipboard.writeText(content);
-  if(diagnosisOpen()&&generation===diagnosisGeneration)text('supportFeedback','Bericht kopiert.');
+  if(diagnosisOpen()&&generation===diagnosisGeneration)text('supportFeedback',t('reportCopied'));
  }catch{
   if(!diagnosisOpen()||generation!==diagnosisGeneration)return;
   preview.focus();
   preview.select();
-  text('supportFeedback','Bericht markiert. Kopiere ihn über das Browsermenü oder lade ihn herunter.');
+  text('supportFeedback',t('reportSelected'));
  }
 });
 
@@ -943,21 +1486,21 @@ function refreshSyslog(){
   try{
    const data=await api('/syslog');
    if(typeof data.server!=='string'||!Number.isInteger(data.port)||data.port<1||data.port>65535)
-    throw Error('Ungültiger Syslog-Status.');
+    throw new UiRequestError('invalidSyslogStatus');
    // A read started before saving may complete while the mutation is pending.
    if(busy)return;
    syslogConfig=data;
-   const labels={disabled:'Deaktiviert',waiting_wifi:'Wartet auf WLAN',ready:'UDP bereit',
-    sending:'UDP aktiv',send_error:'Sendefehler',config_error:'Speicherfehler'};
-   text('syslogSummary',data.storage_error?'Speicherfehler':labels[data.state]||'Bereit');
+   const labels={disabled:t('disabled'),waiting_wifi:t('waitingForWifi'),ready:t('udpReady'),
+    sending:t('udpActive'),send_error:t('sendError'),config_error:t('storageError')};
+   text('syslogSummary',data.storage_error?t('storageError'):labels[data.state]||t('ready'));
    attribute('settingSyslog','data-active',String(!data.storage_error&&['ready','sending'].includes(data.state)));
-   text('syslogReadError',data.storage_error?'Speichern fehlgeschlagen.':'');
+   text('syslogReadError',data.storage_error?t('saveFailed'):'');
    if(syslogOpen())fillSyslog();
   }catch(error){
    if(busy)return;
    syslogConfig=null;
-   text('syslogSummary','Nicht erreichbar');
-   text('syslogReadError',error.message);
+   text('syslogSummary',t('unreachable'));
+   text('syslogReadError',errorMessage(error));
    attribute('settingSyslog','data-active','false');
   }finally{
    syslogRead=null;controls();focusSyslogOnDesktop();
@@ -980,15 +1523,15 @@ el('syslogForm').addEventListener('submit',async event=>{
  const target=syslogTarget.value.trim();
  const [server,port='514',extra]=target.split(':');
  if(extra!==undefined||(!server&&target)){
-  syslogError('Server als IPv4-Adresse mit optionalem UDP-Port eingeben.');return;
+  syslogError(t('syslogAddressHint'));return;
  }
  const parts=server.split('.');
  if(server&&(parts.length!==4||!parts.every(p=>/^(0|[1-9][0-9]{0,2})$/.test(p)&&Number(p)<=255)||
     Number(parts[0])===0||Number(parts[0])>=224)){
-  syslogError('Gültige IPv4-Adresse eingeben.');return;
+  syslogError(t('invalidIpv4'));return;
  }
  if(!/^[0-9]{1,5}$/.test(port)||Number(port)<1||Number(port)>65535){
-  syslogError('UDP-Port muss zwischen 1 und 65535 liegen.');return;
+  syslogError(t('invalidUdpPort'));return;
  }
  if(await mutate('/syslog',{server,port,confirm:'SYSLOG'},
     ()=>state.hap_ready&&!state.pending&&!state.storage_error)){

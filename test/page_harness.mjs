@@ -46,7 +46,19 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
     }
     return elements.get(id);
   };
-  document = { hidden: false, activeElement: null, getElementById: element,
+  document = { hidden: false, activeElement: null, documentElement: { lang: '' }, getElementById: element,
+    querySelectorAll(selector) {
+      const datasetKey = { '[data-i18n]': 'i18n', '[data-i18n-aria-label]': 'i18nAriaLabel' }[selector];
+      assert.ok(datasetKey, `Unsupported selector ${selector}`);
+      const attribute = selector.slice(1, -1);
+      const tags = html.matchAll(new RegExp(`<\\w+\\s([^>]*\\s?${attribute}="([^"]+)"[^>]*)>`, 'g'));
+      return Array.from(tags, ([, attributes, value]) => {
+        const id = attributes.match(/\bid="([^"]+)"/)?.[1];
+        const label = id ? element(id) : { setAttribute() {} };
+        label.dataset = { ...label.dataset, [datasetKey]: value };
+        return label;
+      });
+    },
     addEventListener(event, fn) { listeners.set('document:' + event, fn); } };
   const context = {
     document,
@@ -56,7 +68,7 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
       calls.push({ path, options });
       return handler ? handler(path, options, defaultResponse) : defaultResponse(path);
     },
-    setTimeout(fn, ms) { assert.ok([250,300,10000,330000].includes(ms)); timers.set(++sequence, fn); return sequence; },
+    setTimeout(fn, ms) { assert.ok([250,300,1500,3000,10000,330000].includes(ms)); timers.set(++sequence, {fn,ms}); return sequence; },
     clearTimeout(id) { timers.delete(id); },
     setInterval(fn, ms) { assert.equal(ms, 3000); intervals.push(fn); },
     AbortController, TextEncoder, URLSearchParams, performance, ...globals
@@ -69,7 +81,13 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
       listeners.get(key)({ preventDefault() {}, ...properties });
       await settle();
     },
-    async expire() { for (const fn of [...timers.values()]) fn(); await settle(); },
+    async expire(delay) {
+      for (const [id,{fn,ms}] of [...timers]) {
+        if(delay!==undefined&&delay!==ms)continue;
+        timers.delete(id);fn();
+      }
+      await settle();
+    },
     paths() { return calls.map(c => c.path); },
     posts() { return calls.filter(c => c.options.method === 'POST'); }
   };

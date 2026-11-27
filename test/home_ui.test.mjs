@@ -21,8 +21,213 @@ const pairing = { paired: 0, code: '111-22-333', payload: 'X-HM://0023ISYWYABCD'
 const syslogStatus = {server:'192.0.2.8',port:1514,state:'sending',sent:12,dropped:2,storage_error:false};
 const defaultResponse = path => ok(path === '/status' ? { ...status } :
   path === '/session' ? { token: tokenA } : path === '/syslog' ? { ...syslogStatus } : { ...pairing });
-const loadUi = (handler, globals = { qrcode }) => loadPage('ui.html', defaultResponse, handler, globals);
+const loadUi = (handler, globals = { qrcode }) => loadPage('ui.html', defaultResponse, handler, {
+  ...globals, navigator: { languages: ['de-DE'], ...globals.navigator }
+});
 const pairingPaths = ui => ui.paths().filter(path => path !== '/syslog');
+
+const stableFeed='/ota/stable';
+const stableOffer={state:'available',version:'0.7.60',offer:'a'.repeat(64),
+  sha256:'b'.repeat(64),elf:'c'.repeat(64),bytes:1250000};
+const accepted=()=>({...ok({}),status:202});
+function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=false,prepared=false,
+                   changed=false,badScratch=false,lostRestart=false,lostInstall=false,badElf=false,
+                   staleRestartProof=false,rollback=false,checkRejected,unrecorded=false,
+                   otherSession='',locale='en-US'}={}){
+ let checks=0,restart=0,scratch=0,install=0,finalReads=0,nonce=0,testNow=0;
+ let restartReads=0, lostBeforeAdmission=false, sourceReconciled=false;
+ const runningElf='f'.repeat(64);
+ const legacySlot='ota_0',targetSlot='ota_1';
+ const ui=loadUi((path,options,fallback)=>{
+  const post=options.method==='POST';
+  const final=install&&finalReads>1;
+  const updated=final&&!rollback;
+  const version=updated?stableOffer.version:'0.7.59';
+  const slot=updated?targetSlot:legacySlot;
+  if(path==='/status')return ok({...status,paired_controllers:1,stable_ota:enabled,version,
+    door:{...status.door,state:moving||(moveOnInstall&&checks>0)?'opening':'closed'}});
+  if(path==='/session')return ok({token:
+    (otherSession==='before'&&checks>0||otherSession==='after'&&restart)?'5'.repeat(32):restart?tokenB:tokenA});
+  if(path==='/diagnostics')return ok({version,elf_sha256:
+    lostBeforeAdmission&&!sourceReconciled?'6'.repeat(64):updated&&!badElf?stableOffer.elf:runningElf});
+  if(path===stableFeed+'/check'&&post){
+   checks++;
+   return checkRejected?{ok:false,status:503,json:async()=>({reason:checkRejected})}:accepted();
+  }
+  if(path===stableFeed+'/status'&&lostBeforeAdmission&&checks===2)return ok({state:'idle',nonce:0});
+  if(path===stableFeed+'/status')return ok(install?{state:final?'submitted':'installing',nonce:install}:
+    changed&&checks>1?{...offer,offer:'d'.repeat(64)}:offer);
+  if(path==='/ota/status'){
+   if(install)finalReads++;
+   return ok({busy:!!install&&!final,pending_verify:!!install&&!final,boot_confirmed:!install||final,
+     slot,boot_slot:slot,phase:updated?'confirmed':install&&!final?'probation':'ready',
+     hcp_guard:{nonce:install,state:install?4:0,retryable:false},
+     update_blocked:final&&rollback?'ulp_previous_attempt_failed':
+       prepared||scratch?'':'ulp_evidence_or_live_continuity_missing'});
+  }
+  if(path==='/debug/ulp/restart'&&post){
+   restart=Number.parseInt(options.headers['X-ULP-Nonce'],16);
+   if(lostRestart)throw new TypeError('connection lost on restart');
+   return accepted();
+  }
+  if(path==='/debug/ulp')return ok({nonce:restart&&staleRestartProof&&restartReads++===0?restart+1:restart,
+    software_reset_observed:!!restart,restarted_session:restart?tokenB:''});
+  if(path==='/debug/ulp/flash'){
+   if(!post)return ok({nonce:scratch,state:!scratch?0:badScratch?7:6,restored:!badScratch,error:badScratch?1:0});
+   scratch=Number.parseInt(options.headers['X-ULP-Nonce'],16);return accepted();
+  }
+  if(path===stableFeed+'/install'&&post){
+   if(unrecorded){
+    lostBeforeAdmission=true;
+    throw new TypeError('connection lost before the device admitted the request');
+   }
+   install=Number.parseInt(options.headers['X-ULP-Nonce'],16);
+   if(lostInstall)throw new TypeError('connection lost on install');
+   return accepted();
+  }
+  return fallback(path);
+ },{qrcode,navigator:{languages:[locale]},performance:{now:()=>testNow},
+    crypto:{getRandomValues:array=>{array[0]=++nonce;return array;}}});
+ return {...ui,advanceTime:ms=>{testNow+=ms;},confirmSource:()=>{sourceReconciled=true;}};
+}
+const firmwarePosts=ui=>ui.posts().map(request=>request.path);
+async function settleFirmware(ui){
+ for(let i=0;i<8;i++){await settle();await ui.expire(1500);}
+}
+
+test('stable version click checks read-only and exposes the localized offer',async()=>{
+ const dev=stableUi({enabled:false});
+ await settle();
+ assert.equal(dev.element('firmwareUpdate').hidden,true);
+ assert.deepEqual(firmwarePosts(dev),[]);
+ const ui=stableUi({locale:'de-DE'});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,true);
+ assert.equal(ui.element('firmwareTitle').textContent,'Firmware-Updates');
+ assert.match(ui.element('firmwareStatus').textContent,/0\.7\.60 ist verfügbar/);
+ assert.equal(ui.element('firmwareInstall').textContent,'Installieren');
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+ assert.deepEqual(Object.entries(ui.posts()[0].options.headers),[['X-Setup-Token',tokenA]]);
+ assert.equal(ui.posts()[0].options.body,undefined);
+});
+
+test('typed update check refusals are localized before polling',async()=>{
+ const ui=stableUi({locale:'de-DE',checkRejected:'time_unavailable'});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareInstall').hidden,true);
+ assert.equal(ui.element('firmwareStatus').textContent,'Die Gerätezeit ist noch nicht verfügbar.');
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+ assert.ok(!ui.paths().includes(stableFeed+'/status'));
+});
+
+test('install obtains restart and restored scratch proof with new session and observes final probation',async()=>{
+ const ui=stableUi({lostRestart:true,lostInstall:true});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check','/debug/ulp/restart','/debug/ulp/flash',
+   stableFeed+'/check',stableFeed+'/install']);
+ const [check,restart,flash,recheck,install]=ui.posts();
+ assert.equal(check.options.headers['X-Setup-Token'],tokenA);
+ assert.equal(restart.options.headers['X-ULP-Nonce'],'00000001');
+ assert.equal(restart.options.headers['X-Confirm-ULP-Restart'],'RESTART');
+ assert.equal(flash.options.headers['X-Setup-Token'],tokenB);
+ assert.equal(flash.options.headers['X-Confirm-ULP-Flash'],'FLASH');
+ assert.equal(recheck.options.headers['X-Setup-Token'],tokenB);
+ assert.equal(install.options.headers['X-Setup-Token'],tokenB);
+ assert.equal(install.options.headers['X-OTA-Offer'],stableOffer.offer);
+ assert.equal(install.options.headers['X-Confirm-OTA'],'UPDATE');
+ assert.equal(install.options.headers['X-ULP-Nonce'],'00000003');
+ assert.equal(install.options.body,undefined);
+ assert.match(ui.element('firmwareStatus').textContent,/Version 0\.7\.60 installed/);
+});
+
+test('a stale restart nonce cannot permit scratch writes',async()=>{
+ const ui=stableUi({staleRestartProof:true});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.fire('firmwareInstall:click');
+ for(let i=0;i<8;i++)await settle();
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check','/debug/ulp/restart']);
+ assert.match(ui.element('firmwareStatus').textContent,/HCP bus/);
+ await settleFirmware(ui);
+ assert.match(ui.element('firmwareStatus').textContent,/installed/);
+});
+
+test('an unrelated LAN session cannot authorize preparation or installation',async()=>{
+ for(const otherSession of ['before','after']){
+  const ui=stableUi({otherSession});
+  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+  assert.deepEqual(firmwarePosts(ui),otherSession==='before'?[stableFeed+'/check']:
+    [stableFeed+'/check','/debug/ulp/restart']);
+  assert.match(ui.element('firmwareStatus').textContent,/device session changed/);
+ }
+});
+
+test('moving or changing feedback, bad scratch proof and a changed offer prevent install',async()=>{
+ for(const [args,count,message] of [
+   [{moving:true},1,/is available/],
+   [{moveOnInstall:true},1,/stationary door/],
+   [{badScratch:true},3,/preparation failed/],
+   [{changed:true,prepared:true},2,/available release changed/]
+ ]){
+  const ui=stableUi(args);
+  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+  if(args.moving)assert.equal(ui.element('firmwareInstall').disabled,true);
+  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+  assert.equal(ui.posts().length,count);
+  assert.ok(!firmwarePosts(ui).includes(stableFeed+'/install'));
+  assert.match(ui.element('firmwareStatus').textContent,message);
+ }
+});
+
+test('an expired offer requires a new check and a rollback never presents success',async()=>{
+ const expired=stableUi();
+ await settle();await expired.fire('firmwareUpdate:click');await settleFirmware(expired);
+ expired.advanceTime(120000);
+ await expired.fire('firmwareInstall:click');await settleFirmware(expired);
+ assert.deepEqual(firmwarePosts(expired),[stableFeed+'/check']);
+ assert.match(expired.element('firmwareStatus').textContent,/offer expired/);
+
+ const ui=stableUi({prepared:true,rollback:true,lostInstall:true});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
+ assert.match(ui.element('firmwareStatus').textContent,/previous firmware is active/);
+});
+
+test('mismatched ELF cannot confirm success and re-opening observes with GET only',async()=>{
+ const ui=stableUi({prepared:true,badElf:true,lostInstall:true});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ ui.advanceTime(460000);await settleFirmware(ui);
+ assert.match(ui.element('firmwareStatus').textContent,/Installation status is unknown/);
+ await ui.poll();await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
+});
+
+test('lost unrecorded install consumes its single deadline and can reconcile only with fresh same-source evidence',async()=>{
+ const ui=stableUi({prepared:true,unrecorded:true});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ const posts=[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install'];
+ assert.deepEqual(firmwarePosts(ui),posts);
+ assert.equal(ui.element('firmwareClose').disabled,true);
+
+ ui.advanceTime(455000);await settleFirmware(ui);await ui.poll();
+ assert.match(ui.element('firmwareStatus').textContent,/Installation status is unknown/);
+ await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settle();
+ assert.equal(ui.element('firmwareClose').disabled,false);
+ assert.match(ui.element('firmwareStatus').textContent,/Installation status is unknown/);
+ assert.deepEqual(firmwarePosts(ui),posts);
+
+ ui.confirmSource();
+ await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settle();
+ assert.match(ui.element('firmwareStatus').textContent,/recorded no installation/);
+ assert.deepEqual(firmwarePosts(ui),posts);
+ assert.equal(ui.element('firmwareInstall').hidden,true);
+ await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.deepEqual(firmwarePosts(ui),[...posts,stableFeed+'/check']);
+});
 
 const loadSyslogUi = (post = () => ok({ok:true})) => loadUi((path,options,fallback)=>{
   if(path==='/syslog')return options.method==='POST'?post(options):ok({...syslogStatus});
@@ -77,11 +282,12 @@ test('a lost Syslog save response retains the draft and never replays the change
   assert.match(ui.element('popupMessage').textContent,/nicht automatisch wiederholt/);
 });
 test('a Syslog persistence failure preserves the draft and exposes the failure',async()=>{
-  const ui=loadSyslogUi(()=>rejected(503,'Syslog persistence failed'));await settle();
+  const ui=loadSyslogUi(()=>rejected(503,'Syslog persistence failed; refresh status'));await settle();
   await ui.fire('settingSyslog:click');
   ui.element('syslogTarget').value='192.0.2.9:514';await ui.fire('syslogTarget:input');
   await ui.fire('syslogForm:submit');
-  assert.equal(ui.posts().length,1);assert.match(ui.element('popupMessage').textContent,/Syslog persistence failed/);
+  assert.equal(ui.posts().length,1);
+  assert.equal(ui.element('popupMessage').textContent,'Die Syslog-Einstellungen konnten nicht gespeichert werden. Prüfe den Status.');
   assert.equal(ui.element('syslogTarget').value,'192.0.2.9:514');
 });
 

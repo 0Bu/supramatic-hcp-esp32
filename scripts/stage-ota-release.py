@@ -18,6 +18,7 @@ spec = importlib.util.spec_from_file_location("deploy_ota", ROOT / "scripts/depl
 deploy_ota = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = deploy_ota
 spec.loader.exec_module(deploy_ota)
+public_version = deploy_ota.VERSIONS["public_version"]
 
 
 def checked_head():
@@ -51,6 +52,7 @@ def stage(bundle_dir, output):
     )
     bundle = deploy_ota.Bundle.load(bundle_dir)
     version = (ROOT / "version.txt").read_text().strip()
+    _, channel = public_version(version)
     if bundle.manifest["version"] != version:
         raise ValueError("signed artifact version differs from version.txt")
 
@@ -72,6 +74,9 @@ def stage(bundle_dir, output):
         with zipfile.ZipFile(ota_zip, "x", compression=zipfile.ZIP_DEFLATED) as archive:
             for name in (*OTA_INDEX_FILES, app_name):
                 archive.write(snapshot / name, arcname=name)
+        if channel == "stable":
+            for name in (*OTA_INDEX_FILES, app_name):
+                (snapshot / name).replace(staged / name)
 
         source_archive = staged / "source.tar.gz"
         subprocess.run(

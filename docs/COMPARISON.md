@@ -10,7 +10,7 @@ Both projects emulate a Hörmann UAP1 accessory over RS485.
 | Drive lamp | On/off through Matter and the LAN UI, using the reported lamp state. | Optional on/off light that follows the reported lamp state. |
 | Setup | Web Installer, Matter/BLE QR for Wi-Fi and lamp, then HomeKit QR for the door. | YAML for the UART, Modbus hub and selected entities. |
 | Diagnostics | LAN dashboard and APIs for HCP status, command receipts and a redacted support report. | Optional connectivity, actuator error, detailed door state, motor serial number and motor firmware version. |
-| Restart and OTA | The retained ULP responder sends neutral replies through qualified software restarts and signed OTA probation. Motion stays inhibited. | ESPHome warns that restarting the device, including for OTA, can leave the drive unresponsive until it is power-cycled. |
+| Restart and OTA | The LAN UI offers signed stable updates. The retained ULP responder sends neutral replies through qualified restarts and probation while motion stays inhibited. | ESPHome warns that restarting the device, including for OTA, can leave the drive unresponsive until it is power-cycled. |
 
 Connected ULP OTA and Apple Home door and lamp control were verified on the
 reference E4 B1 installation with `0.7.44-dev`. [Validation](VALIDATION.md)

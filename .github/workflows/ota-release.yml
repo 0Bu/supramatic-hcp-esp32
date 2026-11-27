@@ -69,6 +69,8 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: scripts/free-ci-sdk-space.sh
       - name: Build the supported ULP profile
+        env:
+          SUPRAMATIC_CI_BUILD: '1'
         run: |
           python3 scripts/fetch-components.py
           scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter

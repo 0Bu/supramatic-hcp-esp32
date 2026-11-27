@@ -7,6 +7,7 @@ import http.client
 import json
 from pathlib import Path
 import re
+import runpy
 import secrets
 import subprocess
 import sys
@@ -14,7 +15,9 @@ import time
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = re.compile(r'(\d+)\.(\d+)\.(\d+)-dev\Z', re.ASCII)
+VERSIONS = runpy.run_path(str(Path(__file__).with_name('ota_version.py')))
+parse_version = VERSIONS['parse_version']
+image_info = runpy.run_path(str(Path(__file__).with_name('ota-artifact.py')))['image_info']
 DIGEST = re.compile(r'[0-9a-f]{64}\Z')
 TRANSIENT = (OSError, http.client.HTTPException)
 LOST_RESPONSE = (*TRANSIENT, json.JSONDecodeError)
@@ -43,7 +46,7 @@ class Bundle:
             raise DeploymentError('Bundle index signature verification failed')
         manifest = json.loads(raw)
         name = manifest['file']
-        if Path(name).name != name or not name.endswith('.bin'):
+        if name != VERSIONS['app_filename'](manifest['version']):
             raise DeploymentError('Invalid application filename')
         with (directory / name).open('rb') as firmware:
             payload = firmware.read(0x380001)
@@ -55,7 +58,11 @@ class Bundle:
                 hashlib.sha256(payload).hexdigest() != manifest['sha256'] or
                 hashlib.sha256(payload[384:512]).hexdigest() != manifest['ulp_contract_sha256']):
             raise DeploymentError('Application does not match the signed target and payload')
-        version_tuple(manifest['version'])
+        info = image_info(payload)
+        if (any(manifest[key] != info[key] for key in
+                ('version', 'elf_sha256', 'board', 'profile', 'transport', 'ulp_contract_sha256')) or
+                manifest.get('channel', 'dev') != info['channel']):
+            raise DeploymentError('Application does not match the signed target and payload')
         return cls(manifest, payload)
 
     @property
@@ -63,13 +70,6 @@ class Bundle:
         # The signed 128-byte ULP descriptor contains the immutable-code SHA.
         # The full binary SHA also covers writable memory and differs.
         return self.payload[448:480].hex()
-
-
-def version_tuple(version):
-    match = VERSION.fullmatch(version)
-    if not match:
-        raise DeploymentError('Expected a development-channel version')
-    return tuple(map(int, match.groups()))
 
 
 def nonce():
@@ -266,15 +266,22 @@ def main():
                 raise DeploymentError('Target ELF is running but boot confirmation is pending')
             print(f'{diag["version"]} is already running and confirmed')
             return 0
-        if version_tuple(bundle.manifest['version']) <= version_tuple(diag['version']):
+        candidate, candidate_channel = parse_version(bundle.manifest['version'])
+        running, running_channel = parse_version(diag['version'])
+        if candidate <= running:
             raise DeploymentError('Signed target is not newer than the running version')
+        if running_channel == 'stable' and candidate_channel != 'stable':
+            raise DeploymentError('Stable firmware requires a stable update')
+        if (running_channel == 'dev' and candidate_channel == 'stable' and
+                running < parse_version(VERSIONS['BOOTSTRAP_VERSION'])[0]):
+            raise DeploymentError(f"Install the {VERSIONS['BOOTSTRAP_VERSION']} OTA bootstrap first")
         if diag['hcp']['transport']['ulp']['code_sha'] != bundle.resident_code_sha256:
             raise DeploymentError('Bundle does not preserve the currently active ULP kernel')
         print(f'{diag["version"]} on {status["slot"]}: '
               f'{status.get("update_blocked") or "OTA ready"}', flush=True)
         if args.check:
             return 0 if status.get('development_ota') else 2
-        if version_tuple(diag['version']) < (0, 7, 49) and diag['hcp']['counters']['crc_errors']:
+        if running < (0, 7, 49) and diag['hcp']['counters']['crc_errors']:
             raise DeploymentError('Installed firmware requires absolute CRC zero; upload is blocked')
         deploy(device, bundle, {**diag, 'slot': status['slot']})
         print(f'Confirmed {bundle.manifest["version"]} and its signed ELF identity')

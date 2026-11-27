@@ -110,6 +110,8 @@ class InstallerAssemblyTests(unittest.TestCase):
             (project / "installer" / "local-only.txt").write_text("synthetic excluded extra")
             build, files = self.fake_build(directory)
             (build / "sdkconfig").write_text("CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y\n")
+            description = build / "project_description.json"
+            description.write_text(json.dumps({**json.loads(description.read_text()), "project_version": "0.7.59"}))
             bundle = project / "signed"
             bundle.mkdir()
             unsigned = files["supramatic-hcp-esp32.bin"]
@@ -118,7 +120,7 @@ class InstallerAssemblyTests(unittest.TestCase):
             initial = b"verified OTA baseline"
             (bundle / "ota-data-initial.bin").write_bytes(initial)
             (bundle / "ota-artifact.json").write_text(json.dumps({
-                "file": "signed-app.bin", "version": "0.2.10-setup", "profile": "homekit_matter",
+                "file": "signed-app.bin", "version": "0.7.59", "profile": "homekit_matter",
                 "unsigned_bytes": len(unsigned), "sha256": hashlib.sha256(signed).hexdigest(),
                 "partition_table_sha256": hashlib.sha256(files["partition_table/partition-table.bin"]).hexdigest(),
                 "bootloader_sha256": hashlib.sha256(files["bootloader/bootloader.bin"]).hexdigest(),
@@ -146,6 +148,7 @@ class InstallerAssemblyTests(unittest.TestCase):
                 ["scripts/check-target-build.py", "homekit_matter", "--board", "atoms3_lite_a131", "--build-dir", "build"],
                 ["scripts/verify-ota-artifact.py", "signed"],
             ])
+            self.assertEqual(offer["version"], "0.7.59")
             self.assertEqual(offer["provenance"]["app_sha256"], hashlib.sha256(signed).hexdigest())
             self.assertEqual((site / "supramatic-hcp-esp32.bin").read_bytes(), signed)
             self.assertEqual((site / "supramatic-hcp-esp32-web-ota_data_initial.bin").read_bytes(), initial)

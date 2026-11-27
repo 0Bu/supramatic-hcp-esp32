@@ -7,9 +7,11 @@
 <style>
 :root {
   color-scheme:dark;
-  --bg:#020617; --card:#0f172a; --fg:#f1f5f9; --muted:#a5b4ca; --line:#1e293b;
-  --accent:#1d4ed8; --accent-hover:#1e40af; --accent-text:#93c5fd; --accent-tint:#172554;
-  --log-bg:#020617; --log-fg:#cbd5e1; --warn:#fbbf24; --err:#fca5a5; --ok:#6ee7b7;
+  /* Keep these colors aligned with the device UI in main/www/ui.html. */
+  --bg:#050916; --card:#111929; --line:#273247; --fg:#f1f5f9; --muted:#a5b4ca;
+  --blue:#2455d9; --accent:#a7cdff; --green:#6ee7b7; --amber:#fbbf24;
+  --button:#202c40; --red:#aa3545;
+  --error-text:color-mix(in srgb,var(--red) 40%,var(--fg));
   --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
@@ -23,7 +25,10 @@ body {
 button { font:inherit; }
 
 .installer { --log-height:clamp(120px, 27.5vh, 240px); max-width:760px; margin:0 auto; }
-.installer-card { padding:20px; background:var(--card); border:1px solid var(--line); border-radius:14px; }
+.installer-card {
+  padding:20px; border:1px solid var(--line); border-radius:14px;
+  background:linear-gradient(155deg,var(--card),var(--bg));
+}
 .installer-head { display:flex; align-items:center; gap:12px; }
 .installer-logo { width:32px; height:32px; flex:none; border-radius:8px; }
 h1 { margin:0; font-size:17px; font-weight:600; letter-spacing:-.01em; }
@@ -33,25 +38,22 @@ h1 { margin:0; font-size:17px; font-weight:600; letter-spacing:-.01em; }
 .installer-group { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; }
 .installer-button {
   width:8rem; min-height:40px; padding:8px 12px; border-radius:10px; font-size:14px; font-weight:600; cursor:pointer;
-  transition:background-color .15s ease,border-color .15s ease;
+  border:1px solid var(--line); transition:filter .15s ease;
 }
-.installer-button-primary { color:#fff; background-color:var(--accent); border:1px solid var(--accent); }
-.installer-button-primary:hover:not(:disabled) { background-color:var(--accent-hover); border-color:var(--accent-hover); }
-.installer-button-secondary {
-  color:var(--accent-text); background-color:transparent;
-  border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));
-}
-.installer-button-secondary:hover:not(:disabled) { background-color:var(--accent-tint); }
-.installer-button:focus-visible { outline:2px solid var(--accent-text); outline-offset:3px; }
-button:disabled { cursor:default; opacity:.5; }
+.installer-button-secondary { color:var(--fg); background-color:var(--button); }
 /* With other firmware Clean flash is the only firmware action, so it takes the primary look. */
-#flash-button[hidden] + #clean-flash-button { color:#fff; background-color:var(--accent); border-color:var(--accent); }
+.installer-button-primary, #flash-button[hidden] + #clean-flash-button {
+  color:#fff; background-color:var(--blue); border-color:var(--blue);
+  --progress-fill:color-mix(in srgb,var(--blue) 60%,var(--bg));
+}
+.installer-button:hover:not(:disabled) { filter:brightness(1.38); }
+.installer-button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+button:disabled { cursor:default; opacity:.5; }
 /* Flash progress fills the button that started it, from left to right. */
 .installer-button[data-progress] {
   opacity:1;
   background-image:linear-gradient(to right, var(--progress-fill) var(--progress, 0%), transparent var(--progress, 0%));
 }
-.installer-button-primary, #flash-button[hidden] + #clean-flash-button { --progress-fill:color-mix(in srgb,var(--accent) 60%,#000); }
 .installer-button-secondary { --progress-fill:color-mix(in srgb,var(--accent) 22%,transparent); }
 
 .installer-log {
@@ -64,37 +66,37 @@ button:disabled { cursor:default; opacity:.5; }
 }
 .installer-live { display:inline-flex; align-items:center; gap:6px; }
 .installer-live::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--line); }
-.installer-live[data-state="live"]::before { background:var(--ok); }
+.installer-live[data-state="live"]::before { background:var(--green); }
 .installer-live[data-state="connecting"]::before, .installer-live[data-state="closing"]::before { background:var(--accent); }
-.installer-live[data-state="error"]::before { background:var(--err); }
+.installer-live[data-state="error"]::before { background:var(--error-text); }
 .installer-monitor-output {
   /* A fixed height that depends only on the window: new lines scroll inside, the page never moves. */
   height:var(--log-height); margin:0; padding:10px 12px; overflow-x:auto; overflow-y:auto;
-  background:var(--log-bg); color:var(--log-fg); font:12px/1.55 var(--mono); white-space:pre; overflow-wrap:normal;
+  background:var(--bg); color:var(--fg); font:12px/1.55 var(--mono); white-space:pre; overflow-wrap:normal;
 }
-.installer-monitor-line-status { color:var(--accent-text); }
-.installer-monitor-line-warning { color:var(--warn); }
-.installer-monitor-line-error { color:var(--err); }
-.matter-log-link { color:var(--accent-text); }
+.installer-monitor-line-status { color:var(--accent); }
+.installer-monitor-line-warning { color:var(--amber); }
+.installer-monitor-line-error { color:var(--error-text); }
+.matter-log-link { color:var(--accent); }
 
 .setup-card { margin-top:16px; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--card); }
 .setup-heading { display:flex; justify-content:space-between; align-items:center; gap:16px; }
 .setup-heading h2 { margin:0; font-size:14px; letter-spacing:-.025em; }
 .setup-badge { flex:none; padding:5px 10px; border:1px solid var(--line); border-radius:20px; background:var(--card); color:var(--muted); font-size:11px; font-weight:650; }
-.setup-card[data-state="complete"] .setup-badge { color:var(--ok); border-color:var(--ok); }
-.setup-card[data-state="error"] .setup-badge { color:var(--err); border-color:var(--err); }
+.setup-card[data-state="complete"] .setup-badge { color:var(--green); border-color:var(--green); }
+.setup-card[data-state="error"] .setup-badge { color:var(--error-text); border-color:var(--error-text); }
 .setup-codes { display:grid; grid-template-columns:1fr 1fr; gap:24px; margin-top:10px; }
 .setup-code { min-width:0; text-align:center; }
 .setup-code h3 { margin:0; color:var(--fg); font-size:14px; font-weight:650; }
 .setup-qr { width:min(100%,128px); aspect-ratio:1; margin:6px auto 4px; display:grid; place-items:center; overflow:hidden; border:1px solid var(--line); border-radius:12px; color:var(--muted); background:var(--card); }
 .setup-qr svg { display:block; width:100%; height:auto; }
-.setup-qr[data-state="active"] { border-color:var(--accent-text); background:#fff; box-shadow:0 5px 16px #0000000a; }
-.setup-qr[data-state="done"] { color:var(--ok); }
+.setup-qr[data-state="active"] { border-color:var(--accent); background:#fff; box-shadow:0 5px 16px #0000000a; }
+.setup-qr[data-state="done"] { color:var(--green); }
 .setup-number-code { display:block; min-height:22px; color:var(--fg); font:14px/1.55 var(--mono); letter-spacing:.035em; user-select:text; overflow-wrap:anywhere; }
 .setup-code-status { min-height:1.5em; margin:3px 0 0; color:var(--muted); font-size:11px; }
 
 .installer-footer { margin:14px 4px 0; color:var(--muted); font-size:12px; text-align:center; }
-.installer-footer a { color:inherit; }
+.installer-footer a { color:var(--accent); }
 
 @media (max-width:520px) {
   body { padding:12px; }

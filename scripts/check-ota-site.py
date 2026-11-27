@@ -1,15 +1,27 @@
 #!/usr/bin/env python3
-"""Validate a release payload or archived Pages tree without exposing file names."""
+"""Validate exact release files and their byte identities before publishing Pages."""
 import argparse
+import gzip
+import hashlib
+import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import runpy
 import stat
 import subprocess
+import tempfile
+import zipfile
 
 
-INSTALLER = runpy.run_path(str(Path(__file__).with_name("serve-installer.py")))
+SCRIPTS = Path(__file__).resolve().parent
+INSTALLER = runpy.run_path(str(SCRIPTS / "serve-installer.py"))
+DEPLOYER = runpy.run_path(str(SCRIPTS / "deploy-ota.py"))
+VERSIONS = DEPLOYER["VERSIONS"]
+BOOTSTRAP_VERSION = VERSIONS["BOOTSTRAP_VERSION"]
+public_version = VERSIONS["public_version"]
+app_filename = VERSIONS["app_filename"]
 INSTALLER_FILES = {
     "LICENSE", "manifest.json", "artifacts.json", INSTALLER["APP"],
     *INSTALLER["PARTS"].values(), *INSTALLER["STATIC_ASSETS"],
@@ -21,12 +33,92 @@ RELEASE_DIRS = {
     if parent != PurePosixPath(".")
 }
 SITE_FILES = {".nojekyll", "index.html", "latest.json"}
-VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev", re.ASCII)
+HASH = re.compile(r"[0-9a-f]{64}\Z")
+GIT_COMMIT = re.compile(r"[0-9a-f]{40}\Z")
+
+
+def ota_files(version):
+    return {"ota-artifact.json", "ota-artifact.sig", app_filename(version)}
+
+
+def release_files(version):
+    return RELEASE_FILES if version == BOOTSTRAP_VERSION else RELEASE_FILES | ota_files(version)
+
+
+def release_info(data):
+    info = json.loads(data)
+    if not isinstance(info, dict) or set(info) != {
+        "version", "git_commit", "ota_zip_sha256", "source_tar_gz_sha256",
+    }:
+        raise ValueError("Invalid release metadata")
+    public_version(info["version"])
+    for field, expression in (("git_commit", GIT_COMMIT), ("ota_zip_sha256", HASH),
+                              ("source_tar_gz_sha256", HASH)):
+        if not isinstance(info[field], str) or not expression.fullmatch(info[field]):
+            raise ValueError("Invalid release metadata")
+    return info
+
+
+def read_ota_zip(data, version):
+    sizes = {
+        "ota-artifact.json": (1, 65536),
+        "ota-artifact.sig": (384, 384),
+        app_filename(version): (8192, 0x380000),
+    }
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = archive.infolist()
+        if len(entries) != len(sizes) or set(archive.namelist()) != set(sizes):
+            raise ValueError("Unexpected files in the signed OTA ZIP")
+        for entry in entries:
+            low, high = sizes[entry.filename]
+            mode = stat.S_IFMT(entry.external_attr >> 16)
+            if not low <= entry.file_size <= high or mode not in (0, stat.S_IFREG):
+                raise ValueError("Invalid file size or mode in the signed OTA ZIP")
+        return {entry.filename: archive.read(entry) for entry in entries}
+
+
+def validate_release(read_file, version):
+    info = release_info(read_file("release.json"))
+    if info["version"] != version:
+        raise ValueError("Release metadata differs from the archive path")
+    ota_zip = read_file("ota.zip")
+    source = read_file("source.tar.gz")
+    if hashlib.sha256(ota_zip).hexdigest() != info["ota_zip_sha256"]:
+        raise ValueError("OTA ZIP digest differs from release metadata")
+    if hashlib.sha256(source).hexdigest() != info["source_tar_gz_sha256"]:
+        raise ValueError("Source archive digest differs from release metadata")
+    with gzip.GzipFile(fileobj=io.BytesIO(source)) as archive:
+        header = archive.read(1024)
+    revision = subprocess.check_output(
+        ["git", "get-tar-commit-id"], input=header, stderr=subprocess.DEVNULL
+    ).strip().decode("ascii")
+    if revision != info["git_commit"]:
+        raise ValueError("Source archive does not match the release revision")
+
+    package = read_ota_zip(ota_zip, version)
+    if version != BOOTSTRAP_VERSION:
+        if any(read_file(name) != payload for name, payload in package.items()):
+            raise ValueError("Stable OTA feed differs from the signed OTA ZIP")
+    with tempfile.TemporaryDirectory(prefix="ota-site-verify-") as folder:
+        directory = Path(folder)
+        for name, data in package.items():
+            (directory / name).write_bytes(data)
+        bundle = DEPLOYER["Bundle"].load(directory)
+    if (bundle.manifest["version"] != version or
+            bundle.manifest["channel"] != public_version(version)[1]):
+        raise ValueError("Signed version or channel differs from release metadata")
+    if read_file(f"installer/{INSTALLER['APP']}") != bundle.payload:
+        raise ValueError("Installer app differs from the signed OTA payload")
 
 
 def validate_payload(folder):
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("Missing OTA release directory")
+    metadata = folder / "release.json"
+    if metadata.is_symlink() or not metadata.is_file():
+        raise ValueError("Incomplete OTA release payload")
+    version = release_info(metadata.read_bytes())["version"]
+    expected = release_files(version)
     files = set()
     for root, directories, names in os.walk(folder):
         for name in directories + names:
@@ -35,40 +127,61 @@ def validate_payload(folder):
             mode = path.lstat().st_mode
             if stat.S_ISDIR(mode) and relative in RELEASE_DIRS:
                 continue
-            if not stat.S_ISREG(mode) or mode & 0o111 or relative not in RELEASE_FILES:
+            if not stat.S_ISREG(mode) or mode & 0o111 or relative not in expected:
                 raise ValueError("Unexpected path or file mode in OTA release payload")
             files.add(relative)
-    if files != RELEASE_FILES:
+    if files != expected:
         raise ValueError("Incomplete OTA release payload")
+    validate_release(lambda name: (folder / name).read_bytes(), version)
 
 
 def validate_tree(repository, tree):
-    entries = subprocess.check_output(
-        ["git", "-C", str(repository), "ls-tree", "-r", "--full-tree", "-z", tree],
-        stderr=subprocess.DEVNULL,
-    )
-    site_files = set()
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repository), *args], stderr=subprocess.DEVNULL
+        )
+
+    entries = git("ls-tree", "-r", "--full-tree", "-z", tree)
+    site_files = {}
     releases = {}
     for entry in entries.rstrip(b"\0").split(b"\0"):
         if not entry:
             continue
         metadata, name = entry.split(b"\t", 1)
-        mode, kind, _ = metadata.split()
+        mode, kind, oid = metadata.split()
         if (mode, kind) != (b"100644", b"blob"):
             raise ValueError("Unexpected file mode in OTA Pages archive")
         if not name.isascii():
             raise ValueError("Unexpected path in OTA Pages archive")
         path = name.decode("ascii")
-        if path in SITE_FILES:
-            site_files.add(path)
+        if path in SITE_FILES or path == "stable.json":
+            site_files[path] = oid
             continue
         parts = path.split("/", 2)
-        if (len(parts) != 3 or parts[0] != "versions" or not VERSION.fullmatch(parts[1])
-                or parts[2] not in RELEASE_FILES):
+        if len(parts) != 3 or parts[0] != "versions":
             raise ValueError("Unexpected path in OTA Pages archive")
-        releases.setdefault(parts[1], set()).add(parts[2])
-    if site_files != SITE_FILES or not releases or any(files != RELEASE_FILES for files in releases.values()):
+        _, version, filename = parts
+        public_version(version)
+        if filename not in release_files(version):
+            raise ValueError("Unexpected path in OTA Pages archive")
+        releases.setdefault(version, {})[filename] = oid
+    if (BOOTSTRAP_VERSION not in releases or not SITE_FILES <= site_files.keys() or
+            any(files.keys() != release_files(version) for version, files in releases.items())):
         raise ValueError("Incomplete OTA Pages archive")
+
+    latest = max(releases, key=lambda version: public_version(version)[0])
+    if site_files["latest.json"] != releases[latest]["release.json"]:
+        raise ValueError("Latest release metadata differs from the newest archived release")
+    if latest == BOOTSTRAP_VERSION:
+        if "stable.json" in site_files:
+            raise ValueError("The bootstrap cannot advertise a stable update")
+    else:
+        pointer = (json.dumps({"version": latest}, separators=(",", ":")) + "\n").encode("ascii")
+        if "stable.json" not in site_files or git("cat-file", "blob", site_files["stable.json"]) != pointer:
+            raise ValueError("Stable offer differs from the newest archived stable release")
+
+    for version, files in releases.items():
+        validate_release(lambda name: git("cat-file", "blob", files[name]), version)
 
 
 def main():
@@ -81,10 +194,10 @@ def main():
             validate_payload(args.directory)
         else:
             validate_tree(args.directory, args.tree)
-    except ValueError as error:
+    except (ValueError, DEPLOYER["DeploymentError"]) as error:
         parser.exit(1, f"{error}\n")
-    except (OSError, subprocess.CalledProcessError):
-        parser.exit(1, "Could not read OTA publication layout\n")
+    except (KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
+        parser.exit(1, "Could not read or verify OTA publication files\n")
 
 
 if __name__ == "__main__":

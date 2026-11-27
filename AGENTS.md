@@ -11,10 +11,11 @@ The product profile is `homekit_matter`: Matter/BLE Wi-Fi setup and a permanent 
 The setup flow is Clean flash -> Matter QR -> Wi-Fi -> native HomeKit QR. Matter remains commissioned after HomeKit pairing as the drive-lamp accessory; do not tear it down automatically. External removal of the last Matter fabric clears the commissioned state and must let the UI reopen Matter setup without erasing Wi-Fi/HomeKit NVS. No captive portal, AP, HTTP or USB Wi-Fi credential provisioning is provided.
 While unpaired, keep the HomeKit QR/setup code available without a time limit or physical-button permission. HomeKit code changes and unpairing are UI operations. Do not add a HomeKit button-hold or maintenance-window gesture. Three seconds only warn of a pending factory reset; five seconds perform it.
 
-Signed updates are performed through the authenticated MCP/POST interface
-(`POST /ota` with session token, origin check and the explicit development update
-mode); the browser UI has no update control. Keep motion inhibited during upload,
-reboot and probation, and retain neutral bus processing. Preserve signature,
-newer-version, NVS and rollback checks. Regular future updates use OTA; reserve USB
-for initial installation and recovery. Do not claim connected-drive timing
+The stable ULP firmware checks for updates when the user selects its version.
+Installation needs explicit confirmation of a signed offer. The ESP32 downloads
+the app over HTTPS. The existing authenticated `POST /ota` serves LAN updates
+and the initial transition from the public bootstrap to stable. Keep motion
+inhibited during flash, reboot and probation, and retain neutral bus processing.
+Preserve signature, newer-version, NVS and rollback checks. Reserve USB for
+initial installation and recovery. Do not claim connected-drive timing
 acceptance from host or disconnected tests.

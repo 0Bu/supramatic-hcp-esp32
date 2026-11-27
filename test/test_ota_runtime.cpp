@@ -82,6 +82,9 @@ bool     status_stalled{}, door_inhibited{};
 #ifdef SUPRAMATIC_HCP_ULP
 bool disconnected_during_upload{}, ota_abort_fails{};
 #endif
+#ifdef SUPRAMATIC_STABLE_OTA
+const unsigned* expected_stable_close{};
+#endif
 unsigned begins{}, writes{}, ends{}, aborts{}, selections{}, confirmations{}, rollbacks{},
     restarts{}, stops{};
 esp_ota_img_states_t   boot_state = ESP_OTA_IMG_VALID;
@@ -170,6 +173,9 @@ esp_err_t esp_ota_write(esp_ota_handle_t handle, const void* data, size_t n) {
 esp_err_t esp_ota_end(esp_ota_handle_t handle) {
     assert(handle == 7);
     ++ends;
+#ifdef SUPRAMATIC_STABLE_OTA
+    if (expected_stable_close) assert(*expected_stable_close == 1);
+#endif
     if (lose_at_end) authorization = false;
     if (lose_pause_end) pause_held = false;
 #ifdef SUPRAMATIC_HCP_ULP
@@ -382,6 +388,40 @@ void stable_candidate() {
     std::memcpy(identity.identity.channel, stable_channel, sizeof(stable_channel));
     std::memcpy(body.data() + 288, &identity, sizeof(identity));
 }
+#ifdef SUPRAMATIC_STABLE_OTA
+struct StableSource {
+    unsigned         reads{}, closes{};
+    bool             inhibited_on_close{};
+    int              first_result{127};
+    int              stream_result{127};
+    ota::StableInput input() { return {this, read, close}; }
+    static int       read(void* context, uint8_t* out, size_t size) {
+        auto& source = *static_cast<StableSource*>(context);
+        assert(source.closes == 0);
+        const auto result = ++source.reads == 1 ? source.first_result : source.stream_result;
+        if (result <= 0) return result;
+        return httpd_req_recv(nullptr, reinterpret_cast<char*>(out), size);
+    }
+    static void close(void* context) {
+        auto& source = *static_cast<StableSource*>(context);
+        ++source.closes;
+        source.inhibited_on_close = barrier_held;
+    }
+};
+ota::StableImage signed_offer() {
+    ota::StableImage offer{};
+    offer.size = body.size();
+    std::memcpy(offer.version, body.data() + 0x30, sizeof(offer.version));
+    std::memcpy(offer.elf.data(), body.data() + 0xb0, offer.elf.size());
+    mbedtls_sha256_context hash;
+    mbedtls_sha256_init(&hash);
+    assert(mbedtls_sha256_starts(&hash, 0) == 0);
+    assert(mbedtls_sha256_update(&hash, body.data(), body.size()) == 0);
+    assert(mbedtls_sha256_finish(&hash, offer.sha256.data()) == 0);
+    mbedtls_sha256_free(&hash);
+    return offer;
+}
+#endif
 int upload() {
     httpd_req_t request{};
     request.content_len = body.size();
@@ -443,6 +483,11 @@ int main() {
         }
         assert(!ota::try_management() && barrier_held);
         assert(ulp::restart_valid(hcp_ulp_retained.restart, description.app_elf_sha256));
+#ifdef SUPRAMATIC_STABLE_OTA
+        const std::string replacement_session(32, 'b');
+        ota::send_ulp_restart_status(&request, replacement_session.c_str());
+        assert(response.find(replacement_session) == std::string::npos);
+#endif
         clock_ms += 1000;
         refresh_ulp();
         if (scenario == 9 || scenario == 11) {
@@ -460,7 +505,13 @@ int main() {
             ota::ulp_restart_at.store(0); // main BSS is reinitialized by software reset
             ota::activity.store(0);
             ota::initialize();
+#ifdef SUPRAMATIC_STABLE_OTA
+            ota::send_ulp_restart_status(&request, replacement_session.c_str());
+            assert(response.find("\"restarted_session\":\"" + replacement_session + "\"") !=
+                   std::string::npos);
+#else
             ota::send_ulp_restart_status(&request);
+#endif
             assert(response.find("\"software_reset_observed\":true") != std::string::npos);
             assert(response.find("\"nonce\":305419896") != std::string::npos);
             assert(response.find("\"ota_enabled\":false") != std::string::npos);

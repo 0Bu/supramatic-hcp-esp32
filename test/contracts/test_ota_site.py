@@ -1,14 +1,22 @@
+import hashlib
 import importlib.util
+import json
+import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("check_ota_site", ROOT / "scripts/check-ota-site.py")
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
+BOOTSTRAP = checker.BOOTSTRAP_VERSION
+STABLE = "0.7.59"
 
 
 def create_files(root, names):
@@ -18,13 +26,93 @@ def create_files(root, names):
         path.write_text("fixture")
 
 
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def git(repository, *command):
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return subprocess.check_output(["git", "-C", str(repository), *command], env=environment)
+
+
 class OtaSiteTests(unittest.TestCase):
-    def test_payload_requires_the_exact_installer_inventory(self):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.fixture = Path(folder.name)
+        cls.key = cls.fixture / "fixture.pem"
+        security = cls.fixture / "security"
+        security.mkdir()
+        subprocess.run(
+            ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072",
+             "-out", str(cls.key)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+        )
+        subprocess.run(
+            ["openssl", "pkey", "-in", str(cls.key), "-pubout", "-out", str(security / "ota-public-key.txt")],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+        )
+        fixtures = checker.DEPLOYER["Bundle"].load.__func__.__globals__
+        cls.enterClassContext(patch.dict(fixtures, ROOT=cls.fixture))
+
+        repo = cls.fixture / "source"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "--template=")
+        (repo / "LICENSE").write_text("Source fixture")
+        git(repo, "add", "LICENSE")
+        git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Source fixture")
+        cls.commit = git(repo, "rev-parse", "HEAD").decode().strip()
+        cls.source = git(repo, "archive", "--format=tar.gz", "HEAD")
+
+    def signed_package(self, version):
+        data = bytearray(8192)
+        data[0] = 0xe9
+        struct.pack_into("<H", data, 12, 9)
+        struct.pack_into("<I", data, 32, 0xabcd5432)
+        data[0x30:0x30 + len(version)] = version.encode("ascii")
+        name = b"supramatic-hcp-esp32"
+        data[0x50:0x50 + len(name)] = name
+        _, channel = checker.public_version(version)
+        data[288:352] = struct.pack(
+            "<16s24s8sII8s", b"SMHCP-OTA-v1", b"atoms3_lite_a131", channel.encode("ascii"),
+            1, 1, bytes(8)
+        )
+        data[352:384] = struct.pack("<16s4I", b"SMHCP-CAPS-v1", 2, 2, 1, 0)
+        data[384:512] = struct.pack("<8s6I", b"HCPULP1", 1, 8160, 6000, 6200, 552, 104) + bytes([1]) * 96
+        manifest = checker.DEPLOYER["image_info"](data)
+        manifest.update(file=checker.app_filename(version), bytes=len(data), sha256=sha(data))
+        index = json.dumps(manifest).encode()
+        signature = subprocess.check_output(
+            ["openssl", "dgst", "-sha256", "-sign", str(self.key), "-sigopt", "rsa_padding_mode:pss",
+             "-sigopt", "rsa_pss_saltlen:32", "-sigopt", "rsa_mgf1_md:sha256"], input=index
+        )
+        return {"ota-artifact.json": index, "ota-artifact.sig": signature, manifest["file"]: bytes(data)}
+
+    def release(self, directory, version):
+        create_files(directory, checker.release_files(version))
+        package = self.signed_package(version)
+        with zipfile.ZipFile(directory / "ota.zip", "w") as archive:
+            for name, data in package.items():
+                archive.writestr(name, data)
+                if version != BOOTSTRAP:
+                    (directory / name).write_bytes(data)
+        (directory / "installer" / checker.INSTALLER["APP"]).write_bytes(package[checker.app_filename(version)])
+        (directory / "source.tar.gz").write_bytes(self.source)
+        (directory / "release.json").write_text(json.dumps({
+            "version": version, "git_commit": self.commit,
+            "ota_zip_sha256": sha((directory / "ota.zip").read_bytes()),
+            "source_tar_gz_sha256": sha(self.source),
+        }))
+        return package
+
+    def test_payload_requires_exact_inventory_and_bootstrap_has_no_feed_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            create_files(root, checker.RELEASE_FILES)
+            self.release(root, BOOTSTRAP)
             checker.validate_payload(root)
-            extra = root / "installer" / "extra.txt"
+            extra = root / "ota-artifact.json"
             extra.write_text("unexpected")
             with self.assertRaisesRegex(ValueError, "Unexpected path"):
                 checker.validate_payload(root)
@@ -37,40 +125,80 @@ class OtaSiteTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected path"):
                 checker.validate_payload(root)
 
-    def test_archive_validates_all_versions_and_git_modes(self):
+    def test_stable_public_files_match_signed_zip_installer_and_source_revision(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.release(root, STABLE)
+            checker.validate_payload(root)
+            app = root / checker.app_filename(STABLE)
+            app.write_bytes(b"altered")
+            with self.assertRaisesRegex(ValueError, "Stable OTA feed differs"):
+                checker.validate_payload(root)
+            app.write_bytes(package[app.name])
+            installer = root / "installer" / checker.INSTALLER["APP"]
+            installer.write_bytes(b"altered")
+            with self.assertRaisesRegex(ValueError, "Installer app differs"):
+                checker.validate_payload(root)
+            installer.write_bytes(package[app.name])
+            metadata = root / "release.json"
+            info = json.loads(metadata.read_text())
+            metadata.write_text(json.dumps({**info, "git_commit": "a" * 40}))
+            with self.assertRaisesRegex(ValueError, "Source archive does not match"):
+                checker.validate_payload(root)
+            metadata.write_text(json.dumps(info))
+            package["ota-artifact.sig"] = bytes(384)
+            with zipfile.ZipFile(root / "ota.zip", "w") as archive:
+                for name, data in package.items():
+                    archive.writestr(name, data)
+                    (root / name).write_bytes(data)
+            metadata.write_text(json.dumps({**info, "ota_zip_sha256": sha((root / "ota.zip").read_bytes())}))
+            with self.assertRaisesRegex(checker.DEPLOYER["DeploymentError"], "signature verification failed"):
+                checker.validate_payload(root)
+
+    def test_archive_retains_exact_bootstrap_and_advances_only_through_stable_versions(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
 
-            def git(*command):
-                return subprocess.check_output(["git", "-C", str(root), *command], text=True).strip()
-
             def validate():
-                git("add", "--all")
-                checker.validate_tree(root, git("write-tree"))
+                git(root, "add", "--all")
+                checker.validate_tree(root, git(root, "write-tree").decode().strip())
 
-            git("init", "--quiet")
-            git("config", "core.filemode", "true")
+            git(root, "init", "--quiet", "--template=")
+            git(root, "config", "core.filemode", "true")
             create_files(root, checker.SITE_FILES)
-            for version in ("0.7.57-dev", "0.7.58-dev"):
-                create_files(root / "versions" / version, checker.RELEASE_FILES)
+            bootstrap = root / "versions" / BOOTSTRAP
+            self.release(bootstrap, BOOTSTRAP)
+            latest = root / "latest.json"
+            latest.write_bytes((bootstrap / "release.json").read_bytes())
             validate()
-
-            extra = root / "extra.txt"
-            extra.write_text("unexpected")
-            with self.assertRaisesRegex(ValueError, "Unexpected path"):
+            pointer = root / "stable.json"
+            pointer.write_text(f'{{"version":"{STABLE}"}}\n')
+            with self.assertRaisesRegex(ValueError, "bootstrap cannot advertise"):
                 validate()
-            extra.unlink()
+            stable = root / "versions" / STABLE
+            self.release(stable, STABLE)
+            latest.write_bytes((stable / "release.json").read_bytes())
+            validate()
+            pointer.write_text(f'{{"version":"{STABLE}","url":"https://example.invalid"}}\n')
+            with self.assertRaisesRegex(ValueError, "Stable offer differs"):
+                validate()
+            pointer.write_text(f'{{"version":"{STABLE}"}}\n')
 
-            historical = root / "versions" / "0.7.57-dev"
-            bundle = historical / "ota.zip"
-            bundle.chmod(0o755)
+            unapproved = root / "versions" / "0.7.60-dev" / "release.json"
+            create_files(unapproved.parent, [unapproved.name])
+            with self.assertRaisesRegex(ValueError, "bootstrap or a numerically newer stable"):
+                validate()
+            unapproved.unlink()
+
+            ota_zip = bootstrap / "ota.zip"
+            ota_zip.chmod(0o755)
             with self.assertRaisesRegex(ValueError, "Unexpected file mode"):
                 validate()
-            bundle.unlink()
-            bundle.symlink_to(historical / "source.tar.gz")
+            ota_zip.unlink()
+            ota_zip.symlink_to(bootstrap / "source.tar.gz")
             with self.assertRaisesRegex(ValueError, "Unexpected file mode"):
                 validate()
-            bundle.unlink()
+            ota_zip.unlink()
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 validate()
 

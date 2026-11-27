@@ -28,12 +28,30 @@ private:
     bool needed_;
 };
 using Authorized = bool (*)(const char* session);
+struct StableInput {
+    static constexpr int timeout = -2;
+    void*                context;
+    int (*read)(void*, uint8_t*,
+                size_t); // Positive progress, zero EOF, timeout or other negative failure.
+    void (*close)(void*);
+};
+struct StableImage {
+    size_t                  size{};
+    char                    version[32]{};
+    std::array<uint8_t, 32> sha256{}, elf{};
+};
+#if defined(SUPRAMATIC_STABLE_OTA) && defined(SUPRAMATIC_HCP_ULP)
+// Takes ownership of input. True means verification succeeded and reboot is pending.
+bool           install_stable(StableInput input, const StableImage& image, uint32_t nonce,
+                              const char* session, Authorized authorized);
+const uint8_t* running_ulp_contract(); // 128 bytes from the trusted active descriptor.
+#endif
 int upload(httpd_req* request, const char* session, Authorized authorized);
 int probe_hcp_pause(httpd_req* request, const char* session, Authorized authorized);
 #ifdef SUPRAMATIC_HCP_ULP
 int recover_boot_selection(httpd_req* request, const char* session, Authorized authorized);
 int probe_ulp_restart(httpd_req* request, const char* session, Authorized authorized);
-int send_ulp_restart_status(httpd_req* request);
+int send_ulp_restart_status(httpd_req* request, const char* restarted_session = nullptr);
 int probe_ulp_flash(httpd_req* request, const char* session, Authorized authorized);
 int send_ulp_flash_status(httpd_req* request);
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE

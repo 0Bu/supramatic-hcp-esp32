@@ -28,6 +28,17 @@
 #include <cstdio>
 #include <cstring>
 
+namespace {
+constexpr supramatic::ota::Descriptor ota_descriptor() {
+    supramatic::ota::Descriptor descriptor{};
+#ifdef SUPRAMATIC_OTA_STABLE_BUILD
+    constexpr char channel[sizeof(descriptor.identity.channel)] = "stable";
+    for (size_t i = 0; i < sizeof(channel); ++i) descriptor.identity.channel[i] = channel[i];
+#endif
+    return descriptor;
+}
+} // namespace
+
 // The SDK linker places this immediately after esp_app_desc_t, inside the signed image.
 extern "C" const supramatic::ota::Descriptor supramatic_ota_identity
 
@@ -36,7 +47,7 @@ extern "C" const supramatic::ota::Descriptor supramatic_ota_identity
 #else
     __attribute__((used, section(".rodata_custom_desc")))
 #endif
-    = {};
+    = ota_descriptor();
 namespace supramatic::ota {
 namespace {
 enum class Phase : uint8_t {
@@ -710,7 +721,7 @@ int probe_ulp_restart(httpd_req_t* req, const char* session, Authorized authoriz
     ulp_restart_at.store(now_ms() + 1000);
     return respond(req, 202, "Same-image ULP restart scheduled; no firmware written");
 }
-int send_ulp_restart_status(httpd_req_t* req) {
+int send_ulp_restart_status(httpd_req_t* req, [[maybe_unused]] const char* restarted_session) {
     const auto o     = read_hcp_observation();
     const auto count = o.counters.crc_errors;
     const bool observed =
@@ -722,10 +733,19 @@ int send_ulp_restart_status(httpd_req_t* req) {
     char body[256]{};
     std::snprintf(body, sizeof(body),
                   "{\"nonce\":%u,\"cookie\":%u,\"software_reset_observed\":%s,"
-                  "\"scheduled\":%s,\"flash_started\":false,\"ota_enabled\":false}",
+                  "\"scheduled\":%s,\"flash_started\":false,\"ota_enabled\":false"
+#ifdef SUPRAMATIC_STABLE_OTA
+                  ",\"restarted_session\":\"%.32s\""
+#endif
+                  "}",
                   static_cast<unsigned>(previous_restart.nonce),
                   static_cast<unsigned>(previous_restart.cookie), observed ? "true" : "false",
-                  ulp_restart_at.load() ? "true" : "false");
+                  ulp_restart_at.load() ? "true" : "false"
+#ifdef SUPRAMATIC_STABLE_OTA
+                  ,
+                  observed && restarted_session ? restarted_session : ""
+#endif
+    );
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
@@ -820,6 +840,243 @@ int probe_hcp_pause(httpd_req_t* req, const char* session, Authorized authorized
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
 }
+namespace {
+struct TransferResult {
+    int         status;
+    const char* message;
+};
+
+struct InputOwner {
+    StableInput& input;
+    ~InputOwner() { close(); }
+    void close() {
+        if (const auto release = input.close) {
+            input.close = nullptr;
+            release(input.context);
+        }
+    }
+};
+
+#if defined(SUPRAMATIC_ULP_RESIDENT_BRIDGE) ||                                                     \
+    (defined(SUPRAMATIC_STABLE_OTA) && defined(SUPRAMATIC_HCP_ULP))
+const uint8_t* active_ulp_contract() {
+#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
+    return reinterpret_cast<const uint8_t*>(&ulp::active_contract());
+#else
+    return supramatic_ota_identity.ulp_contract;
+#endif
+}
+#endif
+
+TransferResult transfer(StableInput input, size_t length, UploadMode mode,
+                        uint32_t continuation_nonce, const char* session, Authorized authorized,
+                        const StableImage* offer = nullptr) {
+    InputOwner input_owner{input};
+    if (!authorized || !authorized(session)) return {403, "Invalid update session"};
+    if (!input.read || (offer && !input.close)) return {400, "Invalid update source"};
+    std::string_view offered_version;
+    if (offer) {
+        offered_version =
+            field(reinterpret_cast<const uint8_t*>(offer->version), sizeof(offer->version));
+        const auto offered = version(offered_version);
+        if (!offered.valid || offered.channel != ReleaseChannel::Stable || !continuation_nonce)
+            return {400, "Invalid stable offer or continuation nonce"};
+    }
+#ifndef SUPRAMATIC_HCP_ULP
+    (void)continuation_nonce;
+#endif
+    const bool legacy = mode == UploadMode::DisconnectedBench;
+    if (length < 8192 || length > slot_bytes) return {413, "Application does not fit OTA slot"};
+    if (legacy && !bench_quiet(read_hcp_observation()))
+        return {409, "Legacy bench client requires disconnected HCP; reload the UI"};
+    if (const auto* blocked = admission_block())
+        return {same(blocked, "update_health") ? 503 : 409, blocked};
+    const auto* running = esp_ota_get_running_partition();
+    const auto* next    = esp_ota_get_next_update_partition(nullptr);
+    if (!safe_slots(running, next) || next->size < length)
+        return {409, "inactive_slot_unavailable"};
+    unsigned idle = 0;
+    if (!activity.compare_exchange_strong(idle, 2)) return {409, "Management or update busy"};
+    // The acknowledgement retires a poll already in flight on the other core. Checking busy()
+    // once before processing a poll cannot establish this ordering with flash writes.
+    if (!acquire_update_inhibit()) {
+        release_update_inhibit();
+        activity.store(0);
+        return {503, "Bus owner did not acknowledge update inhibition"};
+    }
+    monitor_abort.store(false);
+    phase.store(Phase::AwaitingPause);
+    received.store(0);
+    total.store(length);
+    note("validating prefix; bus guard required before flash");
+    esp_ota_handle_t handle{};
+    bool             started{}, guard_started{};
+#ifdef SUPRAMATIC_HCP_ULP
+    bool transport_failed{};
+#endif
+    mbedtls_sha256_context hash;
+    mbedtls_sha256_init(&hash);
+    auto reject = [&](const char* why, int status = 400) -> TransferResult {
+        const bool flash_closed = !started || esp_ota_abort(handle) == ESP_OK;
+#ifdef SUPRAMATIC_HCP_ULP
+        if (guard_started && !(transport_failed && flash_closed && authorized(session) &&
+                               !monitor_abort.load() && ulp_update::retryable()))
+            ulp_update::failed();
+#else
+        (void)flash_closed;
+#endif
+        mbedtls_sha256_free(&hash);
+        input_owner.close();
+        ticket.magic       = 0;
+        retained_bus.magic = 0;
+        note(why);
+        phase.store(Phase::Rejected);
+        release_update_inhibit();
+        activity.store(0);
+        diagnostics::print("OTA upload=rejected reason=%s\n", why);
+        return {status, why};
+    };
+    const auto     begin = now_ms();
+    TransferBudget budget{begin, begin};
+    const char*    receive_error = "Upload interrupted or admission lost";
+    auto           allowed       = [&] {
+        if (monitor_abort.load()) {
+            receive_error = "Supervisor requested upload abort";
+            return false;
+        }
+        if (const auto* why = budget.failure(now_ms())) {
+#ifdef SUPRAMATIC_HCP_ULP
+            transport_failed = true;
+#endif
+            receive_error = why;
+            return false;
+        }
+        if (guard_started && !update_guard_held()) {
+#ifdef SUPRAMATIC_HCP_ULP
+            receive_error = "ULP continuation proof lost";
+#else
+            receive_error = "HCP pause confirmation lost";
+#endif
+            return false;
+        }
+        return authorized(session) && (!legacy || bench_quiet(read_hcp_observation()));
+    };
+    auto read = [&](uint8_t* out, size_t bytes) {
+        size_t got = 0;
+        while (got < bytes) {
+            if (!allowed()) return false;
+            const int n = input.read(input.context, out + got, bytes - got);
+            if (n == StableInput::timeout) continue;
+            if (n <= 0 || static_cast<size_t>(n) > bytes - got) {
+#ifdef SUPRAMATIC_HCP_ULP
+                transport_failed = true;
+#endif
+                return false;
+            }
+            if (!allowed()) return false;
+            budget.progress_ms = now_ms();
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    };
+    uint8_t prefix[app_prefix_bytes]{};
+    if (!read(prefix, sizeof(prefix))) return reject(receive_error);
+    if (const auto* why =
+            check_prefix(prefix, sizeof(prefix), esp_app_get_description()->version, mode
+#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
+                         ,
+                         active_ulp_contract()
+#endif
+                             ))
+        return reject(why);
+    if (offer && (field(prefix + 0x30, 32) != offered_version ||
+                  std::memcmp(prefix + 0xb0, offer->elf.data(), offer->elf.size()) != 0))
+        return reject("Application identity differs from the confirmed offer");
+    if (offer && !healthy(health_copy(), read_hcp_observation(), esp_timer_get_time()))
+        return reject("update_health", 503);
+#ifdef SUPRAMATIC_HCP_ULP
+    // Separate retained-owner proof: no drive pause acknowledgement is invented.
+    if (!ulp_update::begin(prefix + 0xb0, continuation_nonce, previous_restart))
+        return reject("No valid ULP continuation proof; flash not started", 409);
+#else
+    // UART needs a new drive receipt for each upload; an earlier probe is not a ticket.
+    if (!acquire_hcp_pause() || !hcp_pause_valid())
+        return reject("No valid HCP pause acknowledgement; flash not started", 409);
+#endif
+    guard_started = true;
+    if (!allowed()) return reject("Update session lost before flash", 403);
+    phase.store(Phase::Receiving);
+    note("bus guard confirmed; receiving signed application");
+    if (esp_ota_begin(next, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK)
+        return reject("Inactive slot could not be opened", 503);
+    started = true;
+    if (!allowed()) return reject(receive_error, 409);
+    if (mbedtls_sha256_starts(&hash, 0) != 0 ||
+        mbedtls_sha256_update(&hash, prefix, sizeof(prefix)) != 0 ||
+        esp_ota_write(handle, prefix, sizeof(prefix)) != ESP_OK)
+        return reject("Application write failed", 503);
+    received.store(sizeof(prefix));
+    uint8_t buffer[1024]{};
+    while (received.load() < length) {
+        const auto count =
+            std::min<size_t>(sizeof(buffer), static_cast<size_t>(length - received.load()));
+        if (!read(buffer, count)) return reject(receive_error);
+        if (mbedtls_sha256_update(&hash, buffer, count) != 0 ||
+            esp_ota_write(handle, buffer, count) != ESP_OK)
+            return reject("Application write failed", 503);
+        received.fetch_add(count);
+        vTaskDelay(pdMS_TO_TICKS(1)); // the lower-priority owner must keep publishing health
+    }
+    uint8_t digest[32]{};
+    if (mbedtls_sha256_finish(&hash, digest) != 0) return reject("Image hash failed", 503);
+    if (offer && std::memcmp(digest, offer->sha256.data(), offer->sha256.size()) != 0)
+        return reject("Application digest differs from the confirmed offer");
+    input_owner.close(); // Release TLS resources before SDK RSA signature verification.
+    if (offer && !allowed()) return reject(receive_error, 409);
+    mbedtls_sha256_free(&hash);
+    mbedtls_sha256_init(&hash);
+    // IDF validates image structure and the RSA-PSS signature against the running signed app.
+    const auto valid = esp_ota_end(handle);
+    started          = false;
+    if (valid != ESP_OK) return reject("Application signature or image verification failed");
+    vTaskDelay(pdMS_TO_TICKS(10)); // let the owner publish after RSA verification
+    if (!allowed()) return reject("Update session or bench admission lost", 403);
+    if (!update_guard_held()) return reject("HCP update guard lost before boot selection", 409);
+    ticket.magic = legacy ? 0x534D4F54 : 0x534D4456;
+    std::memcpy(ticket.elf, prefix + 0xb0, 32);
+    ticket.check       = ticket_crc();
+    retained_bus.magic = 0x534D4255;
+    std::memcpy(retained_bus.elf, ticket.elf, 32);
+    // Once this installation has seen a drive, loss of protocol progress cannot turn it
+    // into a disconnected bench and silently bypass the post-boot HCP check.
+    retained_bus.require_protocol = read_hcp_observation().garage.bus_seen ? 1U : 0U;
+    retained_bus.check            = report_crc(&retained_bus, offsetof(BusTicket, check));
+    staged_partition              = next;
+    static constexpr char hex[]   = "0123456789abcdef";
+    portENTER_CRITICAL(&mux);
+    for (size_t i = 0; i < 32; ++i) {
+        image_sha[2 * i]     = hex[digest[i] >> 4];
+        image_sha[2 * i + 1] = hex[digest[i] & 15];
+    }
+    image_sha[64] = 0;
+    portEXIT_CRITICAL(&mux);
+    mbedtls_sha256_free(&hash);
+    note("verified; restarting into OTA probation");
+    phase.store(Phase::Rebooting);
+    reboot_at.store(now_ms() + 1500);
+    diagnostics::print("OTA upload=verified bytes=%u next=%s\n",
+                       static_cast<unsigned>(received.load()), next->label);
+    return {202, "Verified; restarting into OTA probation"};
+}
+
+int read_lan_body(void* context, uint8_t* output, size_t count) {
+    const int n =
+        httpd_req_recv(static_cast<httpd_req_t*>(context), reinterpret_cast<char*>(output), count);
+    if (n == HTTPD_SOCK_ERR_TIMEOUT) return StableInput::timeout;
+    return n < 0 ? -1 : n;
+}
+} // namespace
+
 int upload(httpd_req_t* req, const char* session, Authorized authorized) {
     if (!authorized(session)) return respond(req, 403, "Invalid update session");
     char confirmation[16]{}, mode[24]{}, type[48]{};
@@ -851,185 +1108,23 @@ int upload(httpd_req_t* req, const char* session, Authorized authorized) {
         continuation_nonce = (continuation_nonce << 4U) | static_cast<uint32_t>(n);
     }
     if (!continuation_nonce) return respond(req, 400, "Nonzero continuation nonce required");
-#else
-    (void)continuation_nonce;
 #endif
     if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
         !same("application/octet-stream", type))
         return respond(req, 415, "Expected binary application");
-    if (req->content_len < 8192 || req->content_len > slot_bytes)
-        return respond(req, 413, "Application does not fit OTA slot");
-    if (legacy && !bench_quiet(read_hcp_observation()))
-        return respond(req, 409, "Legacy bench client requires disconnected HCP; reload the UI");
-    if (const auto* blocked = admission_block())
-        return respond(req, same(blocked, "update_health") ? 503 : 409, blocked);
-    const auto* running = esp_ota_get_running_partition();
-    const auto* next    = esp_ota_get_next_update_partition(nullptr);
-    if (!safe_slots(running, next) || next->size < req->content_len)
-        return respond(req, 409, "inactive_slot_unavailable");
-    unsigned idle = 0;
-    if (!activity.compare_exchange_strong(idle, 2))
-        return respond(req, 409, "Management or update busy");
-    // The acknowledgement retires a poll already in flight on the other core. Checking busy()
-    // once before processing a poll cannot establish this ordering with flash writes.
-    if (!acquire_update_inhibit()) {
-        release_update_inhibit();
-        activity.store(0);
-        return respond(req, 503, "Bus owner did not acknowledge update inhibition");
-    }
-    monitor_abort.store(false);
-    phase.store(Phase::AwaitingPause);
-    received.store(0);
-    total.store(req->content_len);
-    note("validating prefix; bus guard required before flash");
-    esp_ota_handle_t handle{};
-    bool             started{}, guard_started{};
-#ifdef SUPRAMATIC_HCP_ULP
-    bool transport_failed{};
-#endif
-    mbedtls_sha256_context hash;
-    mbedtls_sha256_init(&hash);
-    auto reject = [&](const char* why, int status = 400) {
-        const bool flash_closed = !started || esp_ota_abort(handle) == ESP_OK;
-#ifdef SUPRAMATIC_HCP_ULP
-        if (guard_started && !(transport_failed && flash_closed && authorized(session) &&
-                               !monitor_abort.load() && ulp_update::retryable()))
-            ulp_update::failed();
-#else
-        (void)flash_closed;
-#endif
-        mbedtls_sha256_free(&hash);
-        ticket.magic       = 0;
-        retained_bus.magic = 0;
-        note(why);
-        phase.store(Phase::Rejected);
-        release_update_inhibit();
-        activity.store(0);
-        diagnostics::print("OTA upload=rejected reason=%s\n", why);
-        return respond(req, status, why);
-    };
-    const auto     begin = now_ms();
-    TransferBudget budget{begin, begin};
-    const char*    receive_error = "Upload interrupted or admission lost";
-    auto           allowed       = [&] {
-        if (monitor_abort.load()) {
-            receive_error = "Supervisor requested upload abort";
-            return false;
-        }
-        if (const auto* why = budget.failure(now_ms())) {
-#ifdef SUPRAMATIC_HCP_ULP
-            transport_failed = true;
-#endif
-            receive_error = why;
-            return false;
-        }
-        if (guard_started && !update_guard_held()) {
-#ifdef SUPRAMATIC_HCP_ULP
-            receive_error = "ULP continuation proof lost";
-#else
-            receive_error = "HCP pause confirmation lost";
-#endif
-            return false;
-        }
-        return authorized(session) && (!legacy || bench_quiet(read_hcp_observation()));
-    };
-    auto read = [&](uint8_t* out, size_t bytes) {
-        size_t got = 0;
-        while (got < bytes) {
-            if (!allowed()) return false;
-            const int n = httpd_req_recv(req, reinterpret_cast<char*>(out + got), bytes - got);
-            if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
-            if (n <= 0) {
-#ifdef SUPRAMATIC_HCP_ULP
-                transport_failed = true;
-#endif
-                return false;
-            }
-            if (!allowed()) return false;
-            budget.progress_ms = now_ms();
-            got += static_cast<size_t>(n);
-        }
-        return true;
-    };
-    uint8_t prefix[app_prefix_bytes]{};
-    if (!read(prefix, sizeof(prefix))) return reject(receive_error);
-    if (const auto* why =
-            check_prefix(prefix, sizeof(prefix), esp_app_get_description()->version,
-                         legacy ? UploadMode::DisconnectedBench : UploadMode::Development
-#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
-                         ,
-                         reinterpret_cast<const uint8_t*>(&ulp::active_contract())
-#endif
-                             ))
-        return reject(why);
-#ifdef SUPRAMATIC_HCP_ULP
-    // Separate retained-owner proof: no drive pause acknowledgement is invented.
-    if (!ulp_update::begin(prefix + 0xb0, continuation_nonce, previous_restart))
-        return reject("No valid ULP continuation proof; flash not started", 409);
-#else
-    // UART needs a new drive receipt for each upload; an earlier probe is not a ticket.
-    if (!acquire_hcp_pause() || !hcp_pause_valid())
-        return reject("No valid HCP pause acknowledgement; flash not started", 409);
-#endif
-    guard_started = true;
-    if (!allowed()) return reject("Update session lost before flash", 403);
-    phase.store(Phase::Receiving);
-    note("bus guard confirmed; receiving signed application");
-    if (esp_ota_begin(next, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK)
-        return reject("Inactive slot could not be opened", 503);
-    started = true;
-    if (!allowed()) return reject(receive_error, 409);
-    if (mbedtls_sha256_starts(&hash, 0) != 0 ||
-        mbedtls_sha256_update(&hash, prefix, sizeof(prefix)) != 0 ||
-        esp_ota_write(handle, prefix, sizeof(prefix)) != ESP_OK)
-        return reject("Application write failed", 503);
-    received.store(sizeof(prefix));
-    uint8_t buffer[1024]{};
-    while (received.load() < req->content_len) {
-        const auto count = std::min<size_t>(
-            sizeof(buffer), static_cast<size_t>(req->content_len - received.load()));
-        if (!read(buffer, count)) return reject(receive_error);
-        if (mbedtls_sha256_update(&hash, buffer, count) != 0 ||
-            esp_ota_write(handle, buffer, count) != ESP_OK)
-            return reject("Application write failed", 503);
-        received.fetch_add(count);
-        vTaskDelay(pdMS_TO_TICKS(1)); // the lower-priority owner must keep publishing health
-    }
-    uint8_t digest[32]{};
-    if (mbedtls_sha256_finish(&hash, digest) != 0) return reject("Image hash failed", 503);
-    mbedtls_sha256_free(&hash);
-    mbedtls_sha256_init(&hash);
-    // IDF validates image structure and the RSA-PSS signature against the running signed app.
-    const auto valid = esp_ota_end(handle);
-    started          = false;
-    if (valid != ESP_OK) return reject("Application signature or image verification failed");
-    vTaskDelay(pdMS_TO_TICKS(10)); // let the owner publish after RSA verification
-    if (!allowed()) return reject("Update session or bench admission lost", 403);
-    if (!update_guard_held()) return reject("HCP update guard lost before boot selection", 409);
-    ticket.magic = development ? 0x534D4456 : 0x534D4F54;
-    std::memcpy(ticket.elf, prefix + 0xb0, 32);
-    ticket.check       = ticket_crc();
-    retained_bus.magic = 0x534D4255;
-    std::memcpy(retained_bus.elf, ticket.elf, 32);
-    // Once this installation has seen a drive, loss of protocol progress cannot turn it
-    // into a disconnected bench and silently bypass the post-boot HCP check.
-    retained_bus.require_protocol = read_hcp_observation().garage.bus_seen ? 1U : 0U;
-    retained_bus.check            = report_crc(&retained_bus, offsetof(BusTicket, check));
-    staged_partition              = next;
-    static constexpr char hex[]   = "0123456789abcdef";
-    portENTER_CRITICAL(&mux);
-    for (size_t i = 0; i < 32; ++i) {
-        image_sha[2 * i]     = hex[digest[i] >> 4];
-        image_sha[2 * i + 1] = hex[digest[i] & 15];
-    }
-    image_sha[64] = 0;
-    portEXIT_CRITICAL(&mux);
-    mbedtls_sha256_free(&hash);
-    note("verified; restarting into OTA probation");
-    phase.store(Phase::Rebooting);
-    reboot_at.store(now_ms() + 1500);
-    diagnostics::print("OTA upload=verified bytes=%u next=%s\n",
-                       static_cast<unsigned>(received.load()), next->label);
-    return respond(req, 202, "Verified; restarting into OTA probation");
+    const auto result = transfer({req, read_lan_body, nullptr}, req->content_len,
+                                 legacy ? UploadMode::DisconnectedBench : UploadMode::Development,
+                                 continuation_nonce, session, authorized);
+    return respond(req, result.status, result.message);
 }
+
+#if defined(SUPRAMATIC_STABLE_OTA) && defined(SUPRAMATIC_HCP_ULP)
+bool install_stable(StableInput input, const StableImage& image, uint32_t nonce,
+                    const char* session, Authorized authorized) {
+    return transfer(input, image.size, UploadMode::Development, nonce, session, authorized, &image)
+               .status == 202;
+}
+
+const uint8_t* running_ulp_contract() { return active_ulp_contract(); }
+#endif
 } // namespace supramatic::ota
