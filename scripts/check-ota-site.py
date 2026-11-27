@@ -70,6 +70,19 @@ def installer_esptool_version(html):
     return version
 
 
+def render_installer_index(html, version):
+    public_version(version)
+    head = b"<head>\n"
+    controller = b"  const controller = attachWebInstaller({\n"
+    if html.count(head) != 1 or html.count(controller) != 1:
+        raise ValueError("Unexpected public installer page structure")
+    # Keep the archived installer and its assets together, including the exact source link.
+    base = f'<base href="versions/{version}/installer/">\n'.encode("ascii")
+    # Older archived installers resolve manifestPath against location.href, so pass an absolute URL.
+    manifest = b'    manifestPath: new URL("manifest.json", document.baseURI).href,\n'
+    return html.replace(head, head + base).replace(controller, controller + manifest)
+
+
 def release_info(data, *, legacy=False):
     info = json.loads(data)
     if not isinstance(info, dict) or set(info) != {
@@ -229,6 +242,10 @@ def validate_tree(repository, tree, *, before_prune=False, source_checkout=None)
     pointer = (json.dumps({"version": latest}, separators=(",", ":")) + "\n").encode("ascii")
     if git("cat-file", "blob", site_files["stable.json"]) != pointer:
         raise ValueError("Stable offer differs from the newest archived stable release")
+    if not before_prune:
+        installer = git("cat-file", "blob", releases[latest]["installer/index.html"])
+        if git("cat-file", "blob", site_files["index.html"]) != render_installer_index(installer, latest):
+            raise ValueError("Pages root differs from the current Web Installer")
 
     for version, files in releases.items():
         info = validate_release(
@@ -246,11 +263,18 @@ def main():
     parser.add_argument("tree", nargs="?", help="validate a Git tree instead of a release payload")
     parser.add_argument("--before-prune", action="store_true", help="read the archived input before pruning")
     parser.add_argument("--source-checkout", type=Path, help="compare the surviving release with trusted main history")
+    parser.add_argument("--write-installer-index", action="store_true", help="render the Pages root from the archived installer")
     args = parser.parse_args()
     if args.tree is None and (args.before_prune or args.source_checkout is not None):
         parser.error("archive migration and source checks require a Git tree")
+    if args.write_installer_index and args.tree is not None:
+        parser.error("rendering the installer requires a Pages directory")
     try:
-        if args.tree is None:
+        if args.write_installer_index:
+            version = release_info((args.directory / "latest.json").read_bytes())["version"]
+            html = (args.directory / "versions" / version / "installer/index.html").read_bytes()
+            (args.directory / "index.html").write_bytes(render_installer_index(html, version))
+        elif args.tree is None:
             validate_payload(args.directory)
         else:
             validate_tree(args.directory, args.tree, before_prune=args.before_prune,
