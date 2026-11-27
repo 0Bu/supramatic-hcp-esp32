@@ -22,6 +22,7 @@ async function checkBottomFeedback(page,text,dialogId){
   return inset>=0&&inset<=50;
  },text,{timeout:10000});
  assert.equal(await page.locator('#statusToast').count(),1);
+ assert.equal(await page.locator('#statusToast').evaluate(e=>getComputedStyle(e).borderTopStyle),'none');
  if(dialogId){
   assert.equal(await page.evaluate(id=>{
    const dialog=document.getElementById(id),toast=document.getElementById('statusToast');
@@ -43,12 +44,12 @@ async function checkBottomFeedback(page,text,dialogId){
 
 async function checkBrowserLanguages(browser,engine){
  const messages={
-  en:{door:'Open garage door',light:'Light',lightOff:'Off',wifi:'Wi-Fi',diagnosis:'Diagnostics',
+  en:{door:'Open garage door',title:'Garage door',light:'Light',lightOff:'Off',wifi:'Wi-Fi',diagnosis:'Diagnostics',
    bus:'Fresh bus contact',ready:'Ready',report:'Support report',save:'Save',
    ipv4:'Enter a valid IPv4 address.',busy:'Device is busy. Try again.',
    refreshFailed:'Could not refresh diagnostics. Showing the last report.',
    offline:'Cannot reach device',connection:'Connection lost. Checking again.'},
-  de:{door:'Garagentor öffnen',light:'Licht',lightOff:'Aus',wifi:'WLAN',diagnosis:'Diagnose',
+  de:{door:'Garagentor öffnen',title:'Garagentor',light:'Licht',lightOff:'Aus',wifi:'WLAN',diagnosis:'Diagnose',
    bus:'Frischer Buskontakt',ready:'Bereit',report:'Supportbericht',save:'Speichern',
    ipv4:'Gültige IPv4-Adresse eingeben.',busy:'Gerät ist beschäftigt. Erneut versuchen.',
    refreshFailed:'Diagnose konnte nicht aktualisiert werden. Sichtbar ist der letzte Bericht.',
@@ -95,6 +96,8 @@ async function checkBrowserLanguages(browser,engine){
    const expected=messages[language];
    assert.equal((await page.locator('html').getAttribute('lang')).split('-')[0],language);
    await page.getByRole('button',{name:expected.door,exact:true}).waitFor();
+   const name=page.getByRole('heading',{name:expected.title,level:2}).getByRole('button');
+   assert.equal(await name.isDisabled(),true,'older firmware without door_name must keep the default without a write');
    await page.getByRole('button',{name:expected.light,exact:true}).waitFor();
    await page.getByRole('button',{name:expected.wifi,exact:true}).waitFor();
    assert.equal(await page.locator('#lightState').textContent(),expected.lightOff);
@@ -252,26 +255,108 @@ async function checkFirmwareDialog(browser,engine){
  console.log(`${engine}: bilingual firmware lookup, current/error toasts and explicit installation passed`);
 }
 
-async function checkCardLayout(page,versionControl,version){
- const footer=page.locator('footer.device-meta');
+async function checkCardLayout(page,versionControl,version,{ip='192.0.2.7',wrap=false}={}){
+ const footer=page.locator('#doorCard > footer.device-meta');
  await footer.locator(versionControl).waitFor();
  assert.equal(await page.locator('body > header, .product-icon').count(),0);
  assert.equal(await page.locator('#settingDiagnosis').count(),1);
  assert.equal((await footer.locator('#settingDiagnosis').textContent()).trim(),'supramatic-hcp-esp32');
- assert.equal(await footer.locator('#deviceIp').innerText(),'192.0.2.7');
- assert.match(await footer.innerText(),/192\.0\.2\.7\s*·\s*0\.7\./);
+ assert.equal(await footer.locator('#deviceIp').innerText(),ip);
+ assert.ok((await footer.innerText()).replace(/\s+/g,'').includes(`·${ip}·${version}`));
  assert.equal((await footer.locator(versionControl).textContent()).trim(),version);
  const positions=await page.evaluate(()=>{
-  const rect=selector=>document.querySelector(selector).getBoundingClientRect();
-  const card=rect('#doorCard'),meta=rect('footer.device-meta');
-  return {gap:meta.top-card.bottom,height:meta.height,
-   productLeft:rect('#settingDiagnosis').left,ipLeft:rect('#deviceIp').left};
+  const element=selector=>document.querySelector(selector);
+  const rect=selector=>element(selector).getBoundingClientRect();
+  const card=rect('#doorCard'),meta=rect('footer.device-meta'),rail=rect('.tools');
+  const art=rect('#doorArt'),title=rect('#settingName');
+  const center=card.left+card.width/2;
+  const lines=[];
+  for(const selector of ['#settingDiagnosis','#deviceIpGroup','#deviceVersionGroup']){
+   const {top,bottom,left,right}=rect(selector),middle=(top+bottom)/2;
+   const line=lines.find(line=>Math.abs(line.middle-middle)<1);
+   if(line){line.left=Math.min(line.left,left);line.right=Math.max(line.right,right);}
+   else lines.push({middle,left,right});
+  }
+  const titleText=document.createRange();
+  titleText.selectNodeContents(element('#settingName'));
+  return {cardBottom:card.bottom,metaBottom:meta.bottom,metaTop:meta.top,artTop:art.top,
+   titleTop:title.top,titleBottom:title.bottom,cardTop:card.top,titleLines:titleText.getClientRects().length,
+   titleCenterDelta:Math.abs((title.left+title.right)/2-center),
+   titleRight:title.right,artRight:art.right,railLeft:rail.left,
+   controlsBottom:Math.max(rail.bottom,art.bottom),
+   lineCenters:lines.map(line=>Math.abs((line.left+line.right)/2-center)),
+   tools:[...document.querySelectorAll('.tools button')].map(tool=>tool.getBoundingClientRect().width),
+   border:getComputedStyle(element('#doorCard')).borderTopStyle,
+   scrollWidth:document.documentElement.scrollWidth};
  });
- assert.ok(positions.gap>=0&&positions.gap<=16,'metadata must sit directly below the card');
- assert.ok(positions.height>0&&positions.height<=40,'metadata must fit in a compact row');
- assert.ok(positions.productLeft<positions.ipLeft,'the product name must sit to the left of the IP');
+ assert.ok(positions.metaBottom<positions.cardBottom&&positions.cardBottom-positions.metaBottom<=20,
+  'metadata must sit just inside the bottom of the card');
+ assert.ok(positions.metaTop>=positions.controlsBottom-1,'metadata must not overlap the art or tools');
+ assert.ok(positions.titleCenterDelta<=1&&positions.titleTop>=positions.cardTop&&positions.titleBottom<=positions.artTop+1,
+  'the name must sit centered on the card above the drawing');
+ assert.ok(Math.max(positions.titleRight,positions.artRight)<=positions.railLeft+1,'the title and art must clear the tool rail');
+ assert.ok(positions.tools.every(width=>width>=40),'retain the compact rail target dimensions');
+ assert.ok(positions.lineCenters.every(delta=>delta<=1),'every metadata line must be centered');
+ assert.equal(positions.lineCenters.length,wrap?2:1);
+ if(wrap)assert.ok(positions.titleLines>1,'a wide custom name must wrap above the art');
+ assert.equal(positions.border,'none');
+ assert.ok(positions.scrollWidth<=page.viewportSize().width);
  assert.equal(await page.locator('#diagnosisPanel #firmwareSource').count(),1);
  assert.equal(await page.locator('#firmwareSource').isVisible(),false);
+}
+
+function focusStyle(control){
+ return control.evaluate(element=>{
+  const style=getComputedStyle(element);
+  return {fill:style.backgroundColor,outline:style.outlineStyle,border:style.borderTopStyle,
+   focused:element===document.activeElement&&element.matches(':focus-visible')};
+ });
+}
+
+async function checkFilledFocus(control,idle){
+ const state=await focusStyle(control);
+ assert.equal(state.focused,true);
+ assert.equal(state.outline,'none');
+ assert.equal(state.border,'none');
+ assert.notEqual(state.fill,idle.fill,'a keyboard-focused control must have a visible focus fill');
+}
+
+async function checkCompactCard(browser,engine){
+ const context=await browser.newContext({locale:'de-DE',viewport:{width:320,height:720},reducedMotion:'reduce'});
+ try{
+  const page=await context.newPage();
+  const ip='198.51.100.255',version='65535.65535.65535',name='W'.repeat(48);
+  await page.route('**/*',route=>{
+   const request=route.request();
+   const url=new URL(request.url());
+   assert.equal(url.origin,'http://supramatic.test');
+   assert.equal(request.method(),'GET');
+   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:html});
+   if(url.pathname==='/status')return route.fulfill({json:{connected:true,ip,version,
+    pending:false,storage_error:false,hap_ready:true,paired_controllers:1,matter:'active',stable_ota:true,door_name:name,bus_seen:true,
+    door:{state:'closed',position_200:0,light:false,error:false,age_ms:30}}});
+   if(url.pathname==='/session')return route.fulfill({json:{token:'a'.repeat(32)}});
+   if(url.pathname==='/syslog')return route.fulfill({json:{state:'disabled'}});
+   return route.abort();
+  });
+  await page.goto('http://supramatic.test/');
+  const nameButton=page.getByRole('heading',{name,level:2}).getByRole('button');
+  await page.waitForFunction(()=>!document.getElementById('settingName').disabled);
+  await checkCardLayout(page,'#firmwareUpdate',version,{ip,wrap:true});
+  const idle=await focusStyle(nameButton);
+  await page.keyboard.press('Tab');
+  await checkFilledFocus(nameButton,idle);
+  await page.screenshot({path:new URL(`${engine}-320-compact.png`,output).pathname,fullPage:true});
+  if(engine==='chromium'){
+   await page.emulateMedia({forcedColors:'active'});
+   const wifi=page.locator('#settingWifi');
+   const idleWifi=await focusStyle(wifi);
+   await page.locator('#doorLight').focus();
+   await page.keyboard.press('Tab');
+   await checkFilledFocus(wifi,idleWifi);
+  }
+ }finally{await context.close();}
+ console.log(`${engine}: centered card title and wrapped metadata at 320 px with borderless keyboard focus`);
 }
 
 async function checkDoorRename(page,posts){
@@ -282,7 +367,8 @@ async function checkDoorRename(page,posts){
  const initialPosts=posts.length;
  await name.click();
  await panel.waitFor();
- assert.equal(await input.inputValue(),'Garage');
+ assert.equal(await input.inputValue(),'');
+ assert.equal(await input.getAttribute('placeholder'),'Garagentor');
  await input.fill('Ä'.repeat(25));
  await panel.locator('#doorNameSave').click();
  await checkBottomFeedback(page,'Der Name ist zu lang oder enthält ungültige Zeichen.','settingsDialog');
@@ -291,13 +377,13 @@ async function checkDoorRename(page,posts){
  await input.fill('Abgebrochen');
  await panel.locator('#doorNameCancel').click();
  await dialog.waitFor({state:'hidden'});
- assert.equal((await name.textContent()).trim(),'Garage');
+ assert.equal((await name.textContent()).trim(),'Garagentor');
  assert.equal(posts.length,initialPosts);
  assert.equal(await name.evaluate(element=>element===document.activeElement),true);
 
  await name.click();
  await panel.waitFor();
- assert.equal(await input.inputValue(),'Garage');
+ assert.equal(await input.inputValue(),'');
  await input.fill('Seitengarage');
  await panel.locator('#doorNameSave').click();
  await dialog.waitFor({state:'hidden'});
@@ -309,16 +395,32 @@ async function checkDoorRename(page,posts){
  await page.reload();
  await page.waitForFunction(()=>document.getElementById('settingName').textContent.trim()==='Seitengarage');
  assert.equal(posts.length,initialPosts+1,'loading the persisted name must not write it again');
+ await name.click();
+ assert.equal(await input.inputValue(),'Seitengarage');
+ await input.fill('');
+ await panel.locator('#doorNameSave').click();
+ await dialog.waitFor({state:'hidden'});
+ assert.equal((await name.textContent()).trim(),'Garagentor');
+ assert.deepEqual(Object.fromEntries(new URLSearchParams(posts.at(-1).body)),{name:'',confirm:'NAME',token:'a'.repeat(32)});
+ await page.reload();
+ await page.waitForFunction(()=>!document.getElementById('settingName').disabled);
+ assert.equal((await name.textContent()).trim(),'Garagentor');
+ assert.equal(posts.length,initialPosts+2,'loading the default name must not write it');
 }
 
 function readPalette(page,selectors){
  return page.evaluate(({background,card,muted,primary,secondary,log})=>{
   const style=selector=>getComputedStyle(document.querySelector(selector));
   const colors=selector=>[style(selector).backgroundColor,style(selector).color];
+  const sample=document.createElement('span');
+  sample.style.color='var(--line)';
+  document.body.append(sample);
+  const line=getComputedStyle(sample).color;
+  sample.remove();
   return {
    scheme:style('html').colorScheme,background:style(background).backgroundColor,
    foreground:style('body').color,muted:style(muted).color,
-   gradient:style(card).backgroundImage,border:style(card).borderTopColor,
+   gradient:style(card).backgroundImage,line,
    primary:colors(primary),secondary:colors(secondary),log:colors(log)
   };
  },selectors);
@@ -342,6 +444,7 @@ await fs.mkdir(output,{recursive:true});
 for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
  const browser=await type.launch({headless:true});
  try{
+  await checkCompactCard(browser,engine);
   await checkBrowserLanguages(browser,engine);
   await checkFirmwareDialog(browser,engine);
   for(const [width,height,scheme] of [[390,844,'light'],[390,844,'dark'],[1280,1000,'light']]){
@@ -350,7 +453,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    const errors=[],posts=[],unexpected=[];
    page.on('pageerror',e=>errors.push(e.message));
    let door={state:'closed',position_200:0,light:false,error:false,age_ms:30,light_revision:'4',light_pending:false};
-   let doorName='Garage';
+   let doorName='';
    const checkStablePolls=width===390&&scheme==='light';
    let offline=false,holdSession=false,releaseSession=null,delaySession=false;
    let statusReads=0;
@@ -394,7 +497,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    await art.waitFor({state:'visible'});
    await page.waitForFunction(()=>!document.getElementById('doorArt').disabled);
    await checkCardLayout(page,'#version',diagnosisReport.version);
-   assert.equal((await page.locator('#doorCard h2#doorTitle #settingName').textContent()).trim(),'Garage');
+   assert.equal((await page.locator('#doorCard h2#doorTitle #settingName').textContent()).trim(),'Garagentor');
    assert.equal(await art.getAttribute('aria-label'),'Garagentor öffnen');
    assert.equal(await page.locator('#lightState').textContent(),'Aus');
    assert.equal(await page.locator('#settingsDialog').isVisible(),false);
@@ -419,6 +522,9 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     return hasMark(71)&&!hasMark(215)&&hasMark(359);
    }),true,'a missing heap bucket must leave a visible gap');
    await page.locator('#supportDetails summary').click();
+   for(const selector of ['#settingsDialog','#supportPreview']){
+    assert.equal(await page.locator(selector).evaluate(e=>getComputedStyle(e).borderTopStyle),'none');
+   }
    const preview=await page.locator('#supportPreview').inputValue();
    assert.match(preview,/0\.7\.57-dev/);
    assert.match(preview,/Build \(ELF SHA-256\): a{64}/);
@@ -476,11 +582,11 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    assert.equal(await page.locator('#lightState').textContent(),'An');
    assert.equal(await page.locator('#doorCard').evaluate(e=>getComputedStyle(e,'::before').opacity),'1');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   const focusedSetting=page.locator('#settingWifi');
+   const idleSetting=await focusStyle(focusedSetting);
    await page.locator('#doorLight').focus();
    await page.keyboard.press('Tab');
-   const focusedSetting=page.locator('#settingWifi');
-   assert.equal(await focusedSetting.evaluate(e=>e===document.activeElement),true);
-   assert.equal(await focusedSetting.evaluate(e=>getComputedStyle(e).outlineWidth),'2px');
+   await checkFilledFocus(focusedSetting,idleSetting);
    if(checkStablePolls){
     for(const [key,title,qr] of [['Homekit','HomeKit','#qr'],['Matter','Matter','#matterQr']]){
      const button=page.locator('#setting'+key);
@@ -631,7 +737,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
      return result;
     });
     assert.deepEqual(installerStatus,{
-     stopped:devicePalette.border,live:deviceStatus.green,connecting:deviceStatus.accent,closing:deviceStatus.accent,
+     stopped:devicePalette.line,live:deviceStatus.green,connecting:deviceStatus.accent,closing:deviceStatus.accent,
      error:deviceStatus.error,statusLine:deviceStatus.accent,warningLine:deviceStatus.amber,errorLine:deviceStatus.error
     });
     assert.equal(await flasher.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

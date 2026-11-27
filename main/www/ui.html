@@ -6,6 +6,7 @@
  color-scheme:dark; font:16px/1.5 system-ui,-apple-system,sans-serif;
  --bg:#050916; --card:#111929; --line:#273247; --fg:#f1f5f9; --muted:#a5b4ca;
  --blue:#2455d9; --accent:#a7cdff; --green:#6ee7b7; --amber:#fbbf24;
+ --focus-fill:#334669; --focus-text:var(--fg);
  background:var(--bg); color:var(--fg);
 }
 * { box-sizing:border-box; }
@@ -22,10 +23,11 @@ button {
  background:transparent; cursor:pointer;
 }
 button:disabled { cursor:default; opacity:.5; }
-button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+:where(button,input,textarea,summary,a):focus-visible { outline:none; }
+button:focus-visible { background-color:var(--focus-fill); color:var(--focus-text); }
 .device-meta {
- display:flex; align-items:center; flex-wrap:wrap; gap:0 .42rem;
- margin-top:6px; color:var(--muted); font-size:.86rem;
+ grid-area:2 / 1; display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:0 .42rem;
+ margin-top:6px; color:var(--muted); font-size:.86rem; text-align:center;
 }
 .device-meta-group { display:inline-flex; align-items:center; gap:.42rem; white-space:nowrap; }
 .device-meta button { min-height:32px; padding:0; border-radius:3px; }
@@ -39,7 +41,7 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
  position:fixed; z-index:4; left:50%;
  bottom:calc(var(--notice-inset,0px) + max(12px,env(safe-area-inset-bottom)));
  width:max-content; max-width:calc(100% - 24px); padding:9px 14px;
- border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--fg);
+ border-radius:10px; background:var(--card); color:var(--fg);
  box-shadow:0 6px 24px #0008; font-size:.9rem; overflow-wrap:anywhere; pointer-events:none;
  opacity:0; visibility:hidden; transform:translate(-50%,calc(100% + 12px));
  transition:opacity .2s ease,transform .2s ease,visibility 0s .2s;
@@ -54,10 +56,8 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
  --tool-size:clamp(40px,12cqi,48px);
  --tool-gap:clamp(1px,calc(2cqi - 5px),7px);
  --tool-glyph:clamp(20px,6cqi,25px);
- position:relative; isolation:isolate; display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr);
- aspect-ratio:4 / 3;
- min-height:calc(5 * var(--tool-size) + 4 * var(--tool-gap) + 2 * var(--card-inset) + 2px);
- padding:var(--card-inset); border:1px solid var(--line); border-radius:20px;
+ position:relative; isolation:isolate; display:grid; grid-template:auto auto / minmax(0,1fr);
+ padding:var(--card-inset); border-radius:20px;
  background:linear-gradient(155deg,var(--card),var(--bg));
 }
 .door-card::before {
@@ -67,15 +67,18 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 }
 .door-card[data-light="true"]::before { opacity:1; }
 .door-main,.tools { grid-area:1 / 1; min-width:0; }
-.door-main { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); }
-.door-main h2 {
- grid-area:1 / 1; align-self:start; justify-self:start; z-index:1;
- max-width:calc(100% - var(--tool-size) - var(--tool-gap));
+.door-main {
+ display:grid; grid-template:auto minmax(min-content,1fr) / minmax(0,1fr);
+ min-height:max(calc(5 * var(--tool-size) + 4 * var(--tool-gap)),calc(.75 * (100cqi - 2 * var(--card-inset))));
 }
-#settingName { display:block; max-width:100%; padding:4px 6px; text-align:left; overflow-wrap:anywhere; }
-#settingName:hover:not(:disabled) { background:#93c5fd12; }
+.door-main h2 {
+ grid-area:1 / 1; align-self:start; justify-self:center;
+ max-width:calc(100% - 2 * (var(--tool-size) + var(--tool-gap)));
+}
+#settingName { display:block; max-width:100%; padding:4px 6px; text-align:center; overflow-wrap:anywhere; }
+#settingName:hover:not(:disabled,:focus-visible) { background:#93c5fd12; }
 .door-stage {
- grid-area:1 / 1; display:grid; grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);
+ grid-area:2 / 1; display:grid; grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);
  justify-items:center; margin-inline:calc(var(--tool-size) + var(--tool-gap));
  text-align:center;
 }
@@ -94,12 +97,13 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 }
 .tools .tool { background:transparent; }
 .tools #doorLight { background:#a7cdff12; }
-.tool:hover:not(:disabled) { background:#93c5fd12; }
+.tool:hover:not(:disabled,:focus-visible) { background:#93c5fd12; }
 .tool-icon { display:grid; place-items:center; color:var(--muted); pointer-events:none; }
 .tool-icon svg { width:var(--tool-glyph,21px); height:var(--tool-glyph,21px); }
 .tool[data-active="true"] .tool-icon { color:var(--green); }
 #doorLight[aria-pressed="true"] { background:#fbbf2420; }
 #doorLight[aria-pressed="true"] .tool-icon { color:var(--amber); }
+.tool:focus-visible,.tools .tool:focus-visible,.tools #doorLight:focus-visible { background:var(--focus-fill); }
 .tool-tip {
  position:absolute; z-index:1; top:50%; right:calc(100% + 8px); transform:translateY(-50%);
  width:max-content; max-width:min(220px,calc(100vw - 92px)); padding:7px 10px;
@@ -139,9 +143,8 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 .dialog-actions button { background:#202c40; font-weight:650; }
 .dialog-actions .primary { background:var(--blue); color:white; }
 .dialog-actions .destructive { background:#aa3545; color:white; }
-.dialog-actions button:hover:not(:disabled),.dialog-actions button:focus-visible {
- outline:none; box-shadow:none; filter:brightness(1.38);
-}
+.dialog-actions button:hover:not(:disabled,:focus-visible) { filter:brightness(1.38); }
+.dialog-actions button:focus-visible { background:var(--focus-fill); color:var(--focus-text); }
 .dialog-actions .only-action { grid-column:1 / -1; }
 .field { display:grid; gap:5px; }
 .field label { color:var(--muted); font-size:.75rem; font-weight:650; }
@@ -149,13 +152,13 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
  width:100%; min-height:48px; padding:0 12px; border:0; border-radius:11px; outline:none;
  background:#1c2739; font-size:16px; font-family:ui-monospace,monospace;
 }
-.field input:focus { background:#334669; }
 .field input[aria-invalid="true"] { background:#4b2837; }
+.field input:focus-visible { background:var(--focus-fill); color:var(--focus-text); }
 .field input::selection { background:var(--accent); color:var(--bg); }
 .pairing-code { display:grid; justify-items:center; gap:10px; text-align:center; }
 .qr svg { display:block; width:144px; height:144px; border-radius:8px; }
 #code,#matterCode { color:var(--fg); font:600 1rem ui-monospace,monospace; }
-#diagnosisPanel summary:hover { background:#93c5fd12; }
+#diagnosisPanel summary:hover:not(:focus-visible) { background:#93c5fd12; }
 .diagnosis-values { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:6px 12px; margin:0; font-size:.9rem; }
 .diagnosis-values dt { color:var(--muted); }
 .diagnosis-values dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
@@ -166,16 +169,22 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
  margin-right:.3rem; vertical-align:middle; background:var(--accent); }
 .heap-plot figcaption span:last-child::before { background:var(--amber); }
 #diagnosisPanel summary { min-height:44px; padding:10px; border-radius:10px; color:var(--accent); cursor:pointer; }
-#diagnosisPanel summary:focus-visible,#supportPreview:focus-visible,.report-download:focus-visible {
- outline:2px solid var(--accent); outline-offset:2px;
-}
 .report-actions { margin-top:10px; }
 .report-download { display:grid; place-items:center; min-height:44px; padding:8px; border-radius:10px;
  background:#202c40; color:var(--fg); font-weight:650; text-align:center; text-decoration:none; }
-.report-download:hover { filter:brightness(1.38); }
+.report-download:hover:not(:focus-visible) { filter:brightness(1.38); }
 #supportPreview { display:block; width:100%; min-height:9em; margin-top:8px; padding:8px;
- border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg);
+ border:0; border-radius:8px; background:var(--bg); color:var(--fg);
  font:inherit; font-size:.82rem; resize:vertical; }
+#diagnosisPanel summary:focus-visible,#supportPreview:focus-visible,.report-download:focus-visible,.device-source:focus-visible {
+ background:var(--focus-fill); color:var(--focus-text);
+}
+@media (forced-colors:active) {
+ :where(button,input,textarea,summary,a):focus-visible {
+  --focus-fill:Highlight; --focus-text:HighlightText; forced-color-adjust:none;
+ }
+ .tool:focus-visible .tool-icon,.tool:focus-visible .signal,#doorLight:focus-visible .tool-icon { color:var(--focus-text); }
+}
 @media (prefers-reduced-motion:reduce) {
  *,*::before,*::after { transition:none!important; animation:none!important; }
 }
@@ -183,7 +192,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 <main>
  <section id="doorCard" class="door-card" aria-labelledby="doorTitle">
   <div class="door-main">
-   <h2 id="doorTitle"><button id="settingName" type="button" aria-haspopup="dialog" disabled>Garage</button></h2>
+   <h2 id="doorTitle"><button id="settingName" type="button" aria-haspopup="dialog" data-i18n="garageDoor" disabled>Garage door</button></h2>
    <div class="door-stage">
     <button id="doorArt" class="door-art" type="button" aria-label="Garage door" data-i18n-aria-label="garageDoor" disabled>
      <svg viewBox="0 0 240 176" class="door-svg" fill="none" aria-hidden="true">
@@ -229,16 +238,16 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
     <span id="syslogTip" class="tool-tip" role="tooltip">Syslog<small id="syslogSummary"></small></span>
    </div>
   </div>
+  <footer class="device-meta">
+   <button id="settingDiagnosis" type="button" aria-haspopup="dialog" data-i18n-aria-label="deviceDiagnostics">supramatic-hcp-esp32</button>
+   <span id="deviceIpGroup" class="device-meta-group" hidden><span aria-hidden="true">·</span><span id="deviceIp"></span></span>
+   <span id="deviceVersionGroup" class="device-meta-group" hidden>
+    <span aria-hidden="true">·</span><span id="version"></span>
+    <button id="firmwareUpdate" type="button" aria-haspopup="dialog" aria-busy="false" data-i18n-aria-label="firmwareTitle" hidden disabled></button>
+    <span id="firmwareCheckSpinner" class="firmware-check-spinner" aria-hidden="true" hidden></span>
+   </span>
+  </footer>
  </section>
- <footer class="device-meta">
-  <button id="settingDiagnosis" type="button" aria-haspopup="dialog" data-i18n-aria-label="deviceDiagnostics">supramatic-hcp-esp32</button>
-  <span id="deviceIpGroup" class="device-meta-group" hidden><span aria-hidden="true">·</span><span id="deviceIp"></span></span>
-  <span id="deviceVersionGroup" class="device-meta-group" hidden>
-   <span aria-hidden="true">·</span><span id="version"></span>
-   <button id="firmwareUpdate" type="button" aria-haspopup="dialog" aria-busy="false" data-i18n-aria-label="firmwareTitle" hidden disabled></button>
-   <span id="firmwareCheckSpinner" class="firmware-check-spinner" aria-hidden="true" hidden></span>
-  </span>
- </footer>
 </main>
 <dialog id="settingsDialog" aria-labelledby="popupTitle">
  <div class="dialog-content">
@@ -279,7 +288,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
    <form id="doorNameForm" class="dialog-form">
     <div class="field">
      <label for="doorNameInput" data-i18n="cardName">Card name</label>
-     <input id="doorNameInput" type="text" maxlength="48" placeholder="Garage" autocomplete="off">
+     <input id="doorNameInput" type="text" maxlength="48" placeholder="Garage door" autocomplete="off">
     </div>
     <div class="dialog-actions">
      <button id="doorNameCancel" type="button" data-i18n="cancel">Cancel</button>
@@ -549,6 +558,7 @@ document.documentElement.lang=language;
 for(const label of document.querySelectorAll('[data-i18n]'))label.textContent=t(label.dataset.i18n);
 for(const label of document.querySelectorAll('[data-i18n-aria-label]'))
  label.setAttribute('aria-label',t(label.dataset.i18nAriaLabel));
+document.getElementById('doorNameInput').setAttribute('placeholder',t('garageDoor'));
 
 const deviceErrors={
  "Invalid session token":"invalidSession",
@@ -863,7 +873,7 @@ function render(){
  text('deviceIp',ip);
  update('deviceIpGroup','hidden',!ip);
  if(s){
-  text('settingName',typeof s.door_name==='string'&&s.door_name?s.door_name:'Garage');
+  text('settingName',typeof s.door_name==='string'&&s.door_name?s.door_name:t('garageDoor'));
   const version=s.version||'';
   text('version',version);
   text('firmwareUpdate',version);

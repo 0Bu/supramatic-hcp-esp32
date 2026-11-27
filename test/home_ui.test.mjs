@@ -494,7 +494,8 @@ test('the card footer follows the current address and diagnostics links the exac
   const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...next }) : fallback(path));
   await settle();
   assert.doesNotMatch(ui.html, /<header>|class="product-icon"|class="support-tools"/);
-  assert.match(ui.html, /<\/section>\s*<footer class="device-meta">\s*<button id="settingDiagnosis"[^>]*>supramatic-hcp-esp32<\/button>/);
+  const card = ui.html.match(/<section id="doorCard"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
+  assert.match(card, /<footer class="device-meta">\s*<button id="settingDiagnosis"[^>]*>supramatic-hcp-esp32<\/button>/);
   assert.equal(ui.element('deviceIp').textContent, status.ip);
   assert.equal(ui.element('firmwareSource').hidden, true);
   for (const [patch, shown] of [
@@ -518,37 +519,56 @@ test('the card footer follows the current address and diagnostics links the exac
   assert.equal(ui.element('firmwareSource').hidden, true);
 });
 
-test('the garage card name is saved on the device and can be reset to Garage', async () => {
-  let storedName = '';
-  const ui = loadUi((path, options, fallback) => {
-    if (path === '/status') return ok({ ...status, door_name: storedName });
-    if (path === '/door-name') {
-      storedName = new URLSearchParams(String(options.body)).get('name');
-      return ok({ ok:true });
-    }
-    return fallback(path);
-  });
-  await settle();
-  assert.equal(ui.element('settingName').textContent,'Garage');
-  await ui.fire('settingName:click');
-  assert.equal(ui.element('popupTitle').textContent,'Garagenkarte umbenennen');
-  assert.equal(ui.element('doorNameInput').value,'');
-  ui.element('doorNameInput').value='  Gäste & Garage  ';
-  await ui.poll();
-  assert.equal(ui.element('doorNameInput').value,'  Gäste & Garage  ');
-  await ui.fire('doorNameForm:submit');
-  assert.equal(ui.posts().length,1);
-  assert.equal(ui.posts()[0].path,'/door-name');
-  assert.deepEqual(Object.fromEntries(new URLSearchParams(String(ui.posts()[0].options.body))),
-    {name:'Gäste & Garage',confirm:'NAME',token:tokenA});
-  assert.equal(ui.element('settingName').textContent,'Gäste & Garage');
-  assert.equal(ui.element('settingsDialog').open,false);
-  await ui.fire('settingName:click');
-  assert.equal(ui.element('doorNameInput').value,'Gäste & Garage');
-  ui.element('doorNameInput').value='';
-  await ui.fire('doorNameForm:submit');
-  assert.equal(storedName,'');
-  assert.equal(ui.element('settingName').textContent,'Garage');
+test('the card preserves saved names and localizes the empty and legacy defaults', async () => {
+  for (const [locale, defaultName, title] of [
+    ['de-DE', 'Garagentor', 'Garagenkarte umbenennen'],
+    ['en-GB', 'Garage door', 'Rename garage card']
+  ]) {
+    let storedName;
+    const openUi = () => loadUi((path, options, fallback) => {
+      if (path === '/status') return ok({ ...status, door_name: storedName });
+      if (path === '/door-name') {
+        storedName = new URLSearchParams(String(options.body)).get('name');
+        return ok({ ok:true });
+      }
+      return fallback(path);
+    }, {qrcode,navigator:{languages:[locale]}});
+    const ui = openUi();
+    await settle();
+    assert.equal(ui.element('settingName').textContent,defaultName);
+    assert.equal(ui.element('settingName').disabled,true);
+    assert.equal(ui.posts().length,0);
+
+    storedName='';
+    await ui.poll();
+    await ui.fire('settingName:click');
+    assert.equal(ui.element('popupTitle').textContent,title);
+    assert.equal(ui.element('doorNameInput').getAttribute('placeholder'),defaultName);
+    assert.equal(ui.element('doorNameInput').value,'');
+    ui.element('doorNameInput').value='  Garage  ';
+    await ui.poll();
+    assert.equal(ui.element('doorNameInput').value,'  Garage  ');
+    await ui.fire('doorNameForm:submit');
+    assert.equal(ui.posts().length,1);
+    assert.equal(ui.posts()[0].path,'/door-name');
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(String(ui.posts()[0].options.body))),
+      {name:'Garage',confirm:'NAME',token:tokenA});
+    assert.equal(ui.element('settingName').textContent,'Garage');
+    assert.equal(ui.element('settingsDialog').open,false);
+
+    const reloaded = openUi();
+    await settle();
+    assert.equal(reloaded.element('settingName').textContent,'Garage');
+    await reloaded.fire('settingName:click');
+    assert.equal(reloaded.element('doorNameInput').value,'Garage');
+    reloaded.element('doorNameInput').value='';
+    await reloaded.fire('doorNameForm:submit');
+    assert.equal(storedName,'');
+    assert.equal(reloaded.element('settingName').textContent,defaultName);
+    const reset = openUi();
+    await settle();
+    assert.equal(reset.element('settingName').textContent,defaultName);
+  }
 });
 
 test('an invalid or rejected garage card name keeps the last saved name', async () => {
@@ -566,7 +586,7 @@ test('an invalid or rejected garage card name keeps the last saved name', async 
   assert.equal(ui.posts().length,1);
   assert.equal(ui.element('settingsDialog').open,true);
   assert.equal(ui.element('doorNameInput').value,'Freie Garage');
-  assert.equal(ui.element('settingName').textContent,'Garage');
+  assert.equal(ui.element('settingName').textContent,'Garagentor');
   assert.match(ui.element('statusToast').textContent,/Kartenname konnte nicht gespeichert/);
 });
 
