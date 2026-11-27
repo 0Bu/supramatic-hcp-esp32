@@ -154,6 +154,103 @@ assert(std::strstr(status, "\"channel\":\"stable\""));
 for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
 assert(confirmations == 1 && !ota::pending.load() && !barrier_held);
 
+#ifdef SUPRAMATIC_STABLE_OTA
+// The HTTPS adapter cannot bypass LAN's continuation and reboot guards.
+assert(std::memcmp(ota::running_ulp_contract(), supramatic_ota_identity.ulp_contract, 128) == 0);
+const std::string stable_session(32, 'a');
+auto              stable_transfer = [&](StableSource& transport, const ota::StableImage& image,
+                           uint32_t nonce = 0x12345678) {
+    return ota::install_stable(transport.input(), image, nonce, stable_session.c_str(), authorized);
+};
+auto prepare_stable = [&] {
+    reset();
+    source_proof();
+    stable_candidate();
+};
+prepare_stable();
+StableSource successful_source;
+successful_source.first_result = ota::StableInput::timeout;
+expected_stable_close          = &successful_source.closes;
+assert(stable_transfer(successful_source, signed_offer()));
+expected_stable_close = nullptr;
+assert(successful_source.closes == 1 && successful_source.reads > 1);
+assert(successful_source.inhibited_on_close);
+assert(begins == 1 && writes > 0 && ends == 1 && selections == 0 && barrier_held);
+assert(written == body && ota::busy());
+commit_boot();
+candidate_boot(0, "0.2.21");
+assert(ota::pending.load() && ota::approved_boot && barrier_held);
+for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1 && !ota::pending.load() && !barrier_held);
+
+prepare_stable();
+StableSource unauthorized_source;
+authorization = false;
+assert(!stable_transfer(unauthorized_source, signed_offer()));
+assert(unauthorized_source.closes == 1 && unauthorized_source.reads == 0 && begins == 0);
+
+prepare_stable();
+StableSource invalid_nonce_source;
+assert(!stable_transfer(invalid_nonce_source, signed_offer(), 0));
+assert(invalid_nonce_source.closes == 1 && invalid_nonce_source.reads == 0 && begins == 0);
+
+prepare_stable();
+StableSource moving_source;
+observation.garage.state = DoorState::Closing;
+assert(!stable_transfer(moving_source, signed_offer()));
+assert(moving_source.closes == 1 && begins == 0 && selections == 0 && !barrier_held);
+
+prepare_stable();
+StableSource busy_source;
+assert(ota::try_management());
+assert(!stable_transfer(busy_source, signed_offer()));
+assert(busy_source.closes == 1 && busy_source.reads == 0 && begins == 0);
+ota::end_management();
+
+prepare_stable();
+StableSource eof_source;
+eof_source.first_result = 0;
+assert(!stable_transfer(eof_source, signed_offer()));
+assert(eof_source.closes == 1 && eof_source.reads == 1 && begins == 0 && !barrier_held);
+
+prepare_stable();
+StableSource failed_source;
+failed_source.stream_result = -1;
+assert(!stable_transfer(failed_source, signed_offer()));
+assert(failed_source.closes == 1 && failed_source.reads == 2 && begins == 0 && !barrier_held);
+
+prepare_stable();
+StableSource mismatched_version;
+auto         version_offer = signed_offer();
+std::strcpy(version_offer.version, "0.2.22");
+assert(!stable_transfer(mismatched_version, version_offer));
+assert(mismatched_version.closes == 1 && begins == 0 && !barrier_held);
+
+prepare_stable();
+StableSource mismatched_elf;
+auto         elf_offer = signed_offer();
+elf_offer.elf[0] ^= 1;
+assert(!stable_transfer(mismatched_elf, elf_offer));
+assert(mismatched_elf.closes == 1 && begins == 0 && !barrier_held);
+
+prepare_stable();
+StableSource mismatched_body;
+auto         body_offer = signed_offer();
+body.back() ^= 1;
+assert(!stable_transfer(mismatched_body, body_offer));
+assert(mismatched_body.closes == 1 && mismatched_body.inhibited_on_close);
+assert(begins == 1 && writes > 0 && aborts == 1);
+assert(ends == 0 && selections == 0 && !barrier_held);
+
+prepare_stable();
+StableSource bad_signature;
+end_fail              = true;
+expected_stable_close = &bad_signature.closes;
+assert(!stable_transfer(bad_signature, signed_offer()));
+expected_stable_close = nullptr;
+assert(bad_signature.closes == 1 && ends == 1 && selections == 0 && !barrier_held);
+#endif
+
 reset();
 source_proof();
 observation.counters.crc_errors = 1;

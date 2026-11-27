@@ -22,6 +22,9 @@
 #include "mcp_server.hpp"
 #include "logic/mcp.hpp"
 #include "ota.hpp"
+#ifdef SUPRAMATIC_STABLE_OTA
+#include "ota_release.hpp"
+#endif
 #include "syslog.hpp"
 #include "monitoring.hpp"
 #include "hcp_bus_esp32.hpp"
@@ -621,6 +624,9 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
         "\"paired_controllers\":%u,\"ip\":\"%s\",\"operation\":\"%s\",\"uptime_ms\":%llu,"
         "\"hcp_ready\":%s,\"bus_seen\":%s,\"heap_internal\":%u,\"largest_internal\":%u,"
         "\"version\":\"%.31s\",\"board\":\"%s\",\"setup_button\":\"%s\",\"hostname\":\"%s\","
+#ifdef SUPRAMATIC_STABLE_OTA
+        "\"stable_ota\":true,"
+#endif
         "\"matter\":\"%s\",\"matter_commissioned\":%s,\"matter_window_open\":%s,"
         "\"matter_fault\":\"%s\",\"matter_fault_code\":%u,"
         "\"door\":{\"state\":\"%s\",\"position_200\":%s,\"light\":%s,"
@@ -671,6 +677,9 @@ esp_err_t handle(httpd_req_t* req) {
             if (std::strcmp(req->uri, "/status") == 0) return send_status(req, view);
             if (std::strcmp(req->uri, "/") == 0) return send_page(req, ui_start, ui_end);
             if (std::strcmp(req->uri, "/ota/status") == 0) return ota::send_status(req);
+#ifdef SUPRAMATIC_STABLE_OTA
+            if (std::strcmp(req->uri, "/ota/stable/status") == 0) return ota::release::status(req);
+#endif
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
             if (std::strcmp(req->uri, "/debug/ulp/migration") == 0) {
                 char      body[768]{};
@@ -729,6 +738,10 @@ esp_err_t handle(httpd_req_t* req) {
             return mcp::handle_post(req);
         }
         if (std::strcmp(req->uri, "/ota") == 0 || std::strcmp(req->uri, "/ota/pause-probe") == 0
+#ifdef SUPRAMATIC_STABLE_OTA
+            || std::strcmp(req->uri, "/ota/stable/check") == 0 ||
+            std::strcmp(req->uri, "/ota/stable/install") == 0
+#endif
 #ifdef SUPRAMATIC_HCP_ULP
             || std::strcmp(req->uri, "/ota/recover") == 0 ||
             std::strcmp(req->uri, "/debug/ulp/restart") == 0 ||
@@ -743,6 +756,12 @@ esp_err_t handle(httpd_req_t* req) {
                 httpd_req_get_hdr_value_str(req, "X-Setup-Token", supplied, sizeof(supplied)) !=
                     ESP_OK)
                 return error(req, 403, "Invalid session token");
+#ifdef SUPRAMATIC_STABLE_OTA
+            if (std::strcmp(req->uri, "/ota/stable/check") == 0)
+                return ota::release::check(req, supplied, ota_authorized);
+            if (std::strcmp(req->uri, "/ota/stable/install") == 0)
+                return ota::release::install(req, supplied, ota_authorized);
+#endif
 #ifdef SUPRAMATIC_HCP_ULP
             if (std::strcmp(req->uri, "/ota/recover") == 0)
                 return ota::recover_boot_selection(req, supplied, ota_authorized);
@@ -976,6 +995,8 @@ bool start_http_server() {
     options.max_uri_handlers = 22;
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
     options.max_uri_handlers = 25;
+#elif defined(SUPRAMATIC_STABLE_OTA)
+    options.max_uri_handlers = 26;
 #elif defined(SUPRAMATIC_HCP_ULP)
     options.max_uri_handlers = 23;
 #endif
@@ -999,6 +1020,10 @@ bool start_http_server() {
     }
     for (const char* uri : {"/", "/status", "/session", "/pairing", "/matter/pairing",
                             "/diagnostics", "/ota/status", "/syslog", "/mcp"
+#ifdef SUPRAMATIC_STABLE_OTA
+                            ,
+                            "/ota/stable/status"
+#endif
 #ifdef SUPRAMATIC_HCP_ULP
                             ,
                             "/debug/ulp", "/debug/ulp/flash"
@@ -1020,6 +1045,10 @@ bool start_http_server() {
     }
     for (const char* uri : {"/pairing-code", "/unpair", "/matter/unpair", "/matter/open", "/ota",
                             "/syslog", "/mcp", "/motion", "/ota/pause-probe"
+#ifdef SUPRAMATIC_STABLE_OTA
+                            ,
+                            "/ota/stable/check", "/ota/stable/install"
+#endif
 #ifdef SUPRAMATIC_HCP_ULP
                             ,
                             "/debug/ulp/restart", "/debug/ulp/flash", "/ota/recover"

@@ -1,4 +1,20 @@
-# Signed OTA over LAN
+# Signed OTA
+
+## Stable updates
+
+Select the firmware version in the LAN dashboard to check for a stable release.
+Select **Install** to confirm the exact version. Keep the door stationary. The
+ESP32 downloads the signed app directly over HTTPS and may restart for HCP
+qualification before installing it. The update requires live bus feedback and
+matching ULP firmware. The dashboard verifies the boot slot after probation.
+If its clock is unset, the ESP32 synchronizes with `time.cloudflare.com`
+to validate the HTTPS certificate.
+If the connection is lost, check the recorded status before another attempt.
+
+## Bootstrap and LAN updates
+
+Install the first stable image on `0.7.58-dev` using the LAN client below.
+The dashboard update control is available after this migration.
 
 Check `GET /ota/status` before building for a live device. It reports
 `development_ota`, `update_blocked`, `busy` and `pending_verify`. The

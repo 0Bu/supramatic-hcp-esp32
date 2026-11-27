@@ -27,6 +27,8 @@ The default run verifies the key and bundle privately. Set `publish` to
 publish the Web Installer, signed OTA ZIP and matching source archive.
 `OTA_SIGNING_KEY` must contain the RSA key matching the project trust anchor.
 The public development build is limited to the `0.7.58-dev` bootstrap.
+The device checks `stable.json` for newer stable versions and verifies the
+signed index and application under the immutable version path.
 
 Before public distribution, resolve the linked
 [Espressif HAP license](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) in the

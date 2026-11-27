@@ -107,6 +107,63 @@ async function checkBrowserLanguages(browser,engine){
  console.log(`${engine}: browser language preference, regional fallback, localized controls, diagnostics and errors passed`);
 }
 
+async function checkFirmwareDialog(browser,engine){
+ const feed='/ota/stable', token='a'.repeat(32);
+ const release={state:'available',version:'0.7.60',offer:'b'.repeat(64),elf:'c'.repeat(64),
+  sha256:'d'.repeat(64),bytes:1250000};
+ for(const [locale,installText,available,installed] of [
+  ['en-US','Install','Version 0.7.60 is available.','Version 0.7.60 installed.'],
+  ['de-DE','Installieren','Version 0.7.60 ist verfügbar.','Version 0.7.60 wurde installiert.']
+ ]){
+  const context=await browser.newContext({locale,viewport:{width:390,height:844}});
+  try{
+   const page=await context.newPage(), writes=[],errors=[];
+   let nonce=0, checks=0;
+   page.on('pageerror',error=>errors.push(error.message));
+   await page.route('**/*',async route=>{
+    const request=route.request(), url=new URL(request.url()), path=url.pathname;
+    assert.equal(url.origin,'http://supramatic.test');
+    const slot=nonce?'ota_1':'ota_0', version=nonce?release.version:'0.7.59';
+    const fulfill=(json,status=200)=>route.fulfill({status,json});
+    if(request.method()==='POST'){
+     writes.push(path);
+     assert.equal(await request.headerValue('origin'),url.origin);
+     assert.equal(await request.headerValue('x-setup-token'),token);
+     assert.equal(request.postData(),null);
+     if(path===feed+'/check'){checks++;return fulfill({},202);}
+     assert.equal(path,feed+'/install');
+     assert.equal(await request.headerValue('x-confirm-ota'),'UPDATE');
+     assert.equal(await request.headerValue('x-ota-offer'),release.offer);
+     const value=await request.headerValue('x-ulp-nonce');
+     assert.match(value,/^[0-9a-f]{8}$/);
+     nonce=Number.parseInt(value,16);
+     assert.ok(nonce);
+     return fulfill({},202);
+    }
+    if(path==='/')return route.fulfill({contentType:'text/html',body:html});
+    if(path==='/status')return fulfill({connected:true,pending:false,storage_error:false,hap_ready:true,
+     paired_controllers:1,stable_ota:true,version,bus_seen:true,
+     door:{state:'closed',position_200:0,light:false,error:false,age_ms:50}});
+    if(path==='/session')return fulfill({token});
+    if(path==='/ota/status')return fulfill({slot,boot_slot:slot,busy:false,pending_verify:false,
+     boot_confirmed:true,phase:nonce?'confirmed':'ready',hcp_guard:{nonce},update_blocked:''});
+    if(path==='/diagnostics')return fulfill({version,elf_sha256:nonce?release.elf:'f'.repeat(64)});
+    if(path===feed+'/status')return fulfill(nonce?{state:'submitted',nonce}:checks?release:{state:'idle'});
+    return fulfill({});
+   });
+   await page.goto('http://supramatic.test/');
+   await page.locator('#firmwareUpdate').click();
+   await page.waitForFunction(value=>document.getElementById('firmwareStatus').textContent===value,available);
+   assert.deepEqual(writes,[feed+'/check']);
+   await page.getByRole('button',{name:installText,exact:true}).click();
+   await page.waitForFunction(value=>document.getElementById('firmwareStatus').textContent===value,installed);
+   assert.deepEqual(writes,[feed+'/check',feed+'/check',feed+'/install']);
+   assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+ }
+ console.log(`${engine}: bilingual firmware dialog, read-only check and explicit installation passed`);
+}
+
 function readPalette(page,selectors){
  return page.evaluate(({background,card,muted,primary,secondary,log})=>{
   const style=selector=>getComputedStyle(document.querySelector(selector));
@@ -125,6 +182,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
  const browser=await type.launch({headless:true});
  try{
   await checkBrowserLanguages(browser,engine);
+  await checkFirmwareDialog(browser,engine);
   for(const [width,height,scheme] of [[390,844,'light'],[390,844,'dark'],[1280,1000,'light']]){
    const context=await browser.newContext({locale:'de-DE',viewport:{width,height},colorScheme:scheme,reducedMotion:'reduce'});
    const page=await context.newPage();
