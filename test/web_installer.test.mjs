@@ -1005,10 +1005,7 @@ test("the published page checks the device first and keeps a compact framed log 
   // The log cannot be collapsed and keeps long lines unwrapped.
   assert.doesNotMatch(html, /serial-monitor-button|aria-controls="serial-monitor/);
   assert.match(html, /\.installer-monitor-output\s*\{[^}]*overflow-x:auto;[^}]*white-space:pre;[^}]*overflow-wrap:normal;/s);
-  // The installer shares the dark blue palette; warnings remain amber.
-  assert.match(html, /--bg:#020617; --card:#0f172a;/);
-  assert.match(html, /--accent:#1d4ed8;/);
-  assert.match(html, /\.installer-monitor-line-warning \{ color:var\(--warn\); \}/);
+  assert.match(html, /\.installer-monitor-line-warning \{ color:var\(--amber\); \}/);
   // Wi-Fi and HomeKit setup happen in the device's setup network, not on this page.
   assert.doesNotMatch(html, /type="password"|id="wifi|id="homekit|qrcode|provisioning\.mjs/);
   assert.match(html, /id="setup-card"[\s\S]*id="setup-title"[\s\S]*id="setup-stage"[\s\S]*id="setup-matter-qr"[\s\S]*id="setup-homekit-qr"/);

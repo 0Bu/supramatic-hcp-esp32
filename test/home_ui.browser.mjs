@@ -107,6 +107,19 @@ async function checkBrowserLanguages(browser,engine){
  console.log(`${engine}: browser language preference, regional fallback, localized controls, diagnostics and errors passed`);
 }
 
+function readPalette(page,selectors){
+ return page.evaluate(({background,card,muted,primary,secondary,log})=>{
+  const style=selector=>getComputedStyle(document.querySelector(selector));
+  const colors=selector=>[style(selector).backgroundColor,style(selector).color];
+  return {
+   scheme:style('html').colorScheme,background:style(background).backgroundColor,
+   foreground:style('body').color,muted:style(muted).color,
+   gradient:style(card).backgroundImage,border:style(card).borderTopColor,
+   primary:colors(primary),secondary:colors(secondary),log:colors(log)
+  };
+ },selectors);
+}
+
 await fs.mkdir(output,{recursive:true});
 for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
  const browser=await type.launch({headless:true});
@@ -300,7 +313,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    assert.equal(await page.locator('#doorSlats').evaluate(e=>e.style.visibility),'hidden');
    assert.equal(await page.locator('#lightState').textContent(),'Nicht verfügbar');
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
-   if(checkStablePolls){
+   if(width===390){
     const flasher=await context.newPage();
     await flasher.route('http://flasher.test/**',async route=>{
      const path=new URL(route.request().url()).pathname.slice(1);
@@ -317,9 +330,56 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     });
     assert.equal(await flasher.locator('#setup-homekit-qr').getAttribute('data-state'),'active');
     assert.equal(await flasher.locator('#setup-homekit-qr').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(255, 255, 255)');
-    assert.equal(await flasher.locator('body').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(2, 6, 23)');
+    assert.equal(await flasher.evaluate(()=>matchMedia('(prefers-color-scheme: dark)').matches),scheme==='dark');
+    const devicePalette=await readPalette(page,{
+     background:'html',card:'.door-card',muted:'.device-meta',primary:'#syslogSave',secondary:'#syslogCancel',log:'#supportPreview'
+    });
+    const installerPalette=await readPalette(flasher,{
+     background:'body',card:'.installer-card',muted:'.installer-version',primary:'#connect-button',secondary:'#reset-button',
+     log:'#serial-monitor-output'
+    });
+    assert.equal(installerPalette.scheme,'dark');
+    assert.deepEqual(installerPalette,devicePalette);
+    const deviceStatus=await page.evaluate(()=>{
+     const sample=document.createElement('span');
+     document.body.append(sample);
+     const color=value=>{sample.style.color=value;return getComputedStyle(sample).color;};
+     const red=getComputedStyle(document.getElementById('unpair')).backgroundColor;
+     const foreground=getComputedStyle(document.body).color;
+     const result={
+      accent:color('var(--accent)'),green:color('var(--green)'),amber:color('var(--amber)'),
+      error:color(`color-mix(in srgb,${red} 40%,${foreground})`)
+     };
+     sample.remove();
+     return result;
+    });
+    const installerStatus=await flasher.evaluate(()=>{
+     const monitor=document.getElementById('serial-monitor-live');
+     const previous=monitor.dataset.state;
+     const marker=state=>{
+      monitor.dataset.state=state;
+      return getComputedStyle(monitor,'::before').backgroundColor;
+     };
+     const sample=document.createElement('span');
+     document.getElementById('serial-monitor-output').append(sample);
+     const line=level=>{
+      sample.className=`installer-monitor-line installer-monitor-line-${level}`;
+      return getComputedStyle(sample).color;
+     };
+     const result={
+      stopped:marker('stopped'),live:marker('live'),connecting:marker('connecting'),closing:marker('closing'),error:marker('error'),
+      statusLine:line('status'),warningLine:line('warning'),errorLine:line('error')
+     };
+     monitor.dataset.state=previous;
+     sample.remove();
+     return result;
+    });
+    assert.deepEqual(installerStatus,{
+     stopped:devicePalette.border,live:deviceStatus.green,connecting:deviceStatus.accent,closing:deviceStatus.accent,
+     error:deviceStatus.error,statusLine:deviceStatus.accent,warningLine:deviceStatus.amber,errorLine:deviceStatus.error
+    });
     assert.equal(await flasher.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-    await flasher.screenshot({path:new URL(`${engine}-flasher.png`,output).pathname,fullPage:true});
+    await flasher.screenshot({path:new URL(`${engine}-${scheme}-flasher.png`,output).pathname,fullPage:true});
    }
    await context.close();
    console.log(`${engine} ${width} ${scheme}: layout, real polling, SVG identity, settings draft, direction, bounded freshness and late session rejection passed`);
