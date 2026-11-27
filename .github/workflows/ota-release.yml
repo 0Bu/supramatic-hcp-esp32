@@ -160,6 +160,8 @@ jobs:
 
   deploy:
     needs: archive
+    # A redeploy uses the archived package and skips the package job.
+    if: ${{ !cancelled() && needs.archive.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
