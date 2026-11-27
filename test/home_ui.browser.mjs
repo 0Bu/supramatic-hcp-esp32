@@ -120,8 +120,7 @@ async function checkFirmwareDialog(browser,engine){
    'Version 0.7.60 ist verfügbar.','Version 0.7.60 wurde installiert.']
  ]){
   const context=await browser.newContext({locale,viewport:{width:390,height:844}});
-  let finishCheck;
-  const pendingCheck=new Promise(resolve=>{finishCheck=resolve;});
+  const pendingChecks=[Promise.withResolvers(),Promise.withResolvers()];
   try{
    const page=await context.newPage(), writes=[],errors=[];
    let nonce=0, checks=0;
@@ -138,7 +137,7 @@ async function checkFirmwareDialog(browser,engine){
      assert.equal(request.postData(),null);
      if(path===feed+'/check'){
       checks++;
-      if(checks===1)await pendingCheck;
+      if(checks<=pendingChecks.length)await pendingChecks[checks-1].promise;
       return fulfill({},202);
      }
      assert.equal(path,feed+'/install');
@@ -169,17 +168,21 @@ async function checkFirmwareDialog(browser,engine){
    const trigger=page.locator('footer.device-meta #firmwareUpdate');
    const spinner=page.locator('#firmwareCheckSpinner');
    const dialog=page.locator('#firmwareDialog');
+   const statusToast=page.locator('#firmwareStatusToast');
    const toast=async expected=>page.waitForFunction(value=>{
     const status=document.getElementById('firmwareStatusToast');
     return status?.dataset.visible==='true'&&status.textContent.trim()===value;
    },expected);
    assert.equal(await spinner.isVisible(),false);
-   const request=page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname===feed+'/check');
-   await Promise.all([request,trigger.click()]);
+   const triggerCheck=()=>Promise.all([
+    page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname===feed+'/check'),
+    trigger.click()
+   ]);
+   await triggerCheck();
    await spinner.waitFor();
    assert.equal(await trigger.getAttribute('aria-busy'),'true');
    assert.equal(await dialog.isVisible(),false);
-   finishCheck();
+   pendingChecks[0].resolve();
    await toast(current);
    assert.equal(await spinner.isVisible(),false);
    assert.notEqual(await trigger.getAttribute('aria-busy'),'true');
@@ -190,7 +193,12 @@ async function checkFirmwareDialog(browser,engine){
     return inset>=0&&inset<=50;
    },null,{timeout:5000});
 
-   await trigger.click();
+   await triggerCheck();
+   await spinner.waitFor();
+   assert.equal((await statusToast.textContent()).trim(),'');
+   assert.notEqual(await statusToast.getAttribute('data-visible'),'true');
+   assert.equal(await dialog.isVisible(),false);
+   pendingChecks[1].resolve();
    await toast(checkError);
    assert.equal(await dialog.isVisible(),false);
    assert.equal(await spinner.isVisible(),false);
@@ -203,7 +211,10 @@ async function checkFirmwareDialog(browser,engine){
    await page.waitForFunction(value=>document.getElementById('firmwareStatus').textContent===value,installed);
    assert.deepEqual(writes,[feed+'/check',feed+'/check',feed+'/check',feed+'/check',feed+'/install']);
    assert.deepEqual(errors,[]);
-  }finally{finishCheck();await context.close();}
+  }finally{
+   for(const check of pendingChecks)check.resolve();
+   await context.close();
+  }
  }
  console.log(`${engine}: bilingual firmware lookup, current/error toasts and explicit installation passed`);
 }
