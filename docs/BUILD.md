@@ -1,7 +1,7 @@
 # Build, test and install
 
 Use Docker, Python 3, CMake, a C++17 compiler, clang-format 18 and Node.js 22+.
-The wrappers use pinned ESP-IDF 5.5.4 and ESP-Matter. Fetching verifies the
+The wrappers use pinned ESP-IDF 5.5.5 and ESP-Matter. Fetching verifies the
 pinned vendor archives and patches. Use `--check` to verify cached sources offline.
 
 The release source archive includes the build scripts and exact external source

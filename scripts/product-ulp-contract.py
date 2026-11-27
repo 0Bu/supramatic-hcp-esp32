@@ -63,7 +63,8 @@ def main():
     text+='#define HCP_ULP_STATIC_BYTES '+str(used)+'U\n'
     text=text.replace('HCP_ULP_',args.macro_prefix+'_')
     if not args.header.exists() or args.header.read_text()!=text: args.header.write_text(text)
-    print('Product ULP checked: static='+str(used)+' stack='+str(8160-used))
+    print(f'Product ULP checked: static={used} stack={8160-used} '
+          f'contract_sha256={hashlib.sha256(raw).hexdigest()} immutable_sha256={raw[64:96].hex()}')
 
 
 if __name__=='__main__': main()

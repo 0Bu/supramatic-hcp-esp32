@@ -44,8 +44,9 @@ class DependencyAndGraph(unittest.TestCase):
         manifest = json.loads((ROOT / "dependencies.lock.json").read_text())
         text = (ROOT / "dependencies.lock.homekit").read_text()
         lock_checker.validate(text, manifest)
+        sdk_version = (ROOT / "esp-idf-toolchain.txt").read_text().split("@", 1)[0].removeprefix("v")
         changes = [
-            text.replace("version: 5.5.4", "version: 6.1.0"),
+            text.replace(f"version: {sdk_version}", "version: 0.0.0"),
             text.replace("target: esp32s3", "target: esp32"),
             text.replace(manifest["managed_hashes"]["espressif/mdns"], "0" * 64),
             text.replace("version: 1.12.0", "version: 1.13.0"),

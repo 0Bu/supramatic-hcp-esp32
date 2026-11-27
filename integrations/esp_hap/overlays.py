@@ -148,7 +148,7 @@ def apply(root, pin):
         replace(ip, before, after)
     # Freeze the native registry graph to the product dependency inventory.
     (core / 'idf_component.yml').write_text(
-        'dependencies:\n  idf: "==5.5.4"\n' + ''.join(
+        'dependencies:\n  idf: "==5.5.5"\n' + ''.join(
             f'  espressif/{name}:\n    version: "=={pin[name]}"\n'
             for name in ('json_generator', 'json_parser', 'libsodium', 'mdns')))
     # Archive sources must report the SDK pin rather than an enclosing checkout's git HEAD.

@@ -23,8 +23,9 @@ class MatterGraph(unittest.TestCase):
         for name, version in manifest['managed'].items():
             self.assertEqual(manifest['matter']['managed'][name], version)
             self.assertEqual(manifest['matter']['managed_hashes'][name], manifest['managed_hashes'][name])
+        sdk_version = (ROOT / 'esp-idf-toolchain.txt').read_text().split('@', 1)[0].removeprefix('v')
         with self.assertRaises(ValueError):
-            lock.validate(text.replace('version: 5.5.4', 'version: 6.1.0'), manifest, matter=True)
+            lock.validate(text.replace(f'version: {sdk_version}', 'version: 0.0.0'), manifest, matter=True)
 
     def test_hybrid_graph_requires_isolated_storage_and_individual_codes(self):
         sources = ['app_main.cpp', 'hcp_bus.cpp', 'hcp_bus_esp32.cpp', 'homekit_adapter.cpp', 'hap_platform.cpp', 'native_wifi.cpp',

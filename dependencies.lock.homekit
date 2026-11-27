@@ -52,13 +52,13 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.4
+    version: 5.5.5
 direct_dependencies:
 - espressif/json_generator
 - espressif/json_parser
 - espressif/libsodium
 - espressif/mdns
 - idf
-manifest_hash: cfbaf3f2de8e4b285ff636fad5f0ada037b00690c588d38c19f74fef94cfec5f
+manifest_hash: ac7339f424eb55ae9195d2fbbf77829b12f0e69878fa541fa074c707784795f2
 target: esp32s3
 version: 2.0.0
