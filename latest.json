@@ -1,6 +1,6 @@
 {
-  "version": "0.7.60",
-  "git_commit": "69201abdf08cc4b9a318d9c12d21e8dc3a61427a",
-  "ota_zip_sha256": "77c50bc4fc62b5ffea495a334cd0db936a79f89fa8f58140935eeca9d89c5bf1",
-  "source_tar_gz_sha256": "0de13944d1c56a6521ac17f18de1b13bae100c59cc23251d7fa8bd26f46d2ea6"
+  "version": "0.7.61",
+  "git_commit": "300235945e9d7061510b875e8fb042b907a97807",
+  "ota_zip_sha256": "8141be9a91d0e94e9a20d589d274b91a4992c7e0b1d0d5d3ee970e282ad2327e",
+  "source_tar_gz_sha256": "0af2d45b7cbb209b99e9f3083aa7cf9ace0f17149953735cc57bcf1f4d38f473"
 }
