@@ -483,6 +483,11 @@ int main() {
         }
         assert(!ota::try_management() && barrier_held);
         assert(ulp::restart_valid(hcp_ulp_retained.restart, description.app_elf_sha256));
+#ifdef SUPRAMATIC_STABLE_OTA
+        const std::string replacement_session(32, 'b');
+        ota::send_ulp_restart_status(&request, replacement_session.c_str());
+        assert(response.find(replacement_session) == std::string::npos);
+#endif
         clock_ms += 1000;
         refresh_ulp();
         if (scenario == 9 || scenario == 11) {
@@ -500,7 +505,13 @@ int main() {
             ota::ulp_restart_at.store(0); // main BSS is reinitialized by software reset
             ota::activity.store(0);
             ota::initialize();
+#ifdef SUPRAMATIC_STABLE_OTA
+            ota::send_ulp_restart_status(&request, replacement_session.c_str());
+            assert(response.find("\"restarted_session\":\"" + replacement_session + "\"") !=
+                   std::string::npos);
+#else
             ota::send_ulp_restart_status(&request);
+#endif
             assert(response.find("\"software_reset_observed\":true") != std::string::npos);
             assert(response.find("\"nonce\":305419896") != std::string::npos);
             assert(response.find("\"ota_enabled\":false") != std::string::npos);

@@ -721,7 +721,7 @@ int probe_ulp_restart(httpd_req_t* req, const char* session, Authorized authoriz
     ulp_restart_at.store(now_ms() + 1000);
     return respond(req, 202, "Same-image ULP restart scheduled; no firmware written");
 }
-int send_ulp_restart_status(httpd_req_t* req) {
+int send_ulp_restart_status(httpd_req_t* req, [[maybe_unused]] const char* restarted_session) {
     const auto o     = read_hcp_observation();
     const auto count = o.counters.crc_errors;
     const bool observed =
@@ -733,10 +733,19 @@ int send_ulp_restart_status(httpd_req_t* req) {
     char body[256]{};
     std::snprintf(body, sizeof(body),
                   "{\"nonce\":%u,\"cookie\":%u,\"software_reset_observed\":%s,"
-                  "\"scheduled\":%s,\"flash_started\":false,\"ota_enabled\":false}",
+                  "\"scheduled\":%s,\"flash_started\":false,\"ota_enabled\":false"
+#ifdef SUPRAMATIC_STABLE_OTA
+                  ",\"restarted_session\":\"%.32s\""
+#endif
+                  "}",
                   static_cast<unsigned>(previous_restart.nonce),
                   static_cast<unsigned>(previous_restart.cookie), observed ? "true" : "false",
-                  ulp_restart_at.load() ? "true" : "false");
+                  ulp_restart_at.load() ? "true" : "false"
+#ifdef SUPRAMATIC_STABLE_OTA
+                  ,
+                  observed && restarted_session ? restarted_session : ""
+#endif
+    );
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);

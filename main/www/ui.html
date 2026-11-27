@@ -505,8 +505,10 @@ const translations={
  firmwareInstalled:["Version {version} installed.", "Version {version} wurde installiert."],
  firmwareRestored:["The previous firmware is active. Check diagnostics before trying again.", "Die bisherige Firmware ist aktiv. Prüfe vor einem neuen Versuch die Diagnose."],
  firmwareUnknown:["Installation status is unknown. Check the device status.", "Der Installationsstatus ist unklar. Prüfe den Gerätestatus."],
+ firmwareNotRecorded:["The device recorded no installation. Open Firmware updates again to check.", "Das Gerät hat keine Installation erfasst. Öffne die Firmware-Updates erneut."],
  firmwareUnknownPreparation:["Preparation is unconfirmed. Check the device status.", "Die Vorbereitung ist unbestätigt. Prüfe den Gerätestatus."],
  firmwarePreparationFailed:["Update preparation failed. Check diagnostics.", "Die Update-Vorbereitung ist fehlgeschlagen. Prüfe die Diagnose."],
+ firmwareSessionChanged:["The device session changed. Open Firmware updates again to check.", "Die Gerätesitzung hat sich geändert. Öffne die Firmware-Updates erneut."],
  firmwareChanged:["The available release changed. Check again before installing.", "Das verfügbare Release hat sich geändert. Prüfe vor der Installation erneut."],
  firmwareOfferExpired:["The update offer expired. Open Firmware updates again to check.", "Das Update-Angebot ist abgelaufen. Öffne die Firmware-Updates erneut."],
  firmwareClock:["The device clock is not ready.", "Die Gerätezeit ist noch nicht verfügbar."],
@@ -982,6 +984,7 @@ async function mutate(path,fields,stillAllowed,onAccepted){
 
 const firmwareFeed='/ota/stable';
 const firmwareDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+const firmwareToken=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
 const stableVersion=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$/.test(value)&&
  value.split('.').every(part=>Number(part)<=65535);
 const versionNumber=version=>version.split('.').reduce((number,part)=>number*65536+Number(part),0);
@@ -1009,22 +1012,24 @@ function showFirmwareOffer(offer){
 }
 async function firmwareSession(){
  const session=(await api('/session')).token;
- if(typeof session!=='string'||!/^[0-9a-f]{32}$/.test(session))throw new UiRequestError('sessionNotReady');
+ if(!firmwareToken(session))throw new UiRequestError('sessionNotReady');
  return session;
+}
+async function requireFirmwareSession(session){
+ if(await firmwareSession()!==session)throw new UiRequestError('firmwareSessionChanged');
 }
 function firmwarePost(path,session,headers={}){
  return api(path,{method:'POST',headers:{'X-Setup-Token':session,...headers}},10000,202);
 }
 async function firmwareCommand(path,session,headers){
- try{await firmwarePost(path,session,headers);}
- catch(error){if(!uncertainResponse(error))throw error;}
+ try{await firmwarePost(path,session,headers);return true;}
+ catch(error){if(!uncertainResponse(error))throw error;return false;}
 }
 function firmwareNonce(){
  const number=crypto.getRandomValues(new Uint32Array(1))[0]||1;
  return {number,header:number.toString(16).padStart(8,'0')};
 }
-async function waitFirmware(read,seconds,expired){
- const deadline=performance.now()+seconds*1000;
+async function pollFirmware(read,deadline){
  while(performance.now()<deadline){
   try{
    const result=await read();
@@ -1034,10 +1039,14 @@ async function waitFirmware(read,seconds,expired){
   }
   await new Promise(resolve=>setTimeout(resolve,1500));
  }
- throw new UiRequestError(expired);
 }
-async function checkFirmware(runningVersion){
- await firmwarePost(firmwareFeed+'/check',await firmwareSession());
+async function waitFirmware(read,seconds,expired){
+ const result=await pollFirmware(read,performance.now()+seconds*1000);
+ if(result===undefined)throw new UiRequestError(expired);
+ return result;
+}
+async function checkFirmware(runningVersion,session){
+ await firmwarePost(firmwareFeed+'/check',session);
  return waitFirmware(async()=>{
   const report=await api(firmwareFeed+'/status');
   if(report.state==='checking'||report.state==='idle')return;
@@ -1048,7 +1057,7 @@ async function checkFirmware(runningVersion){
      !firmwareDigest(report.elf)||!firmwareDigest(report.sha256)||
      !Number.isInteger(report.bytes)||report.bytes<8192||report.bytes>0x380000)
    throw new UiRequestError('firmwareInvalid');
-  return report;
+  return {...report,session};
  },35,'firmwareUnavailable');
 }
 function requireFirmwareStationary(sample){
@@ -1063,12 +1072,13 @@ async function firmwareSource(){
     !firmwareDigest(diagnostics.elf_sha256)||!/^ota_[01]$/.test(ota.slot)||
     ota.slot!==ota.boot_slot||ota.boot_confirmed!==true||ota.busy!==false||ota.pending_verify!==false)
   throw new UiRequestError('firmwarePreparationFailed');
- return {version:sample.version,elf:diagnostics.elf_sha256,slot:ota.slot};
+ return {version:sample.version,elf:diagnostics.elf_sha256,slot:ota.slot,guard:ota.hcp_guard};
 }
 async function verifyFirmwareSource(expected){
  const actual=await firmwareSource();
  if(actual.version!==expected.version||actual.elf!==expected.elf||actual.slot!==expected.slot)
   throw new UiRequestError('firmwarePreparationFailed');
+ return actual;
 }
 async function firmwareAdmission(){
  return waitFirmware(async()=>{
@@ -1079,9 +1089,9 @@ async function firmwareAdmission(){
    return ota.update_blocked;
  },35,'firmwarePreparationFailed');
 }
-async function prepareFirmware(source){
+async function prepareFirmware(source,session){
  const admission=await firmwareAdmission();
- if(admission==='')return;
+ if(admission==='')return session;
  if(admission!=='ulp_evidence_or_live_continuity_missing')
   throw new UiRequestError('firmwarePreparationFailed');
 
@@ -1089,29 +1099,34 @@ async function prepareFirmware(source){
  if(restart.software_reset_observed!==true){
   firmwareText('firmwareRestart');
   requireFirmwareStationary(await api('/status'));
-  const session=await firmwareSession();
+  await requireFirmwareSession(session);
   const nonce=firmwareNonce();
   await firmwareCommand('/debug/ulp/restart',session,{
    'X-Confirm-ULP-Restart':'RESTART','X-ULP-Mode':'development','X-ULP-Nonce':nonce.header
   });
-  await waitFirmware(async()=>{
+  const replacement=await waitFirmware(async()=>{
    const proof=await api('/debug/ulp');
-   if(proof.nonce===nonce.number&&proof.software_reset_observed===true&&await firmwareSession()!==session)
-    return true;
+   if(proof.nonce!==nonce.number||proof.software_reset_observed!==true)return;
+   if(!firmwareToken(proof.restarted_session)||proof.restarted_session===session)
+    throw new UiRequestError('firmwareSessionChanged');
+   return proof.restarted_session;
   },85,'firmwareUnknownPreparation');
+  await requireFirmwareSession(replacement);
   await verifyFirmwareSource(source);
+  session=replacement;
  }
 
  const afterRestart=await firmwareAdmission();
- if(afterRestart==='')return;
+ if(afterRestart==='')return session;
  if(afterRestart!=='ulp_evidence_or_live_continuity_missing')
   throw new UiRequestError('firmwarePreparationFailed');
  const flash=await api('/debug/ulp/flash');
  if(flash.recoverable===true)throw new UiRequestError('firmwarePreparationFailed');
  firmwareText('firmwareScratch');
  requireFirmwareStationary(await api('/status'));
+ await requireFirmwareSession(session);
  const nonce=firmwareNonce();
- await firmwareCommand('/debug/ulp/flash',await firmwareSession(),{
+ await firmwareCommand('/debug/ulp/flash',session,{
   'X-Confirm-ULP-Flash':'FLASH','X-ULP-Mode':'development','X-ULP-Nonce':nonce.header
  });
  await waitFirmware(async()=>{
@@ -1121,31 +1136,44 @@ async function prepareFirmware(source){
   if(proof.state===6||proof.state===7)throw new UiRequestError('firmwarePreparationFailed');
  },320,'firmwareUnknownPreparation');
  if(await firmwareAdmission()!=='')throw new UiRequestError('firmwarePreparationFailed');
+ return session;
 }
-async function observeFirmware(attempt){
+async function firmwareOutcome(attempt,reconcile=false){
  const {offer,source,nonce}=attempt;
- const outcome=await waitFirmware(async()=>{
-  const ota=await api('/ota/status');
-  const work=await api(firmwareFeed+'/status');
-  if(work.nonce===nonce.number&&work.state==='error')return firmwareError(work.reason);
-  if(ota.hcp_guard?.nonce!==nonce.number)return;
-  if(ota.pending_verify===true||ota.phase==='rebooting'||ota.phase==='probation')
-   firmwareText('firmwareProbation');
-  if(ota.busy!==false||ota.pending_verify!==false||ota.boot_confirmed!==true||ota.slot!==ota.boot_slot)return;
-  if(ota.phase==='confirmed'&&/^ota_[01]$/.test(ota.slot)&&ota.slot!==source.slot){
-   const diagnostics=await api('/diagnostics');
-   if(diagnostics.version===offer.version&&diagnostics.elf_sha256===offer.elf)
-    return 'firmwareInstalled';
-  }
-  if(ota.slot===source.slot&&(['rejected','fault'].includes(ota.phase)||
-     ota.update_blocked==='ulp_previous_attempt_failed'||ota.hcp_guard.retryable===true)){
-   const diagnostics=await api('/diagnostics');
-   if(diagnostics.version===source.version&&diagnostics.elf_sha256===source.elf)
-    return 'firmwareRestored';
-  }
- },455,'firmwareUnknown');
+ const read=path=>api(path,{},3000);
+ const [ota,work]=await Promise.all([read('/ota/status'),read(firmwareFeed+'/status')]);
+ const guard=ota.hcp_guard, matching=guard?.nonce===nonce.number;
+ if(matching||work.nonce===nonce.number)attempt.admitted=true;
+ if(work.nonce===nonce.number&&work.state==='error')return firmwareError(work.reason);
+ if(matching&&(ota.pending_verify===true||ota.phase==='rebooting'||ota.phase==='probation'))
+  firmwareText('firmwareProbation');
+ if(ota.busy!==false||ota.pending_verify!==false||ota.boot_confirmed!==true||ota.slot!==ota.boot_slot)return;
+ if(matching&&ota.phase==='confirmed'&&/^ota_[01]$/.test(ota.slot)&&ota.slot!==source.slot){
+  const diagnostics=await read('/diagnostics');
+  if(diagnostics.version===offer.version&&diagnostics.elf_sha256===offer.elf)
+   return 'firmwareInstalled';
+ }
+ if(matching&&ota.slot===source.slot&&(['rejected','fault'].includes(ota.phase)||
+    ota.update_blocked==='ulp_previous_attempt_failed'||guard.retryable===true)){
+  const diagnostics=await read('/diagnostics');
+  if(diagnostics.version===source.version&&diagnostics.elf_sha256===source.elf)
+   return 'firmwareRestored';
+ }
+ if(!reconcile||performance.now()<attempt.deadline||attempt.admitted||work.state!=='idle'||work.nonce!==0||
+    ota.slot!==source.slot||!['ready','confirmed'].includes(ota.phase)||ota.update_blocked!==''||
+    !Number.isInteger(guard?.nonce)||guard.nonce!==source.guard?.nonce||guard.state!==source.guard.state||
+    ![0,4].includes(guard.state)||guard.retryable!==false)return;
+ // A different boot session can mean the device lost its retained outcome.
+ const [diagnostics,session]=await Promise.all([read('/diagnostics'),read('/session')]);
+ if(session.token===attempt.session&&diagnostics.version===source.version&&diagnostics.elf_sha256===source.elf)
+  return 'firmwareNotRecorded';
+}
+async function observeFirmware(attempt,initial=false){
+ const observed=initial?await pollFirmware(()=>firmwareOutcome(attempt),attempt.deadline):undefined;
+ const outcome=observed??await firmwareOutcome(attempt,true);
+ if(outcome===undefined)throw new UiRequestError('firmwareUnknown');
  firmwareAttempt=null;
- firmwareText(outcome,{version:offer.version});
+ firmwareText(outcome,{version:attempt.offer.version});
 }
 const firmwareDialog=el('firmwareDialog');
 el('firmwareUpdate').addEventListener('click',async()=>{
@@ -1156,11 +1184,11 @@ el('firmwareUpdate').addEventListener('click',async()=>{
  try{
   if(firmwareAttempt)await observeFirmware(firmwareAttempt);
   else{
-   const offer=await checkFirmware(state?.version);
+   const offer=await checkFirmware(state?.version,await firmwareSession());
    showFirmwareOffer(offer);
    firmwareText(offer?'firmwareAvailable':'firmwareCurrent',offer);
   }
- }catch(error){text('firmwareStatus',errorMessage(error));}
+ }catch(error){text('firmwareStatus',firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
  finally{firmwareRunning=false;controls();}
 });
 el('firmwareClose').addEventListener('click',()=>{if(!firmwareRunning)firmwareDialog.close();});
@@ -1172,22 +1200,24 @@ el('firmwareInstall').addEventListener('click',async()=>{
  busy=firmwareRunning=true;cancelDrag();cancelLightWatch();showFirmwareOffer(null);
  firmwareText('firmwareCheck');
  try{
+  await requireFirmwareSession(offer.session);
   const source=await firmwareSource();
-  await prepareFirmware(source);
-  const verified=await checkFirmware(source.version);
+  const session=await prepareFirmware(source,offer.session);
+  await requireFirmwareSession(session);
+  const verified=await checkFirmware(source.version,session);
   if(!verified||!['offer','version','elf','sha256','bytes'].every(field=>offer[field]===verified[field]))
    throw new UiRequestError('firmwareChanged');
-  await verifyFirmwareSource(source);
-  const session=await firmwareSession();
+  const finalSource=await verifyFirmwareSource(source);
+  await requireFirmwareSession(session);
   const nonce=firmwareNonce();
-  firmwareAttempt={offer,source,nonce};
+  firmwareAttempt={offer,source:finalSource,nonce,session,deadline:performance.now()+455000,admitted:false};
   firmwareText('firmwareDownload');
   try{
-   await firmwareCommand(firmwareFeed+'/install',session,{
+   firmwareAttempt.admitted=await firmwareCommand(firmwareFeed+'/install',session,{
     'X-Confirm-OTA':'UPDATE','X-OTA-Offer':offer.offer,'X-ULP-Nonce':nonce.header
    });
   }catch(error){firmwareAttempt=null;throw error;}
-  await observeFirmware(firmwareAttempt);
+  await observeFirmware(firmwareAttempt,true);
  }catch(error){text('firmwareStatus',firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
  finally{busy=firmwareRunning=false;controls();refresh();}
 });

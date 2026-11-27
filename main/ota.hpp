@@ -51,7 +51,7 @@ int probe_hcp_pause(httpd_req* request, const char* session, Authorized authoriz
 #ifdef SUPRAMATIC_HCP_ULP
 int recover_boot_selection(httpd_req* request, const char* session, Authorized authorized);
 int probe_ulp_restart(httpd_req* request, const char* session, Authorized authorized);
-int send_ulp_restart_status(httpd_req* request);
+int send_ulp_restart_status(httpd_req* request, const char* restarted_session = nullptr);
 int probe_ulp_flash(httpd_req* request, const char* session, Authorized authorized);
 int send_ulp_flash_status(httpd_req* request);
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE

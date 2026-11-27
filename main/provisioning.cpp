@@ -690,7 +690,15 @@ esp_err_t handle(httpd_req_t* req) {
             }
 #endif
 #ifdef SUPRAMATIC_HCP_ULP
-            if (std::strcmp(req->uri, "/debug/ulp") == 0) return ota::send_ulp_restart_status(req);
+            if (std::strcmp(req->uri, "/debug/ulp") == 0) {
+#ifdef SUPRAMATIC_STABLE_OTA
+                // Bind the replacement token and the retained restart receipt to this response.
+                return ota::send_ulp_restart_status(
+                    req, ota_authorized(view.lan_token) ? view.lan_token : nullptr);
+#else
+                return ota::send_ulp_restart_status(req);
+#endif
+            }
             if (std::strcmp(req->uri, "/debug/ulp/flash") == 0)
                 return ota::send_ulp_flash_status(req);
 #endif

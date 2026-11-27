@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "esp_tls.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/rsa.h"
@@ -127,16 +128,24 @@ public:
         config.timeout_ms =
             static_cast<int>(std::max<int64_t>(1, (deadline - esp_timer_get_time()) / 1000));
         config.tls_version = ESP_TLS_VER_TLS_1_2;
-        if (esp_tls_conn_new_sync(host, sizeof(host) - 1, 443, &config, tls_) != 1 ||
+        int connected{};
+        while (!connected && esp_timer_get_time() < deadline) {
+            connected = esp_tls_conn_new_async(host, sizeof(host) - 1, 443, &config, tls_);
+            if (!connected && esp_timer_get_time() < deadline) vTaskDelay(1);
+        }
+        // The SDK's initial DNS lookup is synchronous. Discard late results before sending HTTP.
+        if (connected != 1 || esp_timer_get_time() >= deadline ||
             esp_tls_get_conn_sockfd(tls_, &socket_) != ESP_OK || socket_ < 0 ||
             socket_ >= FD_SETSIZE)
             return false;
 
+        const char* cache =
+            std::string_view(path) == locator_path ? "Cache-Control: no-cache\r\n" : "";
         char      request[256];
         const int length = std::snprintf(request, sizeof(request),
                                          "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
-                                         "Accept-Encoding: identity\r\n\r\n",
-                                         path, host);
+                                         "Accept-Encoding: identity\r\n%s\r\n",
+                                         path, host, cache);
         if (length <= 0 || static_cast<size_t>(length) >= sizeof(request)) return false;
         size_t sent{};
         while (sent < static_cast<size_t>(length)) {
