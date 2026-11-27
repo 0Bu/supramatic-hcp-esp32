@@ -77,12 +77,30 @@ def github_json(repository, endpoint):
     return parse_json(raw)
 
 
-def archive_head(repository):
-    result = subprocess.run(
+def github_git(*args, timeout=30):
+    return subprocess.run(
         [*GIT, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
-         "ls-remote", "--exit-code", "--refs", f"https://github.com/{repository}.git", ARCHIVE_REF],
+         *args],
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=timeout,
+    )
+
+
+def fetch_main_history(repository):
+    if git_output("rev-parse", "--is-shallow-repository") == "false":
+        return
+    # Fetch main and its blobs only. Archived release payloads are not source history.
+    result = github_git(
+        "fetch", "--quiet", "--unshallow", "--no-tags", "--no-recurse-submodules",
+        f"https://github.com/{repository}.git", "refs/heads/main", timeout=90,
+    )
+    if result.returncode:
+        raise ValueError("Could not read full current main history")
+
+
+def archive_head(repository):
+    result = github_git(
+        "ls-remote", "--exit-code", "--refs", f"https://github.com/{repository}.git", ARCHIVE_REF,
     )
     if result.returncode == 2 and not result.stdout:
         return None
@@ -181,6 +199,7 @@ def main():
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
             raise ValueError("Invalid GitHub repository")
         head = os.environ["GITHUB_SHA"]
+        fetch_main_history(repository)
         pages_head = archive_head(repository)
         archive = archived_release(repository, pages_head) if pages_head else None
         eligible = release_needed(head, archive)

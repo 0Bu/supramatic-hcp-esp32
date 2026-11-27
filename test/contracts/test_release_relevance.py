@@ -134,6 +134,27 @@ class ReleaseRelevanceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     guard.release_needed(head, baseline)
 
+    def test_shallow_checkout_fetches_main_history_without_pages_payloads(self):
+        baseline = self.baseline()
+        head = self.commit({"main/app.cpp": "changed", "version.txt": "0.7.59"})
+        pages = self.git("commit-tree", f"{head}^{{tree}}", "-m", "unrelated Pages archive")
+        self.git("branch", "gh-pages", pages)
+        self.git("tag", "archive-only", pages)
+        shallow = self.enterContext(tempfile.TemporaryDirectory())
+        self.git("clone", "--quiet", "--depth=1", "--branch=main", "--no-tags",
+                 self.root.as_uri(), shallow)
+        with patch.object(guard, "GIT", ["git", "--no-replace-objects", "-C", shallow]):
+            self.git("config", f"url.{self.root.as_uri()}.insteadOf",
+                     "https://github.com/owner/project.git")
+            self.assertEqual(self.git("rev-parse", "--is-shallow-repository"), "true")
+            guard.fetch_main_history("owner/project")
+            self.assertEqual(self.git("rev-parse", "HEAD"), head)
+            self.assertEqual(guard.source_version(baseline["git_commit"]), baseline["version"])
+            self.assertTrue(guard.release_needed(head, baseline))
+            observed_pages = subprocess.run([*guard.GIT, "cat-file", "-e", pages],
+                                            capture_output=True)
+            self.assertNotEqual(observed_pages.returncode, 0)
+
 
 class PagesBaselineTests(unittest.TestCase):
     def test_only_a_successful_archive_ref_lookup_can_prove_absence(self):
@@ -143,6 +164,7 @@ class PagesBaselineTests(unittest.TestCase):
             command = run.call_args.args[0]
             self.assertIn("credential.helper=!gh auth git-credential", command)
             self.assertEqual(command[-1], "refs/heads/gh-pages")
+            self.assertEqual(run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
             for code, output in ((128, ""), (0, ""), (2, "unexpected")):
                 with self.subTest(code=code, output=output):
                     run.return_value = subprocess.CompletedProcess([], code, stdout=output)
