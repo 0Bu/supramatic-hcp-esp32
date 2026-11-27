@@ -1,0 +1,131 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:best-practices", "helpers:pinGitHubActionDigests"],
+  "enabledManagers": ["github-actions", "custom.regex"],
+  "automerge": false,
+  "ignoreTests": false,
+  "platformAutomerge": true,
+  "automergeStrategy": "squash",
+  "branchPrefix": "renovate/",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update the immutable ESP-IDF image pin with its tag and digest.",
+      "managerFilePatterns": ["/^esp-idf-toolchain\\.txt$/"],
+      "matchStrings": [
+        "(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "espressif/idf"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the immutable ESP-Matter image pin within the current IDF family.",
+      "managerFilePatterns": ["/^esp-matter-toolchain\\.txt$/"],
+      "matchStrings": [
+        "(?<currentValue>release-v[0-9]+\\.[0-9]+(?:\\.[0-9]+)?_idf_v[0-9]+\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "espressif/esp-matter",
+      "versioningTemplate": "regex:^release-v(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?_idf_v(?<compatibility>\\d+\\.\\d+)\\.(?<build>\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the esptool-js version imported by the public Web Installer.",
+      "managerFilePatterns": ["/^installer\\/index\\.html$/"],
+      "matchStrings": [
+        "from \"\\./vendor/esptool-js-(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\\.bundle\\.js\""
+      ],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "esptool-js"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the QR runtime embedded in firmware and also used by the Web Installer.",
+      "managerFilePatterns": ["/^main\\/www\\/ui\\.html$/"],
+      "matchStrings": [
+        "// BEGIN qrcode-generator (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+) dist/qrcode\\.mjs"
+      ],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "qrcode-generator"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the pinned Playwright container used only by the Linux browser tests.",
+      "managerFilePatterns": ["/^scripts\\/test-home-browser\\.sh$/"],
+      "matchStrings": [
+        "image='mcr\\.microsoft\\.com/playwright:(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+-noble)@(?<currentDigest>sha256:[0-9a-f]{64})'"
+      ],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "mcr.microsoft.com/playwright"
+    },
+    {
+      "customType": "regex",
+      "description": "Track both occurrences of the Node-side Playwright runtime version.",
+      "managerFilePatterns": ["/^scripts\\/test-home-browser\\.sh$/"],
+      "matchStrings": [
+        "require\\(process\\.argv\\[1\\]\\)\\.version !== \"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "\\bplaywright@(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\\b"
+      ],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "playwright"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Require a manual merge unless an exact maintenance rule below opts in.",
+      "matchPackageNames": ["*"],
+      "automerge": false
+    },
+    {
+      "description": "Build and publication workflow actions remain explicitly pinned and reviewed.",
+      "matchManagers": ["github-actions"],
+      "enabled": false
+    },
+    {
+      "description": "Track the action running Renovate.",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": [".github/workflows/renovate.yml"],
+      "matchDepNames": ["renovatebot/github-action"],
+      "enabled": true
+    },
+    {
+      "description": "Track the CI-only Node setup and runtime.",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": [".github/workflows/build.yml"],
+      "matchDepNames": ["actions/setup-node", "node"],
+      "enabled": true
+    },
+    {
+      "description": "Allow Renovate action maintenance after the required GitHub checks.",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": [".github/workflows/renovate.yml"],
+      "matchDepNames": ["renovatebot/github-action"],
+      "matchUpdateTypes": ["digest", "patch", "minor"],
+      "additionalBranchPrefix": "maintenance-",
+      "automerge": true
+    },
+    {
+      "description": "Allow Node setup action maintenance in the host-test job after the required GitHub checks.",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": [".github/workflows/build.yml"],
+      "matchDepNames": ["actions/setup-node"],
+      "matchUpdateTypes": ["digest", "patch", "minor"],
+      "additionalBranchPrefix": "maintenance-",
+      "automerge": true
+    },
+    {
+      "matchDepNames": ["espressif/idf", "espressif/esp-matter"],
+      "prBodyNotes": ["Review the paired toolchain pins, checked-in locks and both builds before merging. Retained ULP and OTA contracts must be revalidated."]
+    },
+    {
+      "matchDepNames": ["esptool-js", "qrcode-generator"],
+      "prBodyNotes": ["Re-vendor the upstream bytes and license notices, update all references and hashes, and verify the Installer and embedded firmware as applicable."]
+    },
+    {
+      "matchDepNames": ["playwright", "mcr.microsoft.com/playwright"],
+      "groupName": "Playwright browser test runtime",
+      "prBodyNotes": ["Keep the Docker image and npm runtime versions aligned; run scripts/test-home-browser.sh before merging."]
+    }
+  ]
+}

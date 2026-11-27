@@ -36,3 +36,11 @@ Pages retains immutable downloads under `versions/<version>/`. The installer
 requires Web Serial and an ESP32-S3 with at least 8 MiB. Confirm AtomS3 Lite
 and A131 physically before writing. The [OTA client](OTA.md) installs a
 compatible signed bundle over the authenticated LAN interface.
+
+## Dependency updates
+
+Renovate uses `RENOVATE_TOKEN`. The main ruleset requires the `build` and
+`gates` checks and has no bypass actor. Only same-major updates to the Renovate and
+host-test Node setup action pins can auto-merge. SDK, vendored runtime and
+other dependency updates need a manual merge. A Renovate merge runs normal
+CI. Signed firmware packaging and publication are separate manual actions.
