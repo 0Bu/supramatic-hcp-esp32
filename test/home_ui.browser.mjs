@@ -150,23 +150,32 @@ async function checkFirmwareDialog(browser,engine){
  const feed='/ota/stable', token='a'.repeat(32);
  const release={state:'available',version:'0.7.60',offer:'b'.repeat(64),elf:'c'.repeat(64),
   sha256:'d'.repeat(64),bytes:1250000};
- for(const [locale,installText,current,checkError,available,downloading,installed] of [
-  ['en-US','Install','Firmware is up to date.','The release service is unavailable.',
-   'Version 0.7.60 is available.','Downloading and verifying firmware…','Version 0.7.60 installed.'],
-  ['de-DE','Installieren','Die Firmware ist aktuell.','Der Release-Dienst ist nicht erreichbar.',
-   'Version 0.7.60 ist verfügbar.','Die Firmware wird geladen und geprüft …','Version 0.7.60 wurde installiert.']
+ for(const [locale,{install,close,current,checkError,checkReason,preparing,downloading,installed,unknown}] of [
+  ['en-US',{install:'Install',close:'Close',current:'Firmware is up to date.',
+   checkError:'The release service is unavailable.',checkReason:'release_unavailable',
+   preparing:'Preparing firmware installation…',
+   downloading:'Downloading and verifying firmware…',installed:'Version 0.7.60 installed.'}],
+  ['de-DE',{install:'Installieren',close:'Schließen',current:'Die Firmware ist aktuell.',
+   checkError:'Zu wenig freier Speicher für das Firmware-Update.',checkReason:'insufficient_memory',
+   preparing:'Firmware-Installation wird vorbereitet …',
+   downloading:'Die Firmware wird geladen und geprüft …',installed:'Version 0.7.60 wurde installiert.',
+   unknown:'Der Installationsstatus ist unklar. Prüfe den Gerätestatus.'}]
  ]){
   const context=await browser.newContext({locale,viewport:{width:390,height:844}});
   const pendingChecks=[Promise.withResolvers(),Promise.withResolvers()];
+  const pendingRecheck=Promise.withResolvers();
   const pendingInstall=Promise.withResolvers();
+  const pendingReconciliation=Promise.withResolvers();
   try{
    const page=await context.newPage(), writes=[],errors=[];
-   let nonce=0, checks=0;
+   let nonce=0, installNonce=0, checks=0, reconciling=false;
+   let received=null;
    page.on('pageerror',error=>errors.push(error.message));
    await page.route('**/*',async route=>{
     const request=route.request(), url=new URL(request.url()), path=url.pathname;
     assert.equal(url.origin,'http://supramatic.test');
-    const slot=nonce?'ota_1':'ota_0', version=nonce?release.version:'0.7.59';
+    const confirmed=nonce!==0&&received===null;
+    const slot=confirmed?'ota_1':'ota_0', version=confirmed?release.version:'0.7.59';
     const fulfill=(json,status=200)=>route.fulfill({status,json});
     if(request.method()==='POST'){
      writes.push(path);
@@ -176,6 +185,7 @@ async function checkFirmwareDialog(browser,engine){
      if(path===feed+'/check'){
       checks++;
       if(checks<=pendingChecks.length)await pendingChecks[checks-1].promise;
+     if(checks===5)await pendingRecheck.promise;
       return fulfill({},202);
      }
      assert.equal(path,feed+'/install');
@@ -183,9 +193,12 @@ async function checkFirmwareDialog(browser,engine){
      assert.equal(await request.headerValue('x-ota-offer'),release.offer);
      const value=await request.headerValue('x-ulp-nonce');
      assert.match(value,/^[0-9a-f]{8}$/);
+    installNonce=Number.parseInt(value,16);
+    assert.ok(installNonce);
      await pendingInstall.promise;
-     nonce=Number.parseInt(value,16);
-     assert.ok(nonce);
+    if(unknown)return route.abort();
+    nonce=installNonce;
+    received=250000;
      return fulfill({},202);
     }
     if(path==='/')return route.fulfill({contentType:'text/html',body:html});
@@ -193,12 +206,14 @@ async function checkFirmwareDialog(browser,engine){
      paired_controllers:1,stable_ota:true,version,bus_seen:true,ip:'192.0.2.7',
      door:{state:'closed',position_200:0,light:false,error:false,age_ms:50}});
     if(path==='/session')return fulfill({token});
-    if(path==='/ota/status')return fulfill({slot,boot_slot:slot,busy:false,pending_verify:false,
-     boot_confirmed:true,phase:nonce?'confirmed':'ready',hcp_guard:{nonce},update_blocked:''});
-    if(path==='/diagnostics')return fulfill({version,elf_sha256:nonce?release.elf:'f'.repeat(64)});
+    if(path==='/ota/status')return fulfill({slot,boot_slot:slot,busy:received!==null,pending_verify:false,
+     boot_confirmed:true,phase:received!==null?'receiving':confirmed?'confirmed':'ready',
+     hcp_guard:{nonce},received,total:release.bytes,update_blocked:''});
+    if(path==='/diagnostics')return fulfill({version,elf_sha256:confirmed?release.elf:'f'.repeat(64)});
     if(path===feed+'/status'){
-     const reports=[{state:'idle'},{state:'current'},{state:'error',reason:'release_unavailable'}];
-     return fulfill(nonce?{state:'submitted',nonce}:reports[checks]??release);
+     if(reconciling)await pendingReconciliation.promise;
+     const reports=[{state:'idle'},{state:'current'},{state:'error',reason:checkReason}];
+     return fulfill(nonce?{state:confirmed?'submitted':'installing',nonce}:reports[checks]??release);
     }
     return fulfill({});
    });
@@ -233,26 +248,79 @@ async function checkFirmwareDialog(browser,engine){
    assert.equal(await dialog.isVisible(),false);
    assert.equal(await spinner.isVisible(),false);
 
-   await trigger.click();
-   await dialog.waitFor();
-   await page.waitForFunction(value=>document.getElementById('firmwareStatus').textContent===value,available);
-   assert.deepEqual(writes,[feed+'/check',feed+'/check',feed+'/check']);
+   async function verifyOffer(){
+    await triggerCheck();
+    await dialog.waitFor();
+    const version='Version '+release.version;
+    assert.equal(await dialog.getByRole('heading',{name:version,exact:true}).count(),1);
+    assert.deepEqual((await dialog.innerText()).trim().split(/\n+/).map(line=>line.trim()).sort(),
+     [version,close,install].sort());
+   }
+   await verifyOffer();
+   const offersBeforeClose=Array(3).fill(feed+'/check');
+   assert.deepEqual(writes,offersBeforeClose);
+   await dialog.getByRole('button',{name:close,exact:true}).click();
+   assert.equal(await dialog.getAttribute('open'),null);
+   assert.deepEqual(writes,offersBeforeClose);
+
+   await verifyOffer();
+   assert.deepEqual(writes,Array(4).fill(feed+'/check'));
    await Promise.all([
-    page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname===feed+'/install'),
-    page.getByRole('button',{name:installText,exact:true}).click()
+    page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname===feed+'/check'),
+    dialog.getByRole('button',{name:install,exact:true}).click()
    ]);
-   await checkBottomFeedback(page,downloading,'firmwareDialog');
+   assert.equal(await dialog.getAttribute('open'),null);
+   await checkBottomFeedback(page,preparing);
+   assert.deepEqual(writes,Array(5).fill(feed+'/check'));
+   const installRequested=page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname===feed+'/install');
+   pendingRecheck.resolve();
+   await installRequested;
+   await checkBottomFeedback(page,downloading);
+   assert.equal(await dialog.isVisible(),false);
+   const expectedPosts=[...Array(5).fill(feed+'/check'),feed+'/install'];
+   assert.deepEqual(writes,expectedPosts);
+   if(unknown){
+    // Expire the observation window without waiting over seven minutes in real time.
+    await page.evaluate(()=>{
+     const now=performance.now.bind(performance);
+     Object.defineProperty(performance,'now',{value:()=>now()+456000});
+    });
+   }
    pendingInstall.resolve();
-   await checkBottomFeedback(page,installed,'firmwareDialog');
-   assert.deepEqual(writes,[feed+'/check',feed+'/check',feed+'/check',feed+'/check',feed+'/install']);
+   if(unknown){
+    await checkBottomFeedback(page,unknown);
+    assert.equal(await dialog.isVisible(),false);
+    assert.deepEqual(writes,expectedPosts);
+    // A later version tap reconciles the one attempt with reads, even if its POST response was lost.
+    nonce=installNonce;
+    reconciling=true;
+    await Promise.all([
+     page.waitForRequest(req=>req.method()==='GET'&&new URL(req.url()).pathname===feed+'/status'),
+     trigger.click()
+    ]);
+    assert.equal(await dialog.isVisible(),false);
+    assert.deepEqual(writes,expectedPosts);
+    pendingReconciliation.resolve();
+   }else{
+    await checkBottomFeedback(page,'Downloading firmware… 20%');
+    received=release.bytes;
+    await checkBottomFeedback(page,'Verifying firmware…');
+    received=null;
+   }
+   await checkBottomFeedback(page,installed);
+   assert.equal(await dialog.isVisible(),false);
+   assert.equal(await statusToast.evaluate(toast=>toast.parentElement===document.body),true);
+   assert.deepEqual(writes,expectedPosts);
    assert.deepEqual(errors,[]);
   }finally{
    for(const check of pendingChecks)check.resolve();
+   pendingRecheck.resolve();
    pendingInstall.resolve();
+   pendingReconciliation.resolve();
    await context.close();
   }
  }
- console.log(`${engine}: bilingual firmware lookup, current/error toasts and explicit installation passed`);
+ console.log(`${engine}: minimal bilingual firmware offer, immediate dismissal, bottom-only OTA and read-only reconciliation passed`);
 }
 
 async function checkCardLayout(page,versionControl,version,{ip='192.0.2.7',wrap=false}={}){

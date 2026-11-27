@@ -34,14 +34,14 @@ const accepted=()=>({...ok({}),status:202});
 function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=false,prepared=false,
                    changed=false,badScratch=false,lostRestart=false,lostInstall=false,badElf=false,
                    staleRestartProof=false,rollback=false,checkRejected,unrecorded=false,
-                   holdInitialCheck=false,otherSession='',locale='en-US'}={}){
+                   holdInitialCheck=false,progress=false,installError='',otherSession='',locale='en-US'}={}){
  let checks=0,restart=0,scratch=0,install=0,finalReads=0,nonce=0,testNow=0;
  let restartReads=0, lostBeforeAdmission=false, sourceReconciled=false, releaseCheck;
  const runningElf='f'.repeat(64);
  const legacySlot='ota_0',targetSlot='ota_1';
  const ui=loadUi((path,options,fallback)=>{
   const post=options.method==='POST';
-  const final=install&&finalReads>1;
+  const final=install&&finalReads>(progress?3:1);
   const updated=final&&!rollback;
   const version=updated?stableOffer.version:'0.7.59';
   const slot=updated?targetSlot:legacySlot;
@@ -57,13 +57,18 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
    return checkRejected?{ok:false,status:503,json:async()=>({reason:checkRejected})}:accepted();
   }
   if(path===stableFeed+'/status'&&lostBeforeAdmission&&checks===2)return ok({state:'idle',nonce:0});
-  if(path===stableFeed+'/status')return ok(install?{state:final?'submitted':'installing',nonce:install}:
-    changed&&checks>1?{...offer,offer:'d'.repeat(64)}:offer);
+  if(path===stableFeed+'/status')return ok(install?{
+    state:installError?'error':final?'submitted':'installing',nonce:install,reason:installError
+  }:changed&&checks>1?{...offer,offer:'d'.repeat(64)}:offer);
   if(path==='/ota/status'){
+   const receiving=progress&&install&&finalReads<3;
+   const stale=receiving&&finalReads===0;
+   const received=receiving?(finalReads===2?stableOffer.bytes:stableOffer.bytes/2):0;
    if(install)finalReads++;
-   return ok({busy:!!install&&!final,pending_verify:!!install&&!final,boot_confirmed:!install||final,
-     slot,boot_slot:slot,phase:updated?'confirmed':install&&!final?'probation':'ready',
-     hcp_guard:{nonce:install,state:install?4:0,retryable:false},
+   return ok({busy:!!install&&!final,pending_verify:!!install&&!final&&!receiving,boot_confirmed:!install||final,
+     slot,boot_slot:slot,phase:updated?'confirmed':receiving?'receiving':install&&!final?'probation':'ready',
+     received,total:receiving?stableOffer.bytes:0,
+     hcp_guard:{nonce:stale?install+1:install,state:install?4:0,retryable:false},
      update_blocked:final&&rollback?'ulp_previous_attempt_failed':
        prepared||scratch?'':'ulp_evidence_or_live_continuity_missing'});
   }
@@ -118,8 +123,7 @@ test('stable version click shows a spinner, checks once and exposes the localize
  assert.equal(ui.element('firmwareCheckSpinner').hidden,true);
  assert.equal(ui.element('firmwareUpdate').getAttribute('aria-busy'),'false');
  assert.equal(ui.element('firmwareDialog').open,true);
- assert.equal(ui.element('firmwareTitle').textContent,'Firmware-Updates');
- assert.match(ui.element('firmwareStatus').textContent,/0\.7\.60 ist verfügbar/);
+ assert.equal(ui.element('firmwareTitle').textContent,'Version 0.7.60');
  assert.equal(ui.element('firmwareInstall').textContent,'Installieren');
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
  assert.deepEqual(Object.entries(ui.posts()[0].options.headers),[['X-Setup-Token',tokenA]]);
@@ -169,7 +173,11 @@ test('install obtains restart and restored scratch proof with new session and ob
  const toast=ui.element('statusToast'),pageHost=toast.parentElement;
  await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
  assert.equal(toast.parentElement,ui.element('firmwareDialog'));
- await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ await ui.fire('firmwareInstall:click');
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(toast.parentElement,pageHost);
+ assert.match(toast.textContent,/Preparing firmware installation/);
+ await settleFirmware(ui);
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check','/debug/ulp/restart','/debug/ulp/flash',
    stableFeed+'/check',stableFeed+'/install']);
  const [check,restart,flash,recheck,install]=ui.posts();
@@ -184,12 +192,41 @@ test('install obtains restart and restored scratch proof with new session and ob
  assert.equal(install.options.headers['X-Confirm-OTA'],'UPDATE');
  assert.equal(install.options.headers['X-ULP-Nonce'],'00000003');
  assert.equal(install.options.body,undefined);
- await ui.expire(3000);
  assert.match(toast.textContent,/Version 0\.7\.60 installed/);
  assert.equal(toast.getAttribute('data-visible'),'true');
- await ui.fire('firmwareClose:click');
- assert.equal(toast.parentElement,pageHost);
+ await ui.expire(3000);
  assert.equal(toast.getAttribute('data-visible'),null);
+});
+
+test('firmware progress follows only the confirmed attempt and signed byte total',async()=>{
+ const ui=stableUi({prepared:true,progress:true,locale:'de-DE'});
+ const toast=ui.element('statusToast'),pageHost=toast.parentElement;
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.fire('firmwareInstall:click');await settle();
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(toast.parentElement,pageHost);
+ assert.match(toast.textContent,/wird vorbereitet/);
+ for(let i=0;i<8;i++)await settle();
+ assert.match(toast.textContent,/wird geladen und geprüft/);
+ await ui.expire(3000);await settle();
+ assert.equal(toast.getAttribute('data-visible'),'true');
+ await ui.expire(1500);await settle();
+ assert.match(toast.textContent,/50 %/);
+ await ui.expire(1500);await settle();
+ assert.equal(toast.textContent,'Firmware wird geprüft …');
+ await ui.expire(1500);await settle();
+ assert.match(toast.textContent,/Bestätigung steht aus/);
+ await ui.expire(1500);await settle();
+ assert.equal(toast.textContent,'Version 0.7.60 wurde installiert.');
+});
+
+test('installer heap refusal is reported below the page after the dialog closes',async()=>{
+ const ui=stableUi({prepared:true,installError:'insufficient_memory',locale:'de-DE'});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(ui.element('statusToast').textContent,'Zu wenig freier Speicher für das Firmware-Update.');
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
 });
 
 test('a stale restart nonce cannot permit scratch writes',async()=>{
@@ -216,7 +253,7 @@ test('an unrelated LAN session cannot authorize preparation or installation',asy
 
 test('moving or changing feedback, bad scratch proof and a changed offer prevent install',async()=>{
  for(const [args,count,message] of [
-   [{moving:true},1,/is available/],
+   [{moving:true},1,/stationary door/],
    [{moveOnInstall:true},1,/stationary door/],
    [{badScratch:true},3,/preparation failed/],
    [{changed:true,prepared:true},2,/available release changed/]
@@ -227,7 +264,7 @@ test('moving or changing feedback, bad scratch proof and a changed offer prevent
   await ui.fire('firmwareInstall:click');await settleFirmware(ui);
   assert.equal(ui.posts().length,count);
   assert.ok(!firmwarePosts(ui).includes(stableFeed+'/install'));
-  assert.match(ui.element(args.moving?'firmwareStatus':'statusToast').textContent,message);
+  assert.match(ui.element('statusToast').textContent,message);
  }
 });
 
@@ -252,7 +289,8 @@ test('mismatched ELF cannot confirm success and re-opening observes with GET onl
  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
  ui.advanceTime(460000);await settleFirmware(ui);
  assert.match(ui.element('statusToast').textContent,/Installation status is unknown/);
- await ui.poll();await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.poll();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,false);
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
 });
 
@@ -262,21 +300,21 @@ test('lost unrecorded install consumes its single deadline and can reconcile onl
  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
  const posts=[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install'];
  assert.deepEqual(firmwarePosts(ui),posts);
- assert.equal(ui.element('firmwareClose').disabled,true);
+ assert.equal(ui.element('firmwareDialog').open,false);
 
  ui.advanceTime(455000);await settleFirmware(ui);await ui.poll();
  assert.match(ui.element('statusToast').textContent,/Installation status is unknown/);
- await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settle();
- assert.equal(ui.element('firmwareClose').disabled,false);
+ await ui.fire('firmwareUpdate:click');await settle();
+ assert.equal(ui.element('firmwareDialog').open,false);
  assert.match(ui.element('statusToast').textContent,/Installation status is unknown/);
  assert.deepEqual(firmwarePosts(ui),posts);
 
  ui.confirmSource();
- await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settle();
+ await ui.fire('firmwareUpdate:click');await settle();
  assert.match(ui.element('statusToast').textContent,/recorded no installation/);
  assert.deepEqual(firmwarePosts(ui),posts);
  assert.equal(ui.element('firmwareInstall').hidden,true);
- await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
  assert.deepEqual(firmwarePosts(ui),[...posts,stableFeed+'/check']);
 });
 

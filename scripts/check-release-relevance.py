@@ -3,17 +3,18 @@
 import base64
 import json
 import os
+from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 
 
-BOOTSTRAP_VERSION = "0.7.58-dev"
 ARCHIVE_REF = "refs/heads/gh-pages"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
-VERSION = re.compile(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})(?:-dev)?")
 GIT = ["git", "--no-replace-objects"]
+VERSIONS = runpy.run_path(str(Path(__file__).with_name("ota_version.py")))
 
 # Product sources and inputs to the released homekit_matter / ULP build.
 # The external installer, signing/publishing tooling and version bump do not qualify.
@@ -47,13 +48,7 @@ FIRMWARE_PATHS = (
 
 
 def version_key(version):
-    match = VERSION.fullmatch(version) if isinstance(version, str) else None
-    if not match:
-        raise ValueError("Invalid firmware version")
-    parts = tuple(map(int, match.groups()))
-    if max(parts) > 65535:
-        raise ValueError("Firmware version exceeds the OTA schema limits")
-    return parts
+    return VERSIONS["public_version"](version)[0]
 
 
 def parse_json(raw):
@@ -146,7 +141,7 @@ def archived_release(repository, head):
         raise ValueError("Pages latest.json differs from the retained release")
     versions = [path.split("/")[1] for path in entries
                 if re.fullmatch(r"versions/[^/]+/release\.json", path)]
-    if any(other != version and version_key(other) >= latest_version for other in versions):
+    if any(other != version and VERSIONS["parse_version"](other)[0] >= latest_version for other in versions):
         raise ValueError("Pages latest.json does not identify the latest retained version")
     return metadata
 
@@ -165,17 +160,13 @@ def release_needed(head, archive):
         raise ValueError("Expected exact main checkout with complete history")
     version = source_version(head)
     if archive is None:
-        if version != BOOTSTRAP_VERSION:
-            raise ValueError("The Pages archive is absent and this is not the bootstrap version")
-        base = subprocess.check_output([*GIT, "hash-object", "-t", "tree", "--stdin"],
-                                       input="", text=True, timeout=30).strip()
-    else:
-        base = archive["git_commit"]
-        if (git_output("cat-file", "-t", base) != "commit"
-                or subprocess.run([*GIT, "merge-base", "--is-ancestor", base, head],
-                                  timeout=30).returncode
-                or source_version(base) != archive["version"]):
-            raise ValueError("Latest archived source is not an ancestor with the recorded version")
+        raise ValueError("The public Stable archive is missing")
+    base = archive["git_commit"]
+    if (git_output("cat-file", "-t", base) != "commit"
+            or subprocess.run([*GIT, "merge-base", "--is-ancestor", base, head],
+                              timeout=30).returncode
+            or source_version(base) != archive["version"]):
+        raise ValueError("Latest archived source is not an ancestor with the recorded version")
 
     diff = subprocess.run(
         [*GIT, "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--no-renames",
@@ -185,11 +176,8 @@ def release_needed(head, archive):
         return False
     if diff != 1:
         raise ValueError("Could not compare firmware inputs")
-    if archive is not None:
-        if version_key(version) <= version_key(archive["version"]):
-            raise ValueError("Firmware inputs changed without advancing the archived version")
-        if version.endswith("-dev"):
-            raise ValueError("Only stable firmware may follow the bootstrap release")
+    if version_key(version) <= version_key(archive["version"]):
+        raise ValueError("Firmware inputs changed without advancing the archived version")
     return True
 
 

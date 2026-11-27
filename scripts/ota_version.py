@@ -17,8 +17,8 @@ def parse_version(text):
 
 def public_version(text):
     parts, channel = parse_version(text)
-    if text != BOOTSTRAP_VERSION and (channel != "stable" or parts <= parse_version(BOOTSTRAP_VERSION)[0]):
-        raise ValueError("Publication requires the bootstrap or a numerically newer stable version")
+    if channel != "stable":
+        raise ValueError("Publication requires a stable firmware version")
     return parts, channel
 
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ota_release.hpp"
 #include "ota_release_source.hpp"
+#include "diagnostics.hpp"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
@@ -36,9 +37,19 @@ struct Job {
 State        state;
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 
-bool adequate_heap(uint32_t extra = 0) {
-    return heap_caps_get_free_size(memory_caps) >= heap_reserve_bytes + extra &&
-           heap_caps_get_largest_free_block(memory_caps) >= largest_block_reserve_bytes;
+struct Heap {
+    size_t free, largest;
+    bool   sufficient(uint32_t extra = 0) const {
+        return free >= heap_reserve_bytes + extra && largest >= largest_block_reserve_bytes;
+    }
+};
+Heap sample_heap() {
+    return {heap_caps_get_free_size(memory_caps), heap_caps_get_largest_free_block(memory_caps)};
+}
+const char* memory_refused(const char* stage, const Heap& heap) {
+    diagnostics::print("OTA stable=memory_refused stage=%s free=%u largest=%u\n", stage,
+                       static_cast<unsigned>(heap.free), static_cast<unsigned>(heap.largest));
+    return "insufficient_memory";
 }
 State snapshot() {
     portENTER_CRITICAL(&lock);
@@ -58,6 +69,11 @@ int reply(httpd_req_t* request, const char* status, const char* body) {
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     const auto sent = httpd_resp_send(request, body, HTTPD_RESP_USE_STRLEN);
     return status[0] >= '4' ? ESP_FAIL : sent;
+}
+int failure(httpd_req_t* request, const char* status, const char* reason) {
+    char body[80]{};
+    std::snprintf(body, sizeof(body), "{\"ok\":false,\"reason\":\"%s\"}", reason);
+    return reply(request, status, body);
 }
 void hex(char (&output)[65], const std::array<uint8_t, 32>& bytes) {
     constexpr char digits[] = "0123456789abcdef";
@@ -86,12 +102,18 @@ uint32_t install_nonce(httpd_req_t* request) {
     }
     return nonce;
 }
+const char* worker_refusal(const ManagementGuard& guard, const Job& job, const char* stage) {
+    if (!guard) return "busy";
+    if (!job.authorized(job.session)) return "session_expired";
+    const auto heap = sample_heap();
+    return heap.sufficient() ? nullptr : memory_refused(stage, heap);
+}
 void check_worker(const Job& job) {
     bool        newer = false;
     Offer       offer{};
     const auto* reason = [&]() -> const char* {
         const ManagementGuard guard(true);
-        if (!guard || !job.authorized(job.session) || !adequate_heap()) return "update_blocked";
+        if (const auto* blocked = worker_refusal(guard, job, "check_before_fetch")) return blocked;
         return release_source::fetch_offer(offer, newer);
     }();
     if (reason)
@@ -105,16 +127,17 @@ void install_worker(const Job& job) {
         // Hold the management slot during TLS setup. The common writer acquires its own
         // slot after this scope and rechecks admission before the first flash write.
         const ManagementGuard guard(true);
-        if (!guard || !job.authorized(job.session) || !adequate_heap()) return "update_blocked";
+        if (const auto* blocked = worker_refusal(guard, job, "install_before_open")) return blocked;
         return release_source::open_image(job.offer, source);
     }();
     if (reason) {
         finish(Phase::Error, job.nonce, {}, reason);
         return;
     }
-    if (!adequate_heap()) {
+    const auto heap = sample_heap();
+    if (!heap.sufficient()) {
         source.close(source.context);
-        finish(Phase::Error, job.nonce, {}, "update_blocked");
+        finish(Phase::Error, job.nonce, {}, memory_refused("install_after_open", heap));
         return;
     }
     if (install_stable(source, job.offer.image, job.nonce, job.session, job.authorized))
@@ -134,10 +157,15 @@ void worker(void* context) {
 }
 int start(httpd_req_t* request, const char* session, Authorized authorized, const State& previous,
           uint32_t nonce) {
-    if (busy() || !adequate_heap(worker_stack))
-        return reply(request, "409 Conflict", R"({"ok":false,"reason":"update_blocked"})");
+    if (busy()) return failure(request, "409 Conflict", "busy");
+    const auto heap = sample_heap();
+    if (!heap.sufficient(worker_stack))
+        return failure(request, "503 Service Unavailable",
+                       memory_refused(nonce ? "install_enqueue" : "check_enqueue", heap));
     std::unique_ptr<Job> job(new (std::nothrow) Job);
-    if (!job) return reply(request, "503 Service Unavailable", R"({"ok":false,"reason":"busy"})");
+    if (!job)
+        return failure(request, "503 Service Unavailable",
+                       memory_refused(nonce ? "install_job" : "check_job", sample_heap()));
     std::memcpy(job->session, session, sizeof(job->session));
     job->authorized = authorized;
     job->offer      = previous.offer;
@@ -155,8 +183,9 @@ int start(httpd_req_t* request, const char* session, Authorized authorized, cons
     Job* context = job.release();
     if (xTaskCreate(worker, "release_ota", worker_stack, context, 2, nullptr) != pdPASS) {
         delete context;
-        finish(Phase::Error, nonce, {}, "busy");
-        return reply(request, "503 Service Unavailable", R"({"ok":false,"reason":"busy"})");
+        const auto* reason = memory_refused(nonce ? "install_task" : "check_task", sample_heap());
+        finish(Phase::Error, nonce, {}, reason);
+        return failure(request, "503 Service Unavailable", reason);
     }
     return reply(request, "202 Accepted", R"({"ok":true})");
 }
@@ -182,15 +211,13 @@ int status(httpd_req_t* request) {
     return reply(request, "200 OK", body);
 }
 int check(httpd_req_t* request, const char* session, Authorized authorized) {
-    if (!authorized(session))
-        return reply(request, "403 Forbidden", R"({"ok":false,"reason":"update_blocked"})");
+    if (!authorized(session)) return failure(request, "403 Forbidden", "session_expired");
     if (request->content_len)
         return reply(request, "400 Bad Request", R"({"ok":false,"reason":"invalid_release"})");
     return start(request, session, authorized, {}, 0);
 }
 int install(httpd_req_t* request, const char* session, Authorized authorized) {
-    if (!authorized(session))
-        return reply(request, "403 Forbidden", R"({"ok":false,"reason":"update_blocked"})");
+    if (!authorized(session)) return failure(request, "403 Forbidden", "session_expired");
     char       approval[7]{}, supplied[65]{}, expected[65]{};
     const auto nonce    = install_nonce(request);
     const auto previous = snapshot();

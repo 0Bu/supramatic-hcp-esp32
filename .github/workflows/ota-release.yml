@@ -7,6 +7,10 @@ on:
         description: Publish the signed installer, OTA bundle and matching source
         type: boolean
         default: false
+      redeploy_current:
+        description: Keep only the current Stable release and redeploy without building or signing
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -28,15 +32,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require the current main revision and its successful build
+      - name: Require the current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+          REDEPLOY_CURRENT: ${{ inputs.redeploy_current }}
+        run: |
+          if [ "$PUBLISH" = true ] && [ "$REDEPLOY_CURRENT" = true ]; then
+            echo "::error::Choose either publish or redeploy_current"
+            exit 1
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+      - name: Require the successful build of this revision
+        if: ${{ !inputs.redeploy_current }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
           test "$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs" \
             -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f status=success \
             --jq '.total_count')" -gt 0
       - name: Require firmware input changes since the latest archived release
+        if: ${{ !inputs.redeploy_current }}
         id: relevance
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,29 +127,38 @@ jobs:
           if-no-files-found: error
 
   archive:
-    if: inputs.publish
-    needs: package
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success' &&
+      (inputs.redeploy_current || (inputs.publish && needs.package.result == 'success')) }}
+    needs: [preflight, package]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      pages_commit: ${{ steps.archive.outputs.pages_commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.publish
         with:
           name: ota-download
           path: ${{ runner.temp }}/ota-download
-      - name: Archive the version and export the retained Pages site
+      - name: Keep the current version and export the Pages site
+        id: archive
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/archive-ota-site.sh "$RUNNER_TEMP/ota-download" "$RUNNER_TEMP/ota-site"
+          REDEPLOY_CURRENT: ${{ inputs.redeploy_current }}
+        run: |
+          payload="$RUNNER_TEMP/ota-download"
+          if [ "$REDEPLOY_CURRENT" = true ]; then payload=--redeploy-current; fi
+          scripts/archive-ota-site.sh "$payload" "$RUNNER_TEMP/ota-site"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/ota-site
 
   deploy:
-    if: inputs.publish
     needs: archive
     runs-on: ubuntu-24.04
     permissions:
@@ -144,12 +169,15 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Require current main before deploying
+      - name: Require current main and Pages archive before deploying
         env:
           GH_TOKEN: ${{ github.token }}
+          PAGES_COMMIT: ${{ needs.archive.outputs.pages_commit }}
         run: |
           test "$GITHUB_REF" = refs/heads/main
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          test -n "$PAGES_COMMIT"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/gh-pages" --jq '.object.sha')" = "$PAGES_COMMIT"
       - name: Deploy the public downloads
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

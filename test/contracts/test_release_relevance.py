@@ -24,6 +24,7 @@ class ReleaseRelevanceTests(unittest.TestCase):
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
         self.git("config", "core.hooksPath", "/dev/null")
+        self.git("config", "commit.gpgsign", "false")
 
     def git(self, *command):
         return guard.git_output(*command)
@@ -42,23 +43,19 @@ class ReleaseRelevanceTests(unittest.TestCase):
 
     def baseline(self):
         return {
-            "version": "0.7.58-dev",
-            "git_commit": self.commit({"version.txt": "0.7.58-dev", "main/app.cpp": "original"}),
+            "version": "0.7.59",
+            "git_commit": self.commit({"version.txt": "0.7.59", "main/app.cpp": "original"}),
         }
 
-    def test_only_bootstrap_version_can_start_a_new_archive(self):
-        head = self.commit({"version.txt": "0.7.58-dev", "README.md": "docs"})
-        self.assertFalse(guard.release_needed(head, None))
-        head = self.commit({"main/app.cpp": "initial"})
-        self.assertTrue(guard.release_needed(head, None))
-        head = self.commit({"version.txt": "0.7.59"})
-        with self.assertRaisesRegex(ValueError, "not the bootstrap version"):
+    def test_missing_archive_cannot_reset_the_running_publication(self):
+        head = self.commit({"version.txt": "0.7.61", "main/app.cpp": "initial"})
+        with self.assertRaisesRegex(ValueError, "Stable archive is missing"):
             guard.release_needed(head, None)
 
     def test_docs_tooling_external_installer_and_version_only_skip(self):
         baseline = self.baseline()
         head = self.commit({
-            "version.txt": "0.7.59",
+            "version.txt": "0.7.60",
             "README.md": "docs",
             "docs/BUILD.md": "docs",
             "main/README.md": "component docs",
@@ -93,13 +90,13 @@ class ReleaseRelevanceTests(unittest.TestCase):
         for name in paths:
             with self.subTest(name=name):
                 self.git("reset", "--hard", baseline["git_commit"])
-                self.commit({name: "changed", "version.txt": "0.7.59"})
+                self.commit({name: "changed", "version.txt": "0.7.60"})
                 head = self.commit({"docs/BUILD.md": "newer docs"})
                 self.assertTrue(guard.release_needed(head, baseline))
 
     def test_reverted_changes_skip_and_deletions_qualify(self):
         baseline = self.baseline()
-        self.commit({"main/app.cpp": "changed", "version.txt": "0.7.59"})
+        self.commit({"main/app.cpp": "changed", "version.txt": "0.7.60"})
         head = self.commit({"main/app.cpp": "original"})
         self.assertFalse(guard.release_needed(head, baseline))
         head = self.commit({"main/app.cpp": None})
@@ -118,14 +115,14 @@ class ReleaseRelevanceTests(unittest.TestCase):
         self.git("reset", "--hard", baseline["git_commit"])
         other = self.commit({"main/other.cpp": "other"})
         with self.assertRaisesRegex(ValueError, "not an ancestor"):
-            guard.release_needed(other, {"git_commit": head, "version": "0.7.58-dev"})
+            guard.release_needed(other, {"git_commit": head, "version": "0.7.59"})
 
     def test_follow_up_must_be_stable_valid_and_newer_for_the_device(self):
         baseline = self.baseline()
-        self.commit({"main/app.cpp": "changed"})
+        self.commit({"main/app.cpp": "changed", "version.txt": "0.7.60"})
         for version, error in (
-            ("0.7.58", "without advancing"),
-            ("0.7.59-dev", "Only stable firmware"),
+            ("0.7.59", "without advancing"),
+            ("0.7.60-dev", "requires a stable firmware version"),
             ("0.7.65536", "OTA schema limits"),
             ("0.7.00059", "Invalid firmware version"),
         ):
@@ -136,7 +133,7 @@ class ReleaseRelevanceTests(unittest.TestCase):
 
     def test_shallow_checkout_fetches_main_history_without_pages_payloads(self):
         baseline = self.baseline()
-        head = self.commit({"main/app.cpp": "changed", "version.txt": "0.7.59"})
+        head = self.commit({"main/app.cpp": "changed", "version.txt": "0.7.60"})
         pages = self.git("commit-tree", f"{head}^{{tree}}", "-m", "unrelated Pages archive")
         self.git("branch", "gh-pages", pages)
         self.git("tag", "archive-only", pages)
@@ -173,12 +170,12 @@ class PagesBaselineTests(unittest.TestCase):
 
     def test_latest_blob_must_match_the_highest_retained_release_at_the_exact_tip(self):
         archive, tree, blob = "1" * 40, "2" * 40, "3" * 40
-        metadata = dict(version="0.7.58-dev", git_commit="4" * 40,
+        metadata = dict(version="0.7.61", git_commit="4" * 40,
                         ota_zip_sha256="5" * 64, source_tar_gz_sha256="6" * 64)
         raw = json.dumps(metadata).encode()
         entry = {"mode": "100644", "type": "blob", "sha": blob}
         latest = {"path": "latest.json", **entry}
-        release = {"path": "versions/0.7.58-dev/release.json", **entry}
+        release = {"path": "versions/0.7.61/release.json", **entry}
         listing = {"sha": tree, "truncated": False, "tree": [latest, release]}
         objects = {
             f"commits/{archive}": {"sha": archive, "tree": {"sha": tree}},
@@ -196,7 +193,9 @@ class PagesBaselineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differs from the retained release"):
                 guard.archived_release("owner/project", archive)
             release["sha"] = blob
-            listing["tree"].append({"path": "versions/0.7.59/release.json", **entry})
+            listing["tree"].append({"path": "versions/0.7.58-dev/release.json", **entry})
+            self.assertEqual(guard.archived_release("owner/project", archive), metadata)
+            listing["tree"].append({"path": "versions/0.7.62/release.json", **entry})
             with self.assertRaisesRegex(ValueError, "latest retained version"):
                 guard.archived_release("owner/project", archive)
             listing["truncated"] = True

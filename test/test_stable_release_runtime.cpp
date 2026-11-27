@@ -2,6 +2,7 @@
 // Runs the production orchestration with scheduled jobs, HTTPS and flash replaced by adapters.
 #include "ota_release.hpp"
 #include "ota_release_source.hpp"
+#include "diagnostics.hpp"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
@@ -26,10 +27,12 @@ std::map<std::string, std::string> headers;
 std::string                        response;
 int                                http_status{};
 int64_t                            clock_us{};
-size_t                             free_heap{200000};
+constexpr size_t                   available_heap = 200000;
+size_t                             free_heap{available_heap}, largest_heap{available_heap};
 bool           permission{true}, management{}, fail_creation{}, empty_heap_after_open{};
-bool           competing_management{}, image_open{};
+bool           competing_management{}, image_open{}, ota_busy{}, incompatible_image{};
 unsigned       creates{}, fetches{}, opens{}, closes{}, writes{};
+unsigned       writer_calls{};
 TaskFunction_t pending_worker{};
 void*          pending_context{};
 
@@ -38,6 +41,13 @@ bool authorized(const char* token) { return permission && std::strcmp(token, ses
 void expect(int code, const std::string& content) {
     assert(http_status == code);
     assert(response.find(content) != std::string::npos);
+}
+void expect_memory_log(const std::string& stage, size_t free, size_t largest) {
+    diagnostics::LogWindow window{};
+    diagnostics::LogEntry  entry{};
+    assert(diagnostics::ram_log.window(window) && diagnostics::ram_log.read(window.last, entry));
+    assert(entry.text == "OTA stable=memory_refused stage=" + stage + " free=" +
+                             std::to_string(free) + " largest=" + std::to_string(largest));
 }
 void status(const std::string& state, unsigned nonce_value = 0) {
     assert(ota::release::status(&request) == ESP_OK);
@@ -75,6 +85,7 @@ int read_input(void*, uint8_t*, size_t) {
 void close_input(void* context) {
     assert(context == &image_open && image_open);
     image_open = false;
+    free_heap = largest_heap = available_heap;
     ++closes;
 }
 } // namespace
@@ -83,7 +94,10 @@ size_t heap_caps_get_free_size(unsigned caps) {
     assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     return free_heap;
 }
-size_t  heap_caps_get_largest_free_block(unsigned caps) { return heap_caps_get_free_size(caps); }
+size_t heap_caps_get_largest_free_block(unsigned caps) {
+    assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    return largest_heap;
+}
 int64_t esp_timer_get_time() { return clock_us; }
 size_t  httpd_req_get_hdr_value_len(httpd_req_t*, const char* key) {
     const auto found = headers.find(key);
@@ -125,7 +139,7 @@ BaseType_t xTaskCreate(TaskFunction_t work, const char* name, uint32_t stack, vo
 void vTaskDelete(TaskHandle_t task) { assert(task == nullptr); }
 
 namespace supramatic::ota {
-bool busy() { return false; }
+bool busy() { return ota_busy; }
 bool try_management() {
     if (management) return false;
     management = true;
@@ -140,6 +154,7 @@ bool install_stable(StableInput input, const StableImage& image, uint32_t receiv
     assert(input.context == &image_open && image_open);
     assert(input.read == read_input && input.close == close_input);
     assert(received_nonce == nonce && authorize(token));
+    ++writer_calls;
     assert(image.size == 8192 && std::strcmp(image.version, "0.7.59") == 0);
     assert(image.sha256.front() == 0x22 && image.elf.front() == 0x33);
     input.close(input.context);
@@ -163,9 +178,13 @@ const char* fetch_offer(Offer& result, bool& newer) {
 }
 const char* open_image(const Offer& current, StableInput& source) {
     assert(management && !image_open && current.manifest_sha.front() == 0x11);
+    if (incompatible_image) return "update_blocked";
     ++opens;
     image_open = true;
-    if (empty_heap_after_open) free_heap = 0;
+    if (empty_heap_after_open) {
+        free_heap    = ota::heap_reserve_bytes - 1;
+        largest_heap = ota::largest_block_reserve_bytes;
+    }
     source = {&image_open, read_input, close_input};
     return nullptr;
 }
@@ -174,9 +193,9 @@ const char* open_image(const Offer& current, StableInput& source) {
 int main() {
     status("idle");
     assert(ota::release::check(&request, other_session, authorized) == ESP_FAIL);
-    expect(403, "\"ok\":false");
+    expect(403, "\"reason\":\"session_expired\"");
     assert(ota::release::install(&request, other_session, authorized) == ESP_FAIL);
-    expect(403, "\"ok\":false");
+    expect(403, "\"reason\":\"session_expired\"");
     request.content_len = 1;
     assert(ota::release::check(&request, session, authorized) == ESP_FAIL);
     expect(400, "invalid_release");
@@ -191,10 +210,18 @@ int main() {
     permission = false;
     run_worker();
     status("error");
-    expect(200, "update_blocked");
+    expect(200, "session_expired");
     assert(fetches == 0);
     permission = true;
 
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    largest_heap = ota::largest_block_reserve_bytes - 1;
+    run_worker();
+    status("error");
+    expect(200, "insufficient_memory");
+    expect_memory_log("check_before_fetch", available_heap, largest_heap);
+    assert(fetches == 0 && !management);
+    largest_heap = available_heap;
     check_available();
     install_headers();
     const auto checked     = creates;
@@ -206,6 +233,10 @@ int main() {
     assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
     expect(409, "invalid_release");
     install_headers();
+    headers.erase("X-Confirm-OTA");
+    assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
+    expect(409, "invalid_release");
+    install_headers();
     clock_us = 120000000;
     status("idle");
     assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
@@ -213,20 +244,66 @@ int main() {
     assert(creates == checked && opens == 0 && writes == 0);
 
     check_available();
-    free_heap = 0;
+    ota_busy = true;
     assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
-    expect(409, "update_blocked");
+    expect(409, "busy");
+    ota_busy  = false;
+    free_heap = largest_heap = 0;
+    assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
+    expect(503, "insufficient_memory");
+    expect_memory_log("install_enqueue", 0, 0);
     assert(opens == 0 && creates == checked + 1);
-    free_heap             = 200000;
+    free_heap = largest_heap = available_heap;
+
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    permission = false;
+    run_worker();
+    status("error", nonce);
+    expect(200, "session_expired");
+    assert(opens == 0 && closes == 0 && writer_calls == 0);
+    permission = true;
+
+    check_available();
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    management = true;
+    run_worker();
+    status("error", nonce);
+    expect(200, "busy");
+    assert(opens == 0 && closes == 0 && writer_calls == 0 && management);
+    management = false;
+
+    check_available();
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    largest_heap = ota::largest_block_reserve_bytes - 1;
+    run_worker();
+    status("error", nonce);
+    expect(200, "insufficient_memory");
+    expect_memory_log("install_before_open", available_heap, largest_heap);
+    assert(opens == 0 && closes == 0 && writer_calls == 0 && !management);
+    largest_heap = available_heap;
+
+    check_available();
+    incompatible_image = true;
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error", nonce);
+    expect(200, "update_blocked");
+    assert(opens == 0 && closes == 0 && writer_calls == 0);
+    incompatible_image = false;
+
+    check_available();
     empty_heap_after_open = true;
     assert(ota::release::install(&request, session, authorized) == ESP_OK);
     expect(202, "\"ok\":true");
     run_worker();
     status("error", nonce);
-    expect(200, "update_blocked");
-    assert(opens == 1 && closes == 1 && !image_open && writes == 0);
+    expect(200, "insufficient_memory");
+    expect_memory_log("install_after_open", ota::heap_reserve_bytes - 1,
+                      ota::largest_block_reserve_bytes);
+    assert(opens == 1 && closes == 1 && !image_open && writes == 0 && writer_calls == 0);
+    assert(free_heap == available_heap && largest_heap == available_heap);
     empty_heap_after_open = false;
-    free_heap             = 200000;
 
     check_available();
     competing_management = true;
@@ -249,8 +326,10 @@ int main() {
     check_available();
     fail_creation = true;
     assert(ota::release::install(&request, session, authorized) == ESP_FAIL);
-    expect(503, "busy");
+    expect(503, "insufficient_memory");
     status("error", nonce);
+    expect(200, "insufficient_memory");
+    expect_memory_log("install_task", available_heap, available_heap);
     assert(opens == 2 && writes == 0);
     fail_creation = false;
 

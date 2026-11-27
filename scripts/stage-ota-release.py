@@ -52,7 +52,7 @@ def stage(bundle_dir, output):
     )
     bundle = deploy_ota.Bundle.load(bundle_dir)
     version = (ROOT / "version.txt").read_text().strip()
-    _, channel = public_version(version)
+    public_version(version)
     if bundle.manifest["version"] != version:
         raise ValueError("signed artifact version differs from version.txt")
 
@@ -74,9 +74,8 @@ def stage(bundle_dir, output):
         with zipfile.ZipFile(ota_zip, "x", compression=zipfile.ZIP_DEFLATED) as archive:
             for name in (*OTA_INDEX_FILES, app_name):
                 archive.write(snapshot / name, arcname=name)
-        if channel == "stable":
-            for name in (*OTA_INDEX_FILES, app_name):
-                (snapshot / name).replace(staged / name)
+        for name in (*OTA_INDEX_FILES, app_name):
+            (snapshot / name).replace(staged / name)
 
         source_archive = staged / "source.tar.gz"
         subprocess.run(

@@ -21,6 +21,7 @@ DEPLOYER = runpy.run_path(str(SCRIPTS / "deploy-ota.py"))
 VERSIONS = DEPLOYER["VERSIONS"]
 BOOTSTRAP_VERSION = VERSIONS["BOOTSTRAP_VERSION"]
 public_version = VERSIONS["public_version"]
+parse_version = VERSIONS["parse_version"]
 app_filename = VERSIONS["app_filename"]
 ESPTOOL_JS_VERSION = INSTALLER["ESPTOOL_JS_VERSION"]
 LEGACY_ESPTOOL_VERSIONS = {"0.7.0"}
@@ -43,7 +44,7 @@ RELEASE_DIRS = {
     str(parent) for name in RELEASE_FILES for parent in PurePosixPath(name).parents
     if parent != PurePosixPath(".")
 }
-SITE_FILES = {".nojekyll", "index.html", "latest.json"}
+SITE_FILES = {".nojekyll", "index.html", "latest.json", "stable.json"}
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 GIT_COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -69,13 +70,14 @@ def installer_esptool_version(html):
     return version
 
 
-def release_info(data):
+def release_info(data, *, legacy=False):
     info = json.loads(data)
     if not isinstance(info, dict) or set(info) != {
         "version", "git_commit", "ota_zip_sha256", "source_tar_gz_sha256",
     }:
         raise ValueError("Invalid release metadata")
-    public_version(info["version"])
+    if not legacy or info["version"] != BOOTSTRAP_VERSION:
+        public_version(info["version"])
     for field, expression in (("git_commit", GIT_COMMIT), ("ota_zip_sha256", HASH),
                               ("source_tar_gz_sha256", HASH)):
         if not isinstance(info[field], str) or not expression.fullmatch(info[field]):
@@ -101,8 +103,22 @@ def read_ota_zip(data, version):
         return {entry.filename: archive.read(entry) for entry in entries}
 
 
-def validate_release(read_file, version):
-    info = release_info(read_file("release.json"))
+def validate_source_checkout(source, info, checkout):
+    command = ["git", "--no-replace-objects", "-C", str(checkout)]
+    commit = info["git_commit"]
+    if subprocess.run([*command, "merge-base", "--is-ancestor", commit, "HEAD"]).returncode:
+        raise ValueError("Published source is not an ancestor of the checked-out main revision")
+    if subprocess.check_output([*command, "show", f"{commit}:version.txt"]).decode().strip() != info["version"]:
+        raise ValueError("Published version differs from the checked-out source history")
+    prefix = f"supramatic-hcp-esp32-{info['version']}/"
+    expected = subprocess.check_output([*command, "archive", "--format=tar", f"--prefix={prefix}", commit])
+    with gzip.GzipFile(fileobj=io.BytesIO(source)) as archive:
+        if archive.read(len(expected) + 1) != expected:
+            raise ValueError("Published source bytes differ from the checked-out source history")
+
+
+def validate_release(read_file, version, *, legacy=False, source_checkout=None):
+    info = release_info(read_file("release.json"), legacy=legacy)
     if info["version"] != version:
         raise ValueError("Release metadata differs from the archive path")
     ota_zip = read_file("ota.zip")
@@ -118,6 +134,8 @@ def validate_release(read_file, version):
     ).strip().decode("ascii")
     if revision != info["git_commit"]:
         raise ValueError("Source archive does not match the release revision")
+    if source_checkout is not None:
+        validate_source_checkout(source, info, source_checkout)
 
     package = read_ota_zip(ota_zip, version)
     if version != BOOTSTRAP_VERSION:
@@ -129,10 +147,11 @@ def validate_release(read_file, version):
             (directory / name).write_bytes(data)
         bundle = DEPLOYER["Bundle"].load(directory)
     if (bundle.manifest["version"] != version or
-            bundle.manifest["channel"] != public_version(version)[1]):
+            bundle.manifest["channel"] != parse_version(version)[1]):
         raise ValueError("Signed version or channel differs from release metadata")
     if read_file(f"installer/{INSTALLER['APP']}") != bundle.payload:
         raise ValueError("Installer app differs from the signed OTA payload")
+    return info
 
 
 def validate_payload(folder):
@@ -161,7 +180,7 @@ def validate_payload(folder):
     validate_release(lambda name: (folder / name).read_bytes(), version)
 
 
-def validate_tree(repository, tree):
+def validate_tree(repository, tree, *, before_prune=False, source_checkout=None):
     def git(*args):
         return subprocess.check_output(
             ["git", "-C", str(repository), *args], stderr=subprocess.DEVNULL
@@ -180,19 +199,22 @@ def validate_tree(repository, tree):
         if not name.isascii():
             raise ValueError("Unexpected path in OTA Pages archive")
         path = name.decode("ascii")
-        if path in SITE_FILES or path == "stable.json":
+        if path in SITE_FILES:
             site_files[path] = oid
             continue
         parts = path.split("/", 2)
         if len(parts) != 3 or parts[0] != "versions":
             raise ValueError("Unexpected path in OTA Pages archive")
         _, version, filename = parts
-        public_version(version)
+        if not before_prune or version != BOOTSTRAP_VERSION:
+            public_version(version)
         if filename not in release_files(version) and filename not in RETIRED_ESPTOOL_FILES:
             raise ValueError("Unexpected path in OTA Pages archive")
         releases.setdefault(version, {})[filename] = oid
-    if BOOTSTRAP_VERSION not in releases or not SITE_FILES <= site_files.keys():
+    if not releases or site_files.keys() != SITE_FILES:
         raise ValueError("Incomplete OTA Pages archive")
+    if not before_prune and len(releases) != 1:
+        raise ValueError("The public OTA site must contain exactly one stable release")
     for version, files in releases.items():
         if "installer/index.html" not in files:
             raise ValueError("Incomplete OTA Pages archive")
@@ -200,31 +222,39 @@ def validate_tree(repository, tree):
         if files.keys() != release_files(version, installer_release):
             raise ValueError("Incomplete or unexpected OTA Pages archive assets")
 
-    latest = max(releases, key=lambda version: public_version(version)[0])
+    latest = max(releases, key=lambda version: parse_version(version)[0])
+    public_version(latest)
     if site_files["latest.json"] != releases[latest]["release.json"]:
         raise ValueError("Latest release metadata differs from the newest archived release")
-    if latest == BOOTSTRAP_VERSION:
-        if "stable.json" in site_files:
-            raise ValueError("The bootstrap cannot advertise a stable update")
-    else:
-        pointer = (json.dumps({"version": latest}, separators=(",", ":")) + "\n").encode("ascii")
-        if "stable.json" not in site_files or git("cat-file", "blob", site_files["stable.json"]) != pointer:
-            raise ValueError("Stable offer differs from the newest archived stable release")
+    pointer = (json.dumps({"version": latest}, separators=(",", ":")) + "\n").encode("ascii")
+    if git("cat-file", "blob", site_files["stable.json"]) != pointer:
+        raise ValueError("Stable offer differs from the newest archived stable release")
 
     for version, files in releases.items():
-        validate_release(lambda name: git("cat-file", "blob", files[name]), version)
+        info = validate_release(
+            lambda name: git("cat-file", "blob", files[name]), version, legacy=before_prune,
+            source_checkout=source_checkout if version == latest else None,
+        )
+        if version == latest:
+            current = info
+    return current
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("tree", nargs="?", help="validate a Git tree instead of a release payload")
+    parser.add_argument("--before-prune", action="store_true", help="read the archived input before pruning")
+    parser.add_argument("--source-checkout", type=Path, help="compare the surviving release with trusted main history")
     args = parser.parse_args()
+    if args.tree is None and (args.before_prune or args.source_checkout is not None):
+        parser.error("archive migration and source checks require a Git tree")
     try:
         if args.tree is None:
             validate_payload(args.directory)
         else:
-            validate_tree(args.directory, args.tree)
+            validate_tree(args.directory, args.tree, before_prune=args.before_prune,
+                          source_checkout=args.source_checkout)
     except (ValueError, DEPLOYER["DeploymentError"]) as error:
         parser.exit(1, f"{error}\n")
     except (KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):

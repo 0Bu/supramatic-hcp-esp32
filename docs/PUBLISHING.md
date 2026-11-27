@@ -21,24 +21,24 @@ signing key. [Device acceptance](VALIDATION.md) is a separate check.
 
 ## Signed firmware
 
-Run `ota-release` from a `main` revision whose GitHub build passed.
+For a new release, run `ota-release` after the GitHub build for `main` passes.
 The workflow skips packaging when firmware inputs match the last public release.
 The default run verifies the key and bundle privately. Set `publish` to
 publish the Web Installer, signed OTA ZIP and matching source archive.
 `OTA_SIGNING_KEY` must contain the RSA key matching the project trust anchor.
-The public development build is limited to the `0.7.58-dev` bootstrap.
-The device checks `stable.json` for newer stable versions and verifies the
-signed index and application under the immutable version path.
+Only a newer stable version can be published. The device reads `stable.json`
+and verifies the signed index and application under its version path.
 
 Before public distribution, resolve the linked
 [Espressif HAP license](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) in the
 AGPL combination and confirm the source offer for the device Web UI.
 Private signing verification is available with `publish` left off.
 
-Pages retains immutable downloads under `versions/<version>/`. The installer
-requires Web Serial and an ESP32-S3 with at least 8 MiB. Confirm AtomS3 Lite
-and A131 physically before writing. The [OTA client](OTA.md) installs a
-compatible signed bundle over the authenticated LAN interface.
+Pages serves only the current stable release under `versions/<version>/`.
+Use `redeploy_current` by itself to prune older directories or redeploy the
+current archived bytes without building or signing. The installer requires
+Web Serial and an ESP32-S3 with at least 8 MiB. Confirm AtomS3 Lite and A131
+physically before writing.
 
 ## Dependency updates
 
