@@ -5,14 +5,24 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import struct
 import subprocess
 import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-IDENTITY = struct.pack('<16s24s8sII8s', b'SMHCP-OTA-v1', b'atoms3_lite_a131', b'dev', 1, 0, bytes(8))
-ULP_IDENTITY = struct.pack('<16s24s8sII8s', b'SMHCP-OTA-v1', b'atoms3_lite_a131', b'dev', 1, 1, bytes(8))
+VERSIONS = runpy.run_path(str(Path(__file__).with_name('ota_version.py')))
+parse_version = VERSIONS['parse_version']
+
+
+def app_identity(channel, ulp=False):
+    return struct.pack('<16s24s8sII8s', b'SMHCP-OTA-v1', b'atoms3_lite_a131',
+                       channel.encode('ascii'), 1, int(ulp), bytes(8))
+
+
+IDENTITY = app_identity('dev')
+ULP_IDENTITY = app_identity('dev', ulp=True)
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -20,15 +30,18 @@ def sha(data):
 def image_info(data):
     if len(data) < 352 or data[0] != 0xe9 or struct.unpack_from('<H', data, 12)[0] != 9:
         raise ValueError('not an ESP32-S3 application')
-    if struct.unpack_from('<I', data, 32)[0] != 0xabcd5432 or data[288:352] not in (IDENTITY, ULP_IDENTITY):
-        raise ValueError('wrong project board/channel/schema metadata')
-    ulp = data[288:352] == ULP_IDENTITY
+    if struct.unpack_from('<I', data, 32)[0] != 0xabcd5432:
+        raise ValueError('wrong application descriptor')
     field = lambda a, b: data[a:b].split(b'\0', 1)[0].decode('ascii')
     project, version = field(0x50, 0x70), field(0x30, 0x50)
-    if project != 'supramatic-hcp-esp32' or not re.fullmatch(r'(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})-dev', version):
-        raise ValueError('foreign project or unsupported version/channel')
-    if any(int(v) > 65535 for v in version[:-4].split('.')):
-        raise ValueError('version exceeds OTA schema limits')
+    _, channel = parse_version(version)
+    if project != 'supramatic-hcp-esp32':
+        raise ValueError('foreign project')
+    identity = data[288:352]
+    ulp_identity = app_identity(channel, ulp=True)
+    if identity not in (app_identity(channel), ulp_identity):
+        raise ValueError('wrong project board/channel/schema metadata')
+    ulp = identity == ulp_identity
     caps = data[352:384]
     profile = None
     if len(caps) == 32 and caps[:16] == b'SMHCP-CAPS-v1' + bytes(3):
@@ -36,7 +49,7 @@ def image_info(data):
         if number not in (1, 2) or schema != (2 if ulp else 1) or r0 not in ((0, 1) if ulp else (0,)) or r1:
             raise ValueError('invalid feature profile or retention ABI')
         profile = {1: 'homekit', 2: 'homekit_matter'}[number]
-    info = {'profile': profile, 'project': project, 'version': version, 'board': 'atoms3_lite_a131', 'channel': 'dev',
+    info = {'profile': profile, 'project': project, 'version': version, 'board': 'atoms3_lite_a131', 'channel': channel,
             'elf_sha256': data[0xb0:0xd0].hex()}
     if ulp:
         contract = data[384:512]
@@ -195,7 +208,7 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     public_path = output/'signing-public-key.pem'
     public_path.write_bytes(public)
-    signed = output/f'supramatic-hcp-esp32-{info["version"]}.bin'
+    signed = output/VERSIONS['app_filename'](info['version'])
     subprocess.run(['espsecure.py', 'sign_data', '--version', '2', '--keyfile', str(args.key),
                     '--output', str(signed), str(build/'supramatic-hcp-esp32.bin')], check=True)
     subprocess.run(['espsecure.py', 'verify_signature', '--version', '2', '--keyfile', str(public_path), str(signed)], check=True)

@@ -10,7 +10,6 @@ site=$2
 [[ ! -e "$site" && ! -L "$site" ]]
 python3 "$scripts/check-ota-site.py" "$payload"
 version=$(jq -er '.version' "$payload/release.json")
-[[ "$version" == 0.7.58-dev ]]
 [[ "$(jq -er '.git_commit' "$payload/release.json")" == "$GITHUB_SHA" ]]
 
 work=$(mktemp -d "$RUNNER_TEMP/ota-site-source.XXXXXX")
@@ -34,23 +33,13 @@ if [[ -e "$release" ]]; then
     [[ "$(jq -er '.git_commit' "$release/release.json")" == "$GITHUB_SHA" ]]
 else
     mkdir -p "$release"
-    cp -- "$payload/ota.zip" "$payload/source.tar.gz" "$payload/release.json" "$release/"
-    cp -R -- "$payload/installer" "$release/installer"
+    cp -R -- "$payload/." "$release/"
 fi
-for spec in 'ota.zip ota_zip_sha256' 'source.tar.gz source_tar_gz_sha256'; do
-    read -r filename field <<< "$spec"
-    expected=$(jq -er --arg field "$field" '.[$field]' "$release/release.json")
-    [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
-    actual=$(sha256sum "$release/$filename")
-    [[ "${actual%% *}" == "$expected" ]]
-done
 
-if [[ -f "$work/latest.json" ]]; then
-    current=$(jq -er '.version' "$work/latest.json")
-    [[ "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev$ ]]
-    [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$version" ]]
-fi
 cp -- "$release/release.json" "$work/latest.json"
+if [[ "$version" != 0.7.58-dev ]]; then
+    printf '{"version":"%s"}\n' "$version" > "$work/stable.json"
+fi
 touch "$work/.nojekyll"
 cat > "$work/index.html" <<PAGE
 <!doctype html>

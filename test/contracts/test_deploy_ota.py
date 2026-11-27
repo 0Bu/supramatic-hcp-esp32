@@ -28,10 +28,35 @@ class ClientFlow(unittest.TestCase):
         self.assertEqual(receiver.get.call_args_list, [call('/ota/status')] * 4)
         receiver.post.assert_not_called()
 
+    def test_check_accepts_only_newer_and_forward_channel_updates(self):
+        payload = bytes(range(256)) * 2
+        cases = (
+            ("0.7.57-dev", "0.7.59", 1),
+            ("0.7.58-dev", "0.7.59", 0),
+            ("0.7.58-dev", "0.7.58", 1),
+            ("0.7.59", "0.7.60", 0),
+            ("0.7.59", "0.7.60-dev", 1),
+        )
+        for current, offered, status in cases:
+            with self.subTest(current=current, offered=offered):
+                body = ota.Bundle({"version": offered, "board": "atoms3_lite_a131",
+                                   "elf_sha256": "2" * 64}, payload)
+                receiver = Mock()
+                receiver.get.side_effect = [
+                    {"version": current, "board": "atoms3_lite_a131", "elf_sha256": "1" * 64,
+                     "hcp": {"transport": {"ulp": {"code_sha": body.resident_code_sha256}}}},
+                    {"slot": "ota_0", "development_ota": True},
+                ]
+                args = ["deploy-ota.py", "http://192.0.2.1", "fixture", "--check"]
+                with patch.object(sys, "argv", args), patch.object(ota.Bundle, "load", return_value=body), \
+                        patch.object(ota, "Device", return_value=receiver):
+                    self.assertEqual(ota.main(), status)
+                receiver.post.assert_not_called()
+
     def test_retry_requires_receiver_proof_and_rollback_requires_explicit_new_attempt(self):
-        origin = {'version': '0.7.49-dev', 'elf_sha256': '1' * 64, 'slot': 'ota_0'}
-        second = {'version': '0.7.50-dev', 'elf_sha256': '2' * 64, 'slot': 'ota_1'}
-        third = {'version': '0.7.51-dev', 'elf_sha256': '3' * 64, 'slot': 'ota_0'}
+        origin = {'version': '0.7.58-dev', 'elf_sha256': '1' * 64, 'slot': 'ota_0'}
+        second = {'version': '0.7.59', 'elf_sha256': '2' * 64, 'slot': 'ota_1'}
+        third = {'version': '0.7.60', 'elf_sha256': '3' * 64, 'slot': 'ota_0'}
         transfers = []
         qualification = []
         restart = {"nonce": 0, "software_reset_observed": False}
