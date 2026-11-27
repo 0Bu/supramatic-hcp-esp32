@@ -6,6 +6,6 @@ Hörmann HCP2 bridge for **[AtomS3 Lite](https://shop.m5stack.com/products/atoms
 2. Use the [Web Installer](https://0bu.github.io/supramatic-hcp-esp32/) or [build locally](docs/BUILD.md), then [scan the Matter and HomeKit QR codes](docs/PROVISIONING.md).
 3. Open `http://supramatic-hcp-esp32.local/` on the device's LAN.
 
-[Diagnostics](docs/DIAGNOSTICS.md) · [Signed OTA](docs/OTA.md) · [HCP2](docs/HCP2.md) · [Validation](docs/VALIDATION.md)
+[Diagnostics](docs/DIAGNOSTICS.md) · [Signed OTA](docs/OTA.md) · [HCP2](docs/HCP2.md) · [Validation](docs/VALIDATION.md) · [ESPHome comparison](docs/COMPARISON.md)
 
 [AGPL-3.0](LICENSE) · [Third-party attribution](docs/REUSE.md) · [Publishing](docs/PUBLISHING.md)
