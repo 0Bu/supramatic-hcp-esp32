@@ -10,7 +10,7 @@ site=$2
 [[ ! -e "$site" && ! -L "$site" ]]
 python3 "$scripts/check-ota-site.py" "$payload"
 version=$(jq -er '.version' "$payload/release.json")
-[[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev$ ]]
+[[ "$version" == 0.7.58-dev ]]
 [[ "$(jq -er '.git_commit' "$payload/release.json")" == "$GITHUB_SHA" ]]
 
 work=$(mktemp -d "$RUNNER_TEMP/ota-site-source.XXXXXX")

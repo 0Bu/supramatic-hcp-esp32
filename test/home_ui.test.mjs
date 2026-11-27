@@ -228,11 +228,12 @@ test('status is rendered for everyone', async () => {
   assert.doesNotMatch(ui.html,/id="(?:settingBus|busPanel|uptime)"/);
 });
 
-test('the header follows the current address and hides it when unavailable', async () => {
+test('the header follows the current address and links the exact release source', async () => {
   let next = status;
   const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...next }) : fallback(path));
   await settle();
   assert.equal(ui.element('deviceIp').textContent, status.ip);
+  assert.equal(ui.element('firmwareSource').hidden, true);
   for (const [patch, shown] of [
     [{ ip: '192.0.2.19', version: '0.7.55-dev' }, '192.0.2.19'],
     [{ connected: false }, ''],
@@ -243,7 +244,14 @@ test('the header follows the current address and hides it when unavailable', asy
     await ui.poll();
     assert.equal(ui.element('deviceIp').textContent, shown);
     assert.equal(ui.element('version').textContent, '0.7.55-dev');
+    assert.equal(ui.element('firmwareSource').getAttribute('href'),
+      'https://0bu.github.io/supramatic-hcp-esp32/versions/0.7.55-dev/source.tar.gz');
+    assert.equal(ui.element('firmwareSource').hidden, false);
   }
+  next = { ...status, version: '../latest' };
+  await ui.poll();
+  assert.equal(ui.element('firmwareSource').getAttribute('href'), null);
+  assert.equal(ui.element('firmwareSource').hidden, true);
 });
 
 test('paired: no code is requested, a shown code leaves the page, and unpairing is offered', async () => {

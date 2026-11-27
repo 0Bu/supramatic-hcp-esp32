@@ -113,16 +113,47 @@ receive_delay_ms = 200;
 assert(upload() == ESP_FAIL && begins == 1 && writes > 0 && selections == 0 && restarts == 0);
 assert(hcp_ulp_update_receipt.state == ulp::continuation::Failed);
 
-auto candidate_boot = [&](uint32_t crc_count = 0) {
+auto candidate_boot = [&](uint32_t crc_count = 0, const char* version = "0.2.21-dev") {
     reset(true);
     running    = &part1;
     boot_state = ESP_OTA_IMG_PENDING_VERIFY;
-    std::memcpy(description.version, "0.2.21-dev", 11);
+    std::strcpy(description.version, version);
     std::memset(description.app_elf_sha256, 0x22, 32);
     live_ulp(2, 2000);
     observation.counters.crc_errors = crc_count;
     ota::initialize();
 };
+
+// Stable migration uses the same authenticated development transport and retained ULP ticket.
+reset();
+source_proof();
+stable_candidate();
+authorization = false;
+assert(upload() == ESP_FAIL && http_status == 403 && begins == 0);
+reset();
+source_proof();
+stable_candidate();
+observation.garage.state = DoorState::Closing;
+assert(upload() == ESP_FAIL && begins == 0 && selections == 0 && restarts == 0);
+reset();
+source_proof();
+stable_candidate();
+end_fail = true;
+assert(upload() == ESP_FAIL && begins == 1 && selections == 0 && restarts == 0);
+assert(hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+reset();
+source_proof();
+stable_candidate();
+assert(upload() == ESP_OK && http_status == 202 && selections == 0 && barrier_held);
+commit_boot();
+candidate_boot(0, "0.2.21");
+assert(ota::pending.load() && ota::approved_boot && !ota::legacy_bench_boot && barrier_held);
+count = ota::build_status_json(status, sizeof(status));
+assert(count > 0 && static_cast<size_t>(count) < sizeof(status));
+assert(std::strstr(status, "\"channel\":\"stable\""));
+for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1 && !ota::pending.load() && !barrier_held);
+
 reset();
 source_proof();
 observation.counters.crc_errors = 1;
@@ -156,7 +187,7 @@ try {
 assert(restarts == 1);
 hcp_ulp_ota_watermarks.upload = {}; // Compatible with a zero-CRC legacy sender.
 candidate_boot();
-assert(ota::approved_boot&& ota::pending.load() && ota::require_protocol && barrier_held);
+assert(ota::pending.load() && ota::approved_boot && ota::require_protocol && barrier_held);
 assert(hcp_ulp_flash_receipt.elf[0] == 0x11 &&
        hcp_ulp_update_receipt.state == ulp::continuation::Probation);
 supervision_ok = false;
@@ -222,7 +253,7 @@ for (unsigned scenario = 0; scenario < 3; ++scenario) {
     reset(true);
     running    = &part1;
     boot_state = ESP_OTA_IMG_PENDING_VERIFY;
-    std::memcpy(description.version, "0.2.21-dev", 11);
+    std::memcpy(description.version, "0.2.21-dev", sizeof("0.2.21-dev"));
     std::memset(description.app_elf_sha256, 0x22, 32);
     live_ulp(scenario == 2 ? 1 : 2, 2000);
     ota::initialize();

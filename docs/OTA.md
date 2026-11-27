@@ -1,4 +1,4 @@
-# Signed development OTA
+# Signed OTA over LAN
 
 Check `GET /ota/status` before building for a live device. It reports
 `development_ota`, `update_blocked`, `busy` and `pending_verify`. The
@@ -19,9 +19,11 @@ python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/example
 in `X-Setup-Token`, the device's HTTP origin in `Origin`,
 `X-Confirm-OTA: UPDATE` and `X-OTA-Mode: development`. The version must be
 strictly newer and the profile and transport must match. Use the deployment
-client for ULP bundles. UART requires a fresh drive pause receipt. ULP requires
-current-lifetime restart and scratch-flash evidence, live bus continuity and a
-matching signed resident contract.
+client for ULP bundles. The public bootstrap build `0.7.58-dev` admits
+a newer signed stable image with the same profile and transport. Stable
+firmware rejects development images. UART requires a fresh drive pause receipt.
+ULP requires current-lifetime restart and scratch-flash evidence, live bus
+continuity and a matching signed resident contract.
 
 During upload, reboot and probation the HCP owner processes neutral replies
 with motion inhibited. Signature verification precedes boot selection. The

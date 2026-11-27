@@ -286,11 +286,14 @@ void initialize() {
         return;
     }
 #endif
-    legacy_bench_boot = ticket.magic == 0x534D4F54;
-    approved_boot     = pending.load() && (legacy_bench_boot || ticket.magic == 0x534D4456) &&
-                    version(esp_app_get_description()->version).valid &&
-                    ticket.check == ticket_crc() &&
-                    std::memcmp(ticket.elf, esp_app_get_description()->app_elf_sha256, 32) == 0;
+    const auto running_version = version(esp_app_get_description()->version);
+    legacy_bench_boot          = ticket.magic == 0x534D4F54;
+    approved_boot =
+        pending.load() && (legacy_bench_boot || ticket.magic == 0x534D4456) &&
+        running_version.valid &&
+        (!legacy_bench_boot || running_version.channel == ReleaseChannel::Development) &&
+        ticket.check == ticket_crc() &&
+        std::memcmp(ticket.elf, esp_app_get_description()->app_elf_sha256, 32) == 0;
 #ifdef SUPRAMATIC_HCP_ULP
     approved_boot = approved_boot && !legacy_bench_boot && ulp_update::boot_authorized();
     if (pending.load() && (!acquire_update_inhibit() || !ulp_update::held())) approved_boot = false;
@@ -322,7 +325,7 @@ void initialize() {
     retain_attempt();
     probation.started_ms = now_ms();
     phase.store(Phase::Probation);
-    note(approved_boot ? "development image probation" : "no approved probation mode");
+    note(approved_boot ? "signed image probation" : "no approved probation mode");
     esp_timer_create_args_t args{};
     args.callback = probation_deadline;
     args.name     = "ota_guard";
@@ -500,7 +503,7 @@ void poll() {
 #endif
             boot_ok.store(true);
             phase.store(Phase::Confirmed);
-            note("development image confirmed");
+            note("signed image confirmed");
             diagnostics::print("OTA probation=confirmed mode=development\n");
         }
     }
@@ -563,6 +566,9 @@ int build_status_json(char* body, size_t cap) {
     const auto* boot    = esp_ota_get_boot_partition();
     const char* blocked = admission_block();
     const auto  pause   = read_hcp_observation().transport.pause;
+    const char* channel =
+        version(esp_app_get_description()->version).channel == ReleaseChannel::Stable ? "stable"
+                                                                                      : "dev";
 #ifdef SUPRAMATIC_HCP_ULP
     char      continuation[320]{};
     const int n = ulp_update::status_json(continuation, sizeof(continuation));
@@ -571,7 +577,7 @@ int build_status_json(char* body, size_t cap) {
     return std::snprintf(
         body, cap,
         "{\"phase\":\"%s\",\"busy\":%s,\"pending_verify\":%s,\"received\":%u,\"total\":%u,\"slot\":"
-        "\"%s\",\"boot_slot\":\"%s\",\"boot_confirmed\":%s,\"channel\":\"dev\",\"bench_only\":"
+        "\"%s\",\"boot_slot\":\"%s\",\"boot_confirmed\":%s,\"channel\":\"%s\",\"bench_only\":"
         "false,"
         "\"development_ota\":%s,\"update_blocked\":\"%s\","
 #ifdef SUPRAMATIC_HCP_ULP
@@ -589,7 +595,7 @@ int build_status_json(char* body, size_t cap) {
         phase_name(phase.load()), busy() ? "true" : "false", pending.load() ? "true" : "false",
         static_cast<unsigned>(received.load()), static_cast<unsigned>(total.load()),
         running ? running->label : "unknown", boot ? boot->label : "unknown",
-        boot_ok.load() && !pending.load() && same_slot(running, boot) ? "true" : "false",
+        boot_ok.load() && !pending.load() && same_slot(running, boot) ? "true" : "false", channel,
         blocked ? "false" : "true", blocked ? blocked : "",
 #ifdef SUPRAMATIC_HCP_ULP
         continuation,
@@ -676,7 +682,7 @@ int probe_ulp_restart(httpd_req_t* req, const char* session, Authorized authoriz
         nonce = (nonce << 4U) | static_cast<uint32_t>(n);
     }
     if (!nonce || !version(esp_app_get_description()->version).valid)
-        return respond(req, 400, "Nonzero nonce and dev-channel image required");
+        return respond(req, 400, "Nonzero nonce and valid firmware version required");
     if (!boot_ok.load() || busy() || !try_management())
         return respond(req, 409, "Update or management busy");
     const auto before   = read_hcp_observation();
@@ -743,7 +749,7 @@ int probe_ulp_flash(httpd_req_t* req, const char* session, Authorized authorized
         nonce = (nonce << 4U) | static_cast<uint32_t>(n);
     }
     if (!nonce || !version(esp_app_get_description()->version).valid)
-        return respond(req, 400, "Nonzero nonce and dev-channel image required");
+        return respond(req, 400, "Nonzero nonce and valid firmware version required");
     if (!boot_ok.load() || busy() ||
         !ulp::restart_valid(previous_restart, esp_app_get_description()->app_elf_sha256) ||
         !try_management())
@@ -947,12 +953,14 @@ int upload(httpd_req_t* req, const char* session, Authorized authorized) {
     };
     uint8_t prefix[app_prefix_bytes]{};
     if (!read(prefix, sizeof(prefix))) return reject(receive_error);
-    if (const auto* why = check_prefix(prefix, sizeof(prefix), esp_app_get_description()->version
+    if (const auto* why =
+            check_prefix(prefix, sizeof(prefix), esp_app_get_description()->version,
+                         legacy ? UploadMode::DisconnectedBench : UploadMode::Development
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
-                                       ,
-                                       reinterpret_cast<const uint8_t*>(&ulp::active_contract())
+                         ,
+                         reinterpret_cast<const uint8_t*>(&ulp::active_contract())
 #endif
-                                           ))
+                             ))
         return reject(why);
 #ifdef SUPRAMATIC_HCP_ULP
     // Separate retained-owner proof: no drive pause acknowledgement is invented.
@@ -1017,11 +1025,11 @@ int upload(httpd_req_t* req, const char* session, Authorized authorized) {
     image_sha[64] = 0;
     portEXIT_CRITICAL(&mux);
     mbedtls_sha256_free(&hash);
-    note("verified; restarting into development probation");
+    note("verified; restarting into OTA probation");
     phase.store(Phase::Rebooting);
     reboot_at.store(now_ms() + 1500);
     diagnostics::print("OTA upload=verified bytes=%u next=%s\n",
                        static_cast<unsigned>(received.load()), next->label);
-    return respond(req, 202, "Verified; restarting into development probation");
+    return respond(req, 202, "Verified; restarting into OTA probation");
 }
 } // namespace supramatic::ota

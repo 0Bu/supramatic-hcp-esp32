@@ -71,14 +71,18 @@ static_assert(sizeof(Descriptor) == 224);
 #else
 static_assert(sizeof(Descriptor) == 96);
 #endif
+enum class ReleaseChannel : uint8_t { Development, Stable };
 struct Version {
     std::array<uint16_t, 3> part{};
     bool                    valid{};
+    ReleaseChannel          channel{};
 };
 inline Version version(std::string_view text) {
     Version out;
-    if (text.size() <= 4 || text.substr(text.size() - 4) != "-dev") return out;
-    text.remove_suffix(4);
+    if (text.size() >= 4 && text.substr(text.size() - 4) == "-dev")
+        text.remove_suffix(4);
+    else
+        out.channel = ReleaseChannel::Stable;
     for (size_t i = 0; i < 3; ++i) {
         const auto dot = text.find('.');
         const auto n   = i == 2 ? text.size() : dot;
@@ -102,7 +106,9 @@ inline std::string_view field(const uint8_t* p, size_t n) {
     const auto* end = static_cast<const uint8_t*>(std::memchr(p, 0, n));
     return end ? std::string_view(reinterpret_cast<const char*>(p), end - p) : std::string_view{};
 }
-inline const char* check_prefix(const uint8_t* data, size_t bytes, std::string_view running
+enum class UploadMode : uint8_t { Development, DisconnectedBench };
+inline const char* check_prefix(const uint8_t* data, size_t bytes, std::string_view running,
+                                UploadMode mode = UploadMode::Development
 #ifdef SUPRAMATIC_HCP_ULP
                                 ,
                                 const uint8_t* verified_resident = nullptr
@@ -112,7 +118,19 @@ inline const char* check_prefix(const uint8_t* data, size_t bytes, std::string_v
         data[32] != 0x32 || data[33] != 0x54 || data[34] != 0xcd || data[35] != 0xab)
         return "Invalid ESP32-S3 application";
     if (field(data + 0x50, 32) != "supramatic-hcp-esp32") return "Foreign project";
-    const Identity expected{};
+    const auto candidate = version(field(data + 0x30, 32)), current = version(running);
+    if (!candidate.valid || !current.valid || candidate.part <= current.part)
+        return "Version must be newer";
+    if (candidate.channel == ReleaseChannel::Development &&
+        current.channel == ReleaseChannel::Stable)
+        return "Stable firmware requires a stable update";
+    if (mode == UploadMode::DisconnectedBench && candidate.channel == ReleaseChannel::Stable)
+        return "Stable updates require explicit development update mode";
+    Identity expected{};
+    if (candidate.channel == ReleaseChannel::Stable) {
+        const char stable[sizeof(expected.channel)] = "stable";
+        std::memcpy(expected.channel, stable, sizeof(stable));
+    }
     if (std::memcmp(data + 288, &expected, sizeof(expected)) != 0)
         return "Wrong board, channel or OTA schema";
     const Capabilities features{};
@@ -126,9 +144,6 @@ inline const char* check_prefix(const uint8_t* data, size_t bytes, std::string_v
                     sizeof(expected_ulp)) != 0)
         return "Wrong ULP binary or mailbox ABI";
 #endif
-    const auto candidate = version(field(data + 0x30, 32)), current = version(running);
-    if (!candidate.valid || !current.valid || candidate.part <= current.part)
-        return "Version must be newer on the dev channel";
     return nullptr;
 }
 struct Health {

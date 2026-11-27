@@ -16,10 +16,17 @@ int main() {
     transfer.progress_ms = 300000;
     assert(transfer.failure(301000));
     assert(transfer.failure(999));
-    for (const auto* text : {"0.2.20-dev", "1.0.0-dev", "65535.65535.65535-dev"})
-        assert(version(text).valid);
-    for (const auto* text : {"0.2.20", "00.2.20-dev", "0.2.20-dev-more", "0.2.65536-dev",
-                             "0..2-dev", "0.2.3.4-dev", "-1.2.3-dev", "0.2.3-dev\n"})
+    for (const auto* text : {"0.2.20-dev", "1.0.0-dev", "65535.65535.65535-dev"}) {
+        const auto parsed = version(text);
+        assert(parsed.valid && parsed.channel == ReleaseChannel::Development);
+    }
+    for (const auto* text : {"0.2.20", "1.0.0", "65535.65535.65535"}) {
+        const auto parsed = version(text);
+        assert(parsed.valid && parsed.channel == ReleaseChannel::Stable);
+    }
+    for (const auto* text :
+         {"00.2.20-dev", "0.2.20-dev-more", "0.2.65536-dev", "0.2.65536", "0..2-dev", "0.2.3.4-dev",
+          "-1.2.3-dev", "0.2.3-dev\n", "0.02.3", "0.2.3+build", "0.2.3-rc.1", "0.2.3\n"})
         assert(!version(text).valid);
     uint8_t image[app_prefix_bytes]{};
     image[0]  = 0xe9;
@@ -53,9 +60,9 @@ int main() {
     selected[32] ^= 1;
     // A bridge admits only its independently verified active resident. The
     // compiled cold fallback is no substitute for that live kernel identity.
-    assert(check_prefix(image, sizeof(image), "0.2.20-dev", selected));
+    assert(check_prefix(image, sizeof(image), "0.2.20-dev", UploadMode::Development, selected));
     image[384 + 32] ^= 1;
-    assert(!check_prefix(image, sizeof(image), "0.2.20-dev", selected));
+    assert(!check_prefix(image, sizeof(image), "0.2.20-dev", UploadMode::Development, selected));
     assert(check_prefix(image, sizeof(image), "0.2.20-dev"));
     image[384 + 32] ^= 1;
     for (size_t offset = 384; offset < 512; ++offset) {
@@ -67,6 +74,34 @@ int main() {
     assert(check_prefix(image, sizeof(image), "0.2.20-dev"));
     image[340] = 1;
 #endif
+    // A release channel is bound to the version and the complete signed descriptor.
+    std::memcpy(image + 0x30, "0.2.21", sizeof("0.2.21"));
+    assert(check_prefix(image, sizeof(image), "0.2.20-dev")); // Stable version with dev descriptor.
+    const char stable_channel[sizeof(descriptor.identity.channel)] = "stable";
+    std::memcpy(descriptor.identity.channel, stable_channel, sizeof(stable_channel));
+    std::memcpy(image + 288, &descriptor, sizeof(descriptor));
+    assert(!check_prefix(image, sizeof(image), "0.2.20-dev"));
+    assert(!check_prefix(image, sizeof(image), "0.2.20"));
+    assert(check_prefix(image, sizeof(image), "0.2.21-dev"));
+    assert(check_prefix(image, sizeof(image), "0.2.21"));
+    assert(check_prefix(image, sizeof(image), "0.2.22"));
+    assert(check_prefix(image, sizeof(image), "0.2.20-dev", UploadMode::DisconnectedBench));
+    image[335] ^= 1; // Stable descriptor padding remains part of the identity.
+    assert(check_prefix(image, sizeof(image), "0.2.20-dev"));
+    image[335] ^= 1;
+#ifdef SUPRAMATIC_HCP_ULP
+    assert(check_prefix(image, sizeof(image), "0.2.20-dev", UploadMode::Development, selected));
+    image[384 + 32] ^= 1;
+    assert(!check_prefix(image, sizeof(image), "0.2.20-dev", UploadMode::Development, selected));
+    assert(check_prefix(image, sizeof(image), "0.2.20-dev"));
+    image[384 + 32] ^= 1;
+#endif
+    std::memcpy(image + 0x30, "0.2.21-dev", sizeof("0.2.21-dev"));
+    assert(check_prefix(image, sizeof(image), "0.2.20-dev")); // Dev version with stable descriptor.
+    const Descriptor development{};
+    std::memcpy(image + 288, &development, sizeof(development));
+    assert(check_prefix(image, sizeof(image), "0.2.20")); // No stable-to-dev channel downgrade.
+    assert(!check_prefix(image, sizeof(image), "0.2.20-dev", UploadMode::DisconnectedBench));
     Health            health{1000, true, true, false, false, 180000, 131072, 8000};
     GarageObservation bus{};
     bus.responder_ready  = true;
