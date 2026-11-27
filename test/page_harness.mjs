@@ -46,7 +46,19 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
     }
     return elements.get(id);
   };
-  document = { hidden: false, activeElement: null, getElementById: element,
+  document = { hidden: false, activeElement: null, documentElement: { lang: '' }, getElementById: element,
+    querySelectorAll(selector) {
+      const datasetKey = { '[data-i18n]': 'i18n', '[data-i18n-aria-label]': 'i18nAriaLabel' }[selector];
+      assert.ok(datasetKey, `Unsupported selector ${selector}`);
+      const attribute = selector.slice(1, -1);
+      const tags = html.matchAll(new RegExp(`<\\w+\\s([^>]*\\s?${attribute}="([^"]+)"[^>]*)>`, 'g'));
+      return Array.from(tags, ([, attributes, value]) => {
+        const id = attributes.match(/\bid="([^"]+)"/)?.[1];
+        const label = id ? element(id) : { setAttribute() {} };
+        label.dataset = { ...label.dataset, [datasetKey]: value };
+        return label;
+      });
+    },
     addEventListener(event, fn) { listeners.set('document:' + event, fn); } };
   const context = {
     document,

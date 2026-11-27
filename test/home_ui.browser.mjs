@@ -6,12 +6,114 @@ const {chromium,webkit}=await import(process.env.SUPRAMATIC_PLAYWRIGHT_MODULE||'
 const html=await fs.readFile(new URL('../main/www/ui.html',import.meta.url),'utf8');
 const installer=new URL('../installer/',import.meta.url);
 const output=new URL('../.cache/ui-followup/',import.meta.url);
+const diagnosisReport={
+ schema:1,version:'0.7.57-dev',board:'atoms3_lite_a131',elf_sha256:'a'.repeat(64),reset_reason:'power_on',
+ hcp:{connected:true,contact_age_ms:30,last_transfer:{prefix:'private-frame'}},
+ heap:{free_internal:80000,largest_internal:32000},crash:{status:'valid',build_match:'matching'},
+ monitoring:{heap:{history:{bucket_seconds:300,first_bucket:0,samples:[[80000,32000],null,[70000,31000]]}}},
+ log:{entries:[{text:'private diagnostic value'}]}
+};
+
+async function checkBrowserLanguages(browser,engine){
+ const messages={
+  en:{door:'Open garage door',light:'Light',lightOff:'Off',wifi:'Wi-Fi',diagnosis:'Diagnostics',
+   bus:'Fresh bus contact',ready:'Ready',report:'Support report',save:'Save',
+   ipv4:'Enter a valid IPv4 address.',busy:'Device is busy. Try again.',
+   offline:'Cannot reach device',connection:'Connection lost. Checking again.'},
+  de:{door:'Garagentor öffnen',light:'Licht',lightOff:'Aus',wifi:'WLAN',diagnosis:'Diagnose',
+   bus:'Frischer Buskontakt',ready:'Bereit',report:'Supportbericht',save:'Speichern',
+   ipv4:'Gültige IPv4-Adresse eingeben.',busy:'Gerät ist beschäftigt. Erneut versuchen.',
+   offline:'Nicht erreichbar'}
+ };
+ for(const {locale,languages,language,checkDetails} of [
+  {locale:'en-GB',language:'en',checkDetails:true},
+  {locale:'fr-FR',languages:['fr-FR','de-AT','en-GB'],language:'de',checkDetails:true},
+  {locale:'fr-FR',languages:['fr-FR','en-GB','de-AT'],language:'en'},
+  {locale:'fr-FR',languages:['fr-FR','it-IT'],language:'en'}
+ ]){
+  const context=await browser.newContext({locale,viewport:{width:390,height:844}});
+  try{
+   const page=await context.newPage();
+   if(languages)await page.addInitScript(values=>{
+    Object.defineProperty(navigator,'languages',{get:()=>values});
+   },languages);
+   const errors=[],posts=[],unexpected=[];
+   let offline=false;
+   page.on('pageerror',error=>errors.push(error.message));
+   await page.route('**/*',route=>{
+    const request=route.request(),url=new URL(request.url());
+    assert.equal(url.origin,'http://supramatic.test');
+    const path=url.pathname;
+    if(request.method()==='POST'&&path==='/syslog'){
+     posts.push(Object.fromEntries(new URLSearchParams(request.postData())));
+     return route.fulfill({status:503,json:{ok:false,message:'Management busy'}});
+    }
+    if(path==='/')return route.fulfill({contentType:'text/html',body:html});
+    if(path==='/status'){
+     if(offline)return route.abort();
+     return route.fulfill({json:{connected:true,pending:false,storage_error:false,hap_ready:true,
+      paired_controllers:2,ip:'192.0.2.7',version:'0.7.33-dev',hcp_ready:true,bus_seen:true,matter:'active',
+      network:{ssid:'Garage <Lab>',standard:'Wi-Fi 4',rssi:-63},
+      door:{state:'closed',position_200:0,light:false,error:false,age_ms:30,light_revision:'4'}}});
+    }
+    if(path==='/session')return route.fulfill({json:{token:'a'.repeat(32)}});
+    if(path==='/syslog')return route.fulfill({json:{server:'192.0.2.8',port:514,state:'sending'}});
+    if(path==='/diagnostics')return route.fulfill({json:diagnosisReport});
+    unexpected.push(path);return route.abort();
+   });
+   await page.goto('http://supramatic.test/');
+   const expected=messages[language];
+   assert.equal((await page.locator('html').getAttribute('lang')).split('-')[0],language);
+   await page.getByRole('button',{name:expected.door,exact:true}).waitFor();
+   await page.getByRole('button',{name:expected.light,exact:true}).waitFor();
+   await page.getByRole('button',{name:expected.wifi,exact:true}).waitFor();
+   assert.equal(await page.locator('#lightState').textContent(),expected.lightOff);
+   const diagnosis=page.getByRole('button',{name:expected.diagnosis,exact:true});
+   await diagnosis.waitFor();
+   if(checkDetails){
+    await diagnosis.click();
+    await page.waitForFunction(value=>document.getElementById('diagnosisHcp').textContent===value,expected.bus);
+    assert.equal(await page.locator('#diagnosisHomeKit').textContent(),expected.ready);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.locator('#supportDetails summary').click();
+    const report=await page.locator('#supportPreview').inputValue();
+    assert.ok(report.includes(expected.report));
+    assert.match(report,/Firmware: 0\.7\.57-dev/);
+    assert.match(report,/Build \(ELF SHA-256\): a{64}/);
+    assert.doesNotMatch(report,/private|Garage <Lab>|192\.0\.2\.7/);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button',{name:'Syslog',exact:true}).click();
+    const target=page.locator('#syslogTarget');
+    const save=page.getByRole('button',{name:expected.save,exact:true});
+    await target.fill('256.0.2.8');
+    await save.click();
+    assert.equal(await page.locator('#popupMessage').textContent(),expected.ipv4);
+    assert.equal(await target.getAttribute('aria-invalid'),'true');
+    assert.deepEqual(posts,[]);
+    await target.fill('192.0.2.9:1514');
+    await save.click();
+    await page.waitForFunction(value=>document.getElementById('popupMessage').textContent===value,expected.busy);
+    assert.deepEqual(posts,[{server:'192.0.2.9',port:'1514',confirm:'SYSLOG',token:'a'.repeat(32)}]);
+    await page.keyboard.press('Escape');
+    offline=true;
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await page.waitForFunction(value=>document.getElementById('wifi').textContent===value,expected.offline);
+    if(expected.connection)assert.equal(await page.locator('#message').textContent(),expected.connection);
+   }
+   assert.deepEqual(errors,[]);
+   assert.deepEqual(unexpected,[]);
+  }finally{await context.close();}
+ }
+ console.log(`${engine}: browser language preference, regional fallback, localized controls, diagnostics and errors passed`);
+}
+
 await fs.mkdir(output,{recursive:true});
 for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
  const browser=await type.launch({headless:true});
  try{
+  await checkBrowserLanguages(browser,engine);
   for(const [width,height,scheme] of [[390,844,'light'],[390,844,'dark'],[1280,1000,'light']]){
-   const context=await browser.newContext({viewport:{width,height},colorScheme:scheme,reducedMotion:'reduce'});
+   const context=await browser.newContext({locale:'de-DE',viewport:{width,height},colorScheme:scheme,reducedMotion:'reduce'});
    const page=await context.newPage();
    const errors=[],posts=[],unexpected=[];
    page.on('pageerror',e=>errors.push(e.message));
@@ -47,13 +149,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     if(url.pathname==='/pairing')return route.fulfill({json:{paired:0,code:'111-22-333',payload:'X-HM://0023ISYWYABCD'}});
     if(url.pathname==='/matter/pairing')return route.fulfill({json:{code:'3497-283-9124',payload:'MT:Y.K9042C00KA0648G00'}});
     if(url.pathname==='/syslog')return route.fulfill({json:{server:'192.0.2.8',port:514,state:'sending',sent:5,dropped:0}});
-    if(url.pathname==='/diagnostics')return route.fulfill({json:{
-     schema:1,version:'0.7.57-dev',board:'atoms3_lite_a131',elf_sha256:'a'.repeat(64),reset_reason:'power_on',
-     hcp:{connected:true,contact_age_ms:30,last_transfer:{prefix:'private-frame'}},
-     heap:{free_internal:80000,largest_internal:32000},crash:{status:'valid',build_match:'matching'},
-     monitoring:{heap:{history:{bucket_seconds:300,first_bucket:0,samples:[[80000,32000],null,[70000,31000]]}}},
-     log:{entries:[{text:'private diagnostic value'}]}
-    }});
+    if(url.pathname==='/diagnostics')return route.fulfill({json:diagnosisReport});
     unexpected.push(url.pathname);return route.abort();
    });
    await page.goto('http://supramatic.test/');
@@ -128,8 +224,9 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    assert.equal(new URLSearchParams(posts.at(-1).body).get('command'),'stop');
    assert.match(await page.locator('#message').textContent(),/Rückmeldung offen/);
    door={...door,state:'stopped',position_200:100,command_receipt:{revision:7,command:'stop',state:'target_observed'}};
-   await page.waitForFunction(()=>document.getElementById('doorSlats').style.getPropertyValue('--lift')==='-60px');
-   assert.equal(await page.locator('#message').textContent(),'Stillstand beobachtet.');
+   // The receipt becomes visible only after the session check following the status read.
+   await page.waitForFunction(()=>document.getElementById('doorSlats').style.getPropertyValue('--lift')==='-60px'&&
+    document.getElementById('message').textContent==='Stillstand beobachtet.');
    assert.equal(await art.getAttribute('aria-label'),'Garagentor schließen');
    assert.equal(await page.evaluate(()=>window.savedSlats===document.getElementById('doorSlats')),true);
    assert.equal(await page.locator('#lightState').textContent(),'An');

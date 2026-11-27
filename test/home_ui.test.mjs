@@ -21,7 +21,9 @@ const pairing = { paired: 0, code: '111-22-333', payload: 'X-HM://0023ISYWYABCD'
 const syslogStatus = {server:'192.0.2.8',port:1514,state:'sending',sent:12,dropped:2,storage_error:false};
 const defaultResponse = path => ok(path === '/status' ? { ...status } :
   path === '/session' ? { token: tokenA } : path === '/syslog' ? { ...syslogStatus } : { ...pairing });
-const loadUi = (handler, globals = { qrcode }) => loadPage('ui.html', defaultResponse, handler, globals);
+const loadUi = (handler, globals = { qrcode }) => loadPage('ui.html', defaultResponse, handler, {
+  ...globals, navigator: { languages: ['de-DE'], ...globals.navigator }
+});
 const pairingPaths = ui => ui.paths().filter(path => path !== '/syslog');
 
 const loadSyslogUi = (post = () => ok({ok:true})) => loadUi((path,options,fallback)=>{
@@ -77,11 +79,12 @@ test('a lost Syslog save response retains the draft and never replays the change
   assert.match(ui.element('popupMessage').textContent,/nicht automatisch wiederholt/);
 });
 test('a Syslog persistence failure preserves the draft and exposes the failure',async()=>{
-  const ui=loadSyslogUi(()=>rejected(503,'Syslog persistence failed'));await settle();
+  const ui=loadSyslogUi(()=>rejected(503,'Syslog persistence failed; refresh status'));await settle();
   await ui.fire('settingSyslog:click');
   ui.element('syslogTarget').value='192.0.2.9:514';await ui.fire('syslogTarget:input');
   await ui.fire('syslogForm:submit');
-  assert.equal(ui.posts().length,1);assert.match(ui.element('popupMessage').textContent,/Syslog persistence failed/);
+  assert.equal(ui.posts().length,1);
+  assert.equal(ui.element('popupMessage').textContent,'Die Syslog-Einstellungen konnten nicht gespeichert werden. Prüfe den Status.');
   assert.equal(ui.element('syslogTarget').value,'192.0.2.9:514');
 });
 
