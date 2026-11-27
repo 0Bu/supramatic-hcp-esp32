@@ -98,7 +98,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.4
+    version: 5.5.5
 direct_dependencies:
 - espressif/cjson
 - espressif/esp_delta_ota
@@ -109,6 +109,6 @@ direct_dependencies:
 - espressif/libsodium
 - espressif/mdns
 - idf
-manifest_hash: e46c9ee82c7c40f53b0f6dc70715c4b71839356b5a35383f31917c1d0b576dd1
+manifest_hash: cc3d5ee7062a0fb37216731018c24fbb961671ee344711b85c934700cbb31b7f
 target: esp32s3
 version: 2.0.0
