@@ -57,6 +57,8 @@
 namespace supramatic::setup {
 namespace {
 Config                config;
+DoorCardName          door_name;
+bool                  door_name_loaded{};
 bool                  storage_fault{}, initialized{}, http_failed{};
 bool                  reset_pending{};
 bool                  homekit_read_confirmed{}, homekit_restored{};
@@ -85,6 +87,7 @@ struct Request {
     uint32_t       sequence{};
     FormAction     action{};
     syslog::Config syslog_target;
+    DoorCardName   door_name;
     char           token[33]{};
 };
 struct Result {
@@ -140,6 +143,7 @@ struct View {
     uint32_t           free_internal{}, largest_internal{};
     char               lan_token[33]{}, code[9]{}, setup_id[5]{}, ip[16]{};
     char               hostname[72]{};
+    DoorCardName       door_name;
     const char*        operation    = "idle";
     const char*        matter       = "disabled";
     const char*        matter_fault = "none";
@@ -402,6 +406,7 @@ void publish_view() {
     view.homekit_restored    = view.paired != 0 && homekit_restored;
     view.uptime              = now_ms();
     view.operation           = operation;
+    view.door_name           = door_name;
     view.matter              = matter_setup::state();
     view.matter_fault        = matter_setup::error_reason();
     view.matter_fault_code   = matter_setup::error_code();
@@ -581,7 +586,7 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
     const auto now = now_ms();
     if (now < view.uptime || now - view.uptime > lan_session_max_age_ms)
         return error(req, 503, "Device status unavailable");
-    char body[1664]{}, rssi[12]{};
+    char body[1792]{}, rssi[12]{};
     if (view.network.associated && view.network.channel)
         std::snprintf(rssi, sizeof(rssi), "%d", view.network.rssi);
     else
@@ -591,6 +596,9 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
     const int ssid_len = mcp::emit_json_string(ssid, sizeof(ssid), view.network.ssid);
     if (!view.connected || ssid_len < 0 || !json::json_syntax_valid(ssid, ssid_len))
         std::strcpy(ssid, "null");
+    char name_json[2 * door_name_max_bytes + 3]{};
+    if (mcp::emit_json_string(name_json, sizeof(name_json), view.door_name.data()) < 0)
+        return error(req, 503, "Status response exceeds buffer");
     char door_pos[16]{}, door_light[16]{}, door_age[32]{}, door_receipt[96] = "null";
     if (view.door_position >= 0)
         std::snprintf(door_pos, sizeof(door_pos), "%d", view.door_position);
@@ -629,7 +637,7 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
 #endif
         "\"matter\":\"%s\",\"matter_commissioned\":%s,\"matter_window_open\":%s,"
         "\"matter_fault\":\"%s\",\"matter_fault_code\":%u,"
-        "\"door\":{\"state\":\"%s\",\"position_200\":%s,\"light\":%s,"
+        "\"door_name\":%s,\"door\":{\"state\":\"%s\",\"position_200\":%s,\"light\":%s,"
         "\"light_pending\":%s,\"light_target\":%s,\"light_revision\":\"%llu\",\"error\":%s,\"age_"
         "ms\":%s,\"command_receipt\":%s},"
         "\"network\":{\"associated\":%s,\"rssi\":%s,\"channel\":%u,\"ssid\":%s,\"standard\":\"%s\","
@@ -645,8 +653,8 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
         esp_app_get_description()->version, board::name, board::setup_button, view.hostname,
         view.matter, view.matter_commissioned ? "true" : "false",
         view.matter_window_open ? "true" : "false", view.matter_fault,
-        static_cast<unsigned>(view.matter_fault_code), view.door_state, door_pos, door_light,
-        view.door_light_control.pending ? "true" : "false",
+        static_cast<unsigned>(view.matter_fault_code), name_json, view.door_state, door_pos,
+        door_light, view.door_light_control.pending ? "true" : "false",
         view.door_light_control.pending ? (view.door_light_control.target ? "true" : "false")
                                         : "null",
         static_cast<unsigned long long>(view.door_light_control.revision),
@@ -868,12 +876,14 @@ esp_err_t handle(httpd_req_t* req) {
         }
         const bool unpair        = std::strcmp(req->uri, "/unpair") == 0;
         const bool logging       = std::strcmp(req->uri, "/syslog") == 0;
+        const bool naming        = std::strcmp(req->uri, "/door-name") == 0;
         const bool matter_unpair = std::strcmp(req->uri, "/matter/unpair") == 0;
         const bool matter_open   = std::strcmp(req->uri, "/matter/open") == 0;
-        if (!unpair && !logging && !matter_unpair && !matter_open &&
+        if (!unpair && !logging && !naming && !matter_unpair && !matter_open &&
             std::strcmp(req->uri, "/pairing-code") != 0)
             return error(req, 404, "Not found");
-        const FormAction action = logging         ? FormAction::Syslog
+        const FormAction action = naming          ? FormAction::DoorName
+                                  : logging       ? FormAction::Syslog
                                   : unpair        ? FormAction::Unpair
                                   : matter_unpair ? FormAction::MatterUnpair
                                   : matter_open   ? FormAction::MatterOpen
@@ -900,7 +910,7 @@ esp_err_t handle(httpd_req_t* req) {
             [&] { return deadline.expired() || now_ms() - started >= 3000; });
         Form form{};
         if (got < 0 || !parse_form(std::string_view(body, static_cast<size_t>(got)), form))
-            return error(req, 400, "Invalid form");
+            return error(req, 400, naming ? "Invalid garage card name" : "Invalid form");
         if (!form.has(Field::Token) || !token_equal(view.lan_token, form.token))
             return error(req, 403, "Invalid session token");
         if (!form.has(Field::Confirm) || std::strcmp(form.confirm, form_confirmation(action)) != 0)
@@ -911,6 +921,7 @@ esp_err_t handle(httpd_req_t* req) {
         request.sequence = ++sequence;
         request.action   = action;
         std::memcpy(request.token, form.token, sizeof(request.token));
+        request.door_name = form.name;
         if (logging && !syslog::parse_config(form.server, form.port, request.syslog_target))
             return error(req, 400, "Expected IPv4 server and UDP port 1-65535");
 
@@ -941,6 +952,18 @@ Result execute(const Request& request) {
     if (!token_equal(lan_token, request.token))
         return {request.sequence, 403, "Home-network session expired"};
     if (!hap_backend::ready()) return {request.sequence, 503, "HomeKit is not ready"};
+    if (request.action == FormAction::DoorName) {
+        if (!door_name_loaded || request.door_name != door_name) {
+            if (save_door_name(request.door_name) != ESP_OK) {
+                door_name_loaded = load_door_name(door_name) == ESP_OK;
+                return {request.sequence, 503,
+                        "Garage card name persistence failed; refresh status"};
+            }
+            door_name        = request.door_name;
+            door_name_loaded = true;
+        }
+        return {request.sequence, 200, "Garage card name saved"};
+    }
     if (request.action == FormAction::Syslog) {
         if (!syslog::valid_config(request.syslog_target))
             return {request.sequence, 400, "Invalid Syslog target"};
@@ -1000,13 +1023,13 @@ bool start_http_server() {
         return false;
     httpd_config_t options   = HTTPD_DEFAULT_CONFIG();
     options.stack_size       = 14336; // measured RSA/streaming peak was 9988 bytes on the same SDK
-    options.max_uri_handlers = 22;
-#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
-    options.max_uri_handlers = 25;
-#elif defined(SUPRAMATIC_STABLE_OTA)
-    options.max_uri_handlers = 26;
-#elif defined(SUPRAMATIC_HCP_ULP)
     options.max_uri_handlers = 23;
+#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
+    options.max_uri_handlers = 26;
+#elif defined(SUPRAMATIC_STABLE_OTA)
+    options.max_uri_handlers = 27;
+#elif defined(SUPRAMATIC_HCP_ULP)
+    options.max_uri_handlers = 24;
 #endif
     options.lru_purge_enable  = true;
     options.recv_wait_timeout = 1; // keeps the three-second form-body deadline
@@ -1052,7 +1075,7 @@ bool start_http_server() {
         }
     }
     for (const char* uri : {"/pairing-code", "/unpair", "/matter/unpair", "/matter/open", "/ota",
-                            "/syslog", "/mcp", "/motion", "/ota/pause-probe"
+                            "/syslog", "/mcp", "/motion", "/ota/pause-probe", "/door-name"
 #ifdef SUPRAMATIC_STABLE_OTA
                             ,
                             "/ota/stable/check", "/ota/stable/install"
@@ -1104,6 +1127,11 @@ bool initialize() {
     bool missing{};
     if (load_config(config, missing) != ESP_OK) return false;
     syslog::initialize(); // Optional; a bad Syslog key never erases or blocks HomeKit storage.
+    const auto name_result = load_door_name(door_name);
+    door_name_loaded       = name_result == ESP_OK;
+    if (!door_name_loaded)
+        diagnostics::print("SETUP_CARD_NAME state=unavailable error=%s\n",
+                           esp_err_to_name(name_result));
     diagnostics::trace_memory("config_loaded");
     if (missing) {
         config = {};

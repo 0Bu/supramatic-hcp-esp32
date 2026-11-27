@@ -14,6 +14,7 @@ const tokenA = 'a'.repeat(32), tokenB = 'b'.repeat(32);
 const status = {
   connected: true, pending: false, storage_error: false, hap_ready: true, paired_controllers: 0,
   ip: '192.0.2.7', operation: 'idle', uptime_ms: 3_723_000, hcp_ready: true, bus_seen: true,
+  door_name: '',
   door: { state:'closed', position_200:0, light:false, error:false, age_ms:50 },
   version: 'test', board: 'atoms3_lite_a131', setup_button: 'G41'
 };
@@ -33,9 +34,9 @@ const accepted=()=>({...ok({}),status:202});
 function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=false,prepared=false,
                    changed=false,badScratch=false,lostRestart=false,lostInstall=false,badElf=false,
                    staleRestartProof=false,rollback=false,checkRejected,unrecorded=false,
-                   otherSession='',locale='en-US'}={}){
+                   holdInitialCheck=false,otherSession='',locale='en-US'}={}){
  let checks=0,restart=0,scratch=0,install=0,finalReads=0,nonce=0,testNow=0;
- let restartReads=0, lostBeforeAdmission=false, sourceReconciled=false;
+ let restartReads=0, lostBeforeAdmission=false, sourceReconciled=false, releaseCheck;
  const runningElf='f'.repeat(64);
  const legacySlot='ota_0',targetSlot='ota_1';
  const ui=loadUi((path,options,fallback)=>{
@@ -52,6 +53,7 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
     lostBeforeAdmission&&!sourceReconciled?'6'.repeat(64):updated&&!badElf?stableOffer.elf:runningElf});
   if(path===stableFeed+'/check'&&post){
    checks++;
+   if(holdInitialCheck&&checks===1)return new Promise(resolve=>{releaseCheck=()=>resolve(accepted());});
    return checkRejected?{ok:false,status:503,json:async()=>({reason:checkRejected})}:accepted();
   }
   if(path===stableFeed+'/status'&&lostBeforeAdmission&&checks===2)return ok({state:'idle',nonce:0});
@@ -88,20 +90,33 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
   return fallback(path);
  },{qrcode,navigator:{languages:[locale]},performance:{now:()=>testNow},
     crypto:{getRandomValues:array=>{array[0]=++nonce;return array;}}});
- return {...ui,advanceTime:ms=>{testNow+=ms;},confirmSource:()=>{sourceReconciled=true;}};
+ return {...ui,advanceTime:ms=>{testNow+=ms;},confirmSource:()=>{sourceReconciled=true;},
+  releaseCheck:()=>releaseCheck()};
 }
 const firmwarePosts=ui=>ui.posts().map(request=>request.path);
 async function settleFirmware(ui){
  for(let i=0;i<8;i++){await settle();await ui.expire(1500);}
 }
 
-test('stable version click checks read-only and exposes the localized offer',async()=>{
+test('stable version click shows a spinner, checks once and exposes the localized offer',async()=>{
  const dev=stableUi({enabled:false});
  await settle();
  assert.equal(dev.element('firmwareUpdate').hidden,true);
  assert.deepEqual(firmwarePosts(dev),[]);
- const ui=stableUi({locale:'de-DE'});
- await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ const ui=stableUi({locale:'de-DE',holdInitialCheck:true});
+ await settle();
+ ui.element('firmwareStatusToast').textContent='Die Firmware ist aktuell.';
+ await ui.fire('firmwareUpdate:click');
+ assert.equal(ui.element('firmwareStatusToast').textContent,'');
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(ui.element('firmwareUpdate').getAttribute('aria-busy'),'true');
+ assert.equal(ui.element('firmwareCheckSpinner').hidden,false);
+ assert.equal(ui.element('firmwareStatusToast').getAttribute('data-visible'),null);
+ await ui.fire('firmwareUpdate:click');
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+ ui.releaseCheck();await settleFirmware(ui);
+ assert.equal(ui.element('firmwareCheckSpinner').hidden,true);
+ assert.equal(ui.element('firmwareUpdate').getAttribute('aria-busy'),'false');
  assert.equal(ui.element('firmwareDialog').open,true);
  assert.equal(ui.element('firmwareTitle').textContent,'Firmware-Updates');
  assert.match(ui.element('firmwareStatus').textContent,/0\.7\.60 ist verfügbar/);
@@ -111,13 +126,41 @@ test('stable version click checks read-only and exposes the localized offer',asy
  assert.equal(ui.posts()[0].options.body,undefined);
 });
 
-test('typed update check refusals are localized before polling',async()=>{
+test('current firmware shows a short localized toast without opening a dialog',async()=>{
+ for(const [locale,expected] of [['en-US','Firmware is up to date.'],['de-DE','Die Firmware ist aktuell.']]){
+  const ui=stableUi({locale,offer:{state:'current'}});
+  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+  assert.equal(ui.element('firmwareDialog').open,false);
+  assert.equal(ui.element('firmwareCheckSpinner').hidden,true);
+  assert.equal(ui.element('firmwareUpdate').getAttribute('aria-busy'),'false');
+  assert.equal(ui.element('firmwareStatusToast').getAttribute('data-visible'),'true');
+  assert.equal(ui.element('firmwareStatusToast').textContent,expected);
+  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+  await ui.expire(3000);
+  assert.equal(ui.element('firmwareStatusToast').getAttribute('data-visible'),null);
+ }
+});
+
+test('typed update check refusals stay in the localized toast before polling',async()=>{
  const ui=stableUi({locale:'de-DE',checkRejected:'time_unavailable'});
  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(ui.element('firmwareCheckSpinner').hidden,true);
  assert.equal(ui.element('firmwareInstall').hidden,true);
- assert.equal(ui.element('firmwareStatus').textContent,'Die Gerätezeit ist noch nicht verfügbar.');
+ assert.equal(ui.element('firmwareStatusToast').getAttribute('data-visible'),'true');
+ assert.equal(ui.element('firmwareStatusToast').textContent,'Die Gerätezeit ist noch nicht verfügbar.');
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
  assert.ok(!ui.paths().includes(stableFeed+'/status'));
+});
+
+test('a non-newer offer is rejected in the toast and never opens the dialog',async()=>{
+ const ui=stableUi({offer:{...stableOffer,version:'0.7.59'}});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(ui.element('firmwareInstall').hidden,true);
+ assert.equal(ui.element('firmwareStatusToast').getAttribute('data-visible'),'true');
+ assert.equal(ui.element('firmwareStatusToast').textContent,'The device could not verify the release.');
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
 });
 
 test('install obtains restart and restored scratch proof with new session and observes final probation',async()=>{
@@ -434,10 +477,12 @@ test('status is rendered for everyone', async () => {
   assert.doesNotMatch(ui.html,/id="(?:settingBus|busPanel|uptime)"/);
 });
 
-test('the header follows the current address and links the exact release source', async () => {
+test('the card footer follows the current address and diagnostics links the exact release source', async () => {
   let next = status;
   const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...next }) : fallback(path));
   await settle();
+  assert.doesNotMatch(ui.html, /<header>|class="product-icon"|class="support-tools"/);
+  assert.match(ui.html, /<\/section>\s*<footer class="device-meta">\s*<button id="settingDiagnosis"[^>]*>supramatic-hcp-esp32<\/button>/);
   assert.equal(ui.element('deviceIp').textContent, status.ip);
   assert.equal(ui.element('firmwareSource').hidden, true);
   for (const [patch, shown] of [
@@ -449,6 +494,7 @@ test('the header follows the current address and links the exact release source'
     next = { ...status, version: '0.7.55-dev', ...patch };
     await ui.poll();
     assert.equal(ui.element('deviceIp').textContent, shown);
+    assert.equal(ui.element('deviceIpGroup').hidden, !shown);
     assert.equal(ui.element('version').textContent, '0.7.55-dev');
     assert.equal(ui.element('firmwareSource').getAttribute('href'),
       'https://0bu.github.io/supramatic-hcp-esp32/versions/0.7.55-dev/source.tar.gz');
@@ -458,6 +504,58 @@ test('the header follows the current address and links the exact release source'
   await ui.poll();
   assert.equal(ui.element('firmwareSource').getAttribute('href'), null);
   assert.equal(ui.element('firmwareSource').hidden, true);
+});
+
+test('the garage card name is saved on the device and can be reset to Garage', async () => {
+  let storedName = '';
+  const ui = loadUi((path, options, fallback) => {
+    if (path === '/status') return ok({ ...status, door_name: storedName });
+    if (path === '/door-name') {
+      storedName = new URLSearchParams(String(options.body)).get('name');
+      return ok({ ok:true });
+    }
+    return fallback(path);
+  });
+  await settle();
+  assert.equal(ui.element('settingName').textContent,'Garage');
+  await ui.fire('settingName:click');
+  assert.equal(ui.element('popupTitle').textContent,'Garagenkarte umbenennen');
+  assert.equal(ui.element('doorNameInput').value,'');
+  ui.element('doorNameInput').value='  Gäste & Garage  ';
+  await ui.poll();
+  assert.equal(ui.element('doorNameInput').value,'  Gäste & Garage  ');
+  await ui.fire('doorNameForm:submit');
+  assert.equal(ui.posts().length,1);
+  assert.equal(ui.posts()[0].path,'/door-name');
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(String(ui.posts()[0].options.body))),
+    {name:'Gäste & Garage',confirm:'NAME',token:tokenA});
+  assert.equal(ui.element('settingName').textContent,'Gäste & Garage');
+  assert.equal(ui.element('settingsDialog').open,false);
+  await ui.fire('settingName:click');
+  assert.equal(ui.element('doorNameInput').value,'Gäste & Garage');
+  ui.element('doorNameInput').value='';
+  await ui.fire('doorNameForm:submit');
+  assert.equal(storedName,'');
+  assert.equal(ui.element('settingName').textContent,'Garage');
+});
+
+test('an invalid or rejected garage card name keeps the last saved name', async () => {
+  const ui = loadUi((path, options, fallback) => path === '/door-name' ?
+    rejected(503,'Garage card name persistence failed; refresh status') : fallback(path));
+  await settle();
+  await ui.fire('settingName:click');
+  ui.element('doorNameInput').value='ä'.repeat(25);
+  await ui.fire('doorNameForm:submit');
+  assert.equal(ui.posts().length,0);
+  assert.equal(ui.element('doorNameInput').getAttribute('aria-invalid'),'true');
+  ui.element('doorNameInput').value='Freie Garage';
+  await ui.fire('doorNameInput:input');
+  await ui.fire('doorNameForm:submit');
+  assert.equal(ui.posts().length,1);
+  assert.equal(ui.element('settingsDialog').open,true);
+  assert.equal(ui.element('doorNameInput').value,'Freie Garage');
+  assert.equal(ui.element('settingName').textContent,'Garage');
+  assert.match(ui.element('popupMessage').textContent,/Kartenname konnte nicht gespeichert/);
 });
 
 test('paired: no code is requested, a shown code leaves the page, and unpairing is offered', async () => {

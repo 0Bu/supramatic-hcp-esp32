@@ -3,7 +3,8 @@
 ## Stable updates
 
 Select the firmware version in the LAN dashboard to check for a stable release.
-Select **Install** to confirm the exact version. Keep the door stationary. The
+The installation dialog appears when a newer release is available. Select
+**Install** to confirm the exact version. Keep the door stationary. The
 ESP32 downloads the signed app directly over HTTPS and may restart for HCP
 qualification before installing it. The update requires live bus feedback and
 matching ULP firmware. The dashboard verifies the boot slot after probation.

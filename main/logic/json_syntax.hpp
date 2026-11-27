@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 
+#include "utf8.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -130,38 +131,6 @@ private:
         return true;
     }
 
-    bool utf8_continuation(unsigned char minimum = 0x80, unsigned char maximum = 0xbf) {
-        if (cur_ == end_) return false;
-        const unsigned char c = static_cast<unsigned char>(*cur_);
-        if (c < minimum || c > maximum) return false;
-        ++cur_;
-        return true;
-    }
-
-    bool utf8_scalar(unsigned char lead) {
-        unsigned      remaining = 0;
-        unsigned char minimum   = 0x80;
-        unsigned char maximum   = 0xbf;
-        if (lead >= 0xc2 && lead <= 0xdf) {
-            remaining = 1;
-        } else if (lead >= 0xe0 && lead <= 0xef) {
-            remaining = 2;
-            if (lead == 0xe0) minimum = 0xa0;
-            if (lead == 0xed) maximum = 0x9f;
-        } else if (lead >= 0xf0 && lead <= 0xf4) {
-            remaining = 3;
-            if (lead == 0xf0) minimum = 0x90;
-            if (lead == 0xf4) maximum = 0x8f;
-        } else {
-            return false;
-        }
-        if (!utf8_continuation(minimum, maximum)) return false;
-        while (--remaining != 0) {
-            if (!utf8_continuation()) return false;
-        }
-        return true;
-    }
-
     bool string(bool* exact_decoded_id = nullptr) {
         if (exact_decoded_id) *exact_decoded_id = false;
         if (!take('"')) return false;
@@ -185,8 +154,10 @@ private:
             }
             if (c < 0x20) return false;
             if (c >= 0x80) {
-                if (!utf8_scalar(c)) return false;
-                observe_scalar(UINT32_C(0x110000));
+                const auto scalar = utf8::first({cur_ - 1, static_cast<size_t>(end_ - cur_) + 1});
+                if (!scalar.bytes) return false;
+                cur_ += scalar.bytes - 1;
+                observe_scalar(scalar.value);
                 continue;
             }
             if (c != '\\') {

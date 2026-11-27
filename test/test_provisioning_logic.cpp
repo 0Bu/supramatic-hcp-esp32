@@ -337,7 +337,7 @@ bool same_form(const Form& a, const Form& b) {
     return a.present == b.present && std::memcmp(a.ssid, b.ssid, sizeof(a.ssid)) == 0 &&
            std::memcmp(a.password, b.password, sizeof(a.password)) == 0 &&
            std::memcmp(a.token, b.token, sizeof(a.token)) == 0 &&
-           std::memcmp(a.confirm, b.confirm, sizeof(a.confirm)) == 0;
+           std::memcmp(a.confirm, b.confirm, sizeof(a.confirm)) == 0 && a.name == b.name;
 }
 
 // The three management actions: typed confirmation words and per-action field policy.
@@ -388,6 +388,36 @@ void test_form_actions() {
     CHECK(!form_action_valid(FormAction::Rotate, form));
     CHECK(parse_form("token=abcdef&confirm=ROTATE+", form));
     CHECK(!form_action_valid(FormAction::Rotate, form));
+}
+
+void test_door_name() {
+    constexpr auto prefix = "token=abcdef&confirm=NAME&name=";
+    Form           form{};
+    CHECK(parse_form(std::string(prefix) + "+%C2%A0Garage+Nord+%F0%9F%9A%97%E3%80%80+", form));
+    CHECK(form_action_valid(FormAction::DoorName, form));
+    CHECK(std::string_view(form.name.data()) == "Garage Nord 🚗");
+    CHECK(parse_form(std::string(prefix) + "++", form));
+    CHECK(form.has(Field::Name) && form_action_valid(FormAction::DoorName, form));
+    CHECK(form.name == DoorCardName{});
+
+    const std::string exact(door_name_max_bytes, 'A');
+    CHECK(parse_form(std::string(prefix) + "+" + exact + "%20", form));
+    CHECK(std::string_view(form.name.data()) == exact);
+    const auto previous = form;
+    for (const auto* invalid :
+         {"%00", "Side%0ANorth", "%09North", "%7F", "%C2%85", "%E2%80%A8", "%80", "%C0%AF",
+          "%E0%80%80", "%ED%A0%80", "%F4%90%80%80", "%F0%9F%9A", "A&name=B"}) {
+        CHECK(!parse_form(std::string(prefix) + invalid, form));
+        CHECK(same_form(form, previous));
+    }
+    CHECK(!parse_form(std::string(prefix) + exact + "é", form));
+    CHECK(same_form(form, previous));
+    CHECK(parse_form("token=abcdef&confirm=NAME", form));
+    CHECK(!form_action_valid(FormAction::DoorName, form));
+    CHECK(parse_form("token=abcdef&confirm=ROTATE&name=Garage", form));
+    CHECK(!form_action_valid(FormAction::Rotate, form));
+    CHECK(parse_form("token=abcdef&confirm=NAME&name=Garage&server=198.51.100.5", form));
+    CHECK(!form_action_valid(FormAction::DoorName, form));
 }
 
 void test_forms() {
@@ -718,6 +748,7 @@ int main() {
     test_status_led();
     test_pairing_codes();
     test_form_actions();
+    test_door_name();
     test_forms();
     test_http_body_reads();
     test_bounded_parser_corpus();
