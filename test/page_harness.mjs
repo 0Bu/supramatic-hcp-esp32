@@ -22,13 +22,15 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
     markup.set(id, { disabled: /\bdisabled\b/.test(attributes), hidden: /\bhidden\b/.test(attributes) });
   const elements = new Map(), listeners = new Map(), timers = new Map(), intervals = [], calls = [];
   let sequence = 0, document;
+  function append(child) { child.parentElement = this; }
   const element = id => {
     assert.ok(markup.has(id), `${name} has no element #${id}`);
     if (!elements.has(id)) {
       const attributes = new Map(), style = new Map(), pointers = new Set();
       elements.set(id, {
-        value: '', textContent: '', open: false, ...markup.get(id),
+        value: '', textContent: '', open: false, parentElement: document.body, ...markup.get(id),
         style: { getPropertyValue: key => style.get(key), setProperty: (key, value) => style.set(key, value) },
+        append,
         addEventListener(event, fn) { listeners.set(id + ':' + event, fn); },
         hasAttribute(key) { return attributes.has(key); },
         getAttribute(key) { return attributes.get(key) ?? null; },
@@ -46,7 +48,7 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
     }
     return elements.get(id);
   };
-  document = { hidden: false, activeElement: null, documentElement: { lang: '' }, getElementById: element,
+  document = { hidden: false, activeElement: null, body: { append }, documentElement: { lang: '' }, getElementById: element,
     querySelectorAll(selector) {
       const datasetKey = { '[data-i18n]': 'i18n', '[data-i18n-aria-label]': 'i18nAriaLabel' }[selector];
       assert.ok(datasetKey, `Unsupported selector ${selector}`);

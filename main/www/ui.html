@@ -35,18 +35,19 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
  border-top-color:var(--accent); border-radius:50%; animation:firmware-check-spin .75s linear infinite;
 }
 @keyframes firmware-check-spin { to { transform:rotate(1turn); } }
-.firmware-status-toast {
- position:fixed; z-index:4; left:50%; bottom:max(12px,env(safe-area-inset-bottom));
+.status-toast {
+ position:fixed; z-index:4; left:50%;
+ bottom:calc(var(--notice-inset,0px) + max(12px,env(safe-area-inset-bottom)));
  width:max-content; max-width:calc(100% - 24px); padding:9px 14px;
  border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--fg);
  box-shadow:0 6px 24px #0008; font-size:.9rem; overflow-wrap:anywhere; pointer-events:none;
  opacity:0; visibility:hidden; transform:translate(-50%,calc(100% + 12px));
  transition:opacity .2s ease,transform .2s ease,visibility 0s .2s;
 }
-.firmware-status-toast[data-visible="true"] {
+.status-toast[data-visible="true"] {
  opacity:1; visibility:visible; transform:translate(-50%,0); transition-delay:0s;
 }
-.firmware-status-toast:empty { visibility:hidden; opacity:0; transition:none; }
+.status-toast:empty { visibility:hidden; opacity:0; transition:none; }
 .device-source { margin-inline-start:.4em; color:var(--accent); }
 .door-card {
  --card-inset:clamp(8px,calc(3cqi - 1px),18px);
@@ -119,14 +120,13 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .signal[data-bars="1"] i:first-child,.signal[data-bars="2"] i:nth-child(-n+2),
 .signal[data-bars="3"] i:nth-child(-n+3),.signal[data-bars="4"] i { opacity:1; }
 .signal[data-bars="1"],.signal[data-bars="2"] { color:var(--amber); }
-#message { grid-row:3; align-self:start; margin-top:8px; color:var(--muted); font-size:.86rem; overflow-wrap:anywhere; }
-#message:empty,body:has(dialog[open]) #message { display:none; }
 body:has(dialog[open]) { overflow:hidden; }
 dialog {
  width:min(460px,calc(100% - 32px)); max-height:calc(100% - 32px); margin:auto; padding:0;
  color:var(--fg); background:var(--card); border:0; border-radius:20px;
- box-shadow:0 20px 60px #0008; animation:sheet .22s ease-out;
+ box-shadow:0 20px 60px #0008;
 }
+dialog[open] > .dialog-content { animation:sheet .22s ease-out; }
 dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 @keyframes sheet { from { opacity:0; transform:translateY(8px) scale(.98); } }
 @keyframes fade { from { opacity:0; } }
@@ -152,8 +152,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 .field input:focus { background:#334669; }
 .field input[aria-invalid="true"] { background:#4b2837; }
 .field input::selection { background:var(--accent); color:var(--bg); }
-#popupMessage,#syslogReadError { color:var(--accent); }
-#popupMessage:empty,#syslogReadError:empty,#popupMessage:not(:empty) + #syslogReadError { display:none; }
 .pairing-code { display:grid; justify-items:center; gap:10px; text-align:center; }
 .qr svg { display:block; width:144px; height:144px; border-radius:8px; }
 #code,#matterCode { color:var(--fg); font:600 1rem ui-monospace,monospace; }
@@ -178,8 +176,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 #supportPreview { display:block; width:100%; min-height:9em; margin-top:8px; padding:8px;
  border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg);
  font:inherit; font-size:.82rem; resize:vertical; }
-#supportFeedback { margin-top:8px; }
-#supportFeedback:empty { display:none; }
 @media (prefers-reduced-motion:reduce) {
  *,*::before,*::after { transition:none!important; animation:none!important; }
 }
@@ -189,7 +185,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
   <div class="door-main">
    <h2 id="doorTitle"><button id="settingName" type="button" aria-haspopup="dialog" disabled>Garage</button></h2>
    <div class="door-stage">
-    <button id="doorArt" class="door-art" type="button" aria-label="Garage door" data-i18n-aria-label="garageDoor" aria-describedby="message" disabled>
+    <button id="doorArt" class="door-art" type="button" aria-label="Garage door" data-i18n-aria-label="garageDoor" disabled>
      <svg viewBox="0 0 240 176" class="door-svg" fill="none" aria-hidden="true">
       <defs>
        <clipPath id="doorClip"><rect x="30" y="23" width="180" height="136" rx="3"/></clipPath>
@@ -209,7 +205,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
       <path d="M12 161h216" stroke="#657894" stroke-width="3" stroke-linecap="round"/>
      </svg>
     </button>
-    <p id="message" role="status"></p>
    </div>
   </div>
   <div class="tools" role="group" aria-label="Status and settings" data-i18n-aria-label="settings">
@@ -254,8 +249,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
     <span id="newCodeTip" class="tool-tip" role="tooltip" data-i18n="renewHomekitCode">Renew HomeKit code</span>
    </div>
   </div>
-  <p id="popupMessage" role="status"></p>
-  <p id="syslogReadError" role="status" hidden></p>
   <div id="homekitPanel" class="dialog-body" hidden>
    <p id="homekitDetail">—</p>
    <div id="pairing" class="pairing-code" hidden>
@@ -295,7 +288,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
    </form>
   </div>
   <div id="diagnosisPanel" class="dialog-body" hidden>
-   <p id="diagnosisMessage" role="status"></p>
    <dl class="diagnosis-values">
     <dt>Firmware</dt><dd><span id="diagnosisVersion" data-i18n="unavailable">Not available</span><a id="firmwareSource" class="device-source" data-i18n="sourceCode" rel="noreferrer" hidden>Source code</a></dd>
     <dt data-i18n="wifi">Wi-Fi</dt><dd id="diagnosisWifi" data-i18n="unavailable">Not available</dd>
@@ -319,7 +311,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
      <button id="supportCopy" type="button" data-i18n="copy">Copy</button>
      <a id="supportDownload" class="report-download" download="supramatic-hcp-esp32-support.txt">Download</a>
     </div>
-    <p id="supportFeedback" role="status"></p>
    </details>
    <div class="dialog-actions">
     <button id="diagnosisClose" type="button" data-i18n="close">Close</button>
@@ -328,11 +319,11 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
   </div>
  </div>
 </dialog>
-<p id="firmwareStatusToast" class="firmware-status-toast" role="status" aria-atomic="true"></p>
+<p id="statusToast" class="status-toast" role="status" aria-atomic="true"></p>
 <dialog id="firmwareDialog" aria-labelledby="firmwareTitle">
  <div class="dialog-content">
   <h2 id="firmwareTitle" data-i18n="firmwareTitle">Firmware updates</h2>
-  <p id="firmwareStatus" role="status"></p>
+  <p id="firmwareStatus" hidden></p>
   <p id="firmwareNotice" data-i18n="firmwareNotice" hidden>Garage controls may be temporarily unavailable during the installation. Keep the door stationary.</p>
   <p id="firmwareStationary" data-i18n="firmwareStationary" hidden>Installation requires fresh feedback from a stationary door.</p>
   <div class="dialog-actions">
@@ -612,7 +603,8 @@ class UiRequestError extends Error{
 const errorMessage=error=>error instanceof UiRequestError?error.message:t('requestFailed');
 
 let state=null, statusAt=null, token='', busy=false, reading=null, pair=null, matterPair=null;
-let connectionError=false, doorMessage='';
+let noticeTimer, notice='', connectionStatus='', doorStatus='', firmwareActivity='';
+let diagnosisActivity='', syslogIssue='';
 let doorReceiptWatch=null;
 let firmwareOffer=null, firmwareOfferExpires=0, firmwareAttempt=null, firmwareRunning=false;
 const el=id=>document.getElementById(id);
@@ -626,12 +618,32 @@ function attribute(id,name,value){
  if(value===null){if(element.hasAttribute(name))element.removeAttribute(name);}
  else if(element.getAttribute(name)!==value)element.setAttribute(name,value);
 }
-function message(value){
- const popup=el('settingsDialog').open;
- doorMessage=popup?'':value;
- text('popupMessage',popup?value:'');
- renderDoorMessage(freshDoor());
- connectionError=false;
+function renderNotice(){
+ const firmware=el('firmwareDialog'), settings=el('settingsDialog');
+ const host=firmware.open?firmware:settings.open?settings:document.body;
+ const toast=el('statusToast');
+ if(toast.parentElement!==host)host.append(toast);
+ const panelStatus=firmware.open?firmwareActivity:
+  syslogOpen()?syslogIssue:diagnosisOpen()?diagnosisActivity:'';
+ const value=notice||panelStatus||connectionStatus||doorStatus;
+ text('statusToast',value);
+ attribute('statusToast','data-visible',value?'true':null);
+}
+function notify(value){
+ clearTimeout(noticeTimer);
+ notice=value;
+ renderNotice();
+ if(value)noticeTimer=setTimeout(()=>{notice='';renderNotice();},3000);
+}
+const visualViewport=window.visualViewport;
+if(visualViewport){
+ const updateNoticeInset=()=>{
+  const inset=Math.max(0,window.innerHeight-visualViewport.height-visualViewport.offsetTop);
+  el('statusToast').style.setProperty('--notice-inset',inset+'px');
+ };
+ visualViewport.addEventListener('resize',updateNoticeInset);
+ visualViewport.addEventListener('scroll',updateNoticeInset);
+ updateNoticeInset();
 }
 async function api(path,options={},timeout=10000,expectedStatus){
  const controller=new AbortController();
@@ -736,7 +748,8 @@ function cancelDrag(){
  renderDoor();
 }
 function renderDoorMessage(door){
- text('message',doorMessage||(door?.error?t('driveFault'):state&&!door?t('doorUnavailable'):receiptMessage(door)));
+ doorStatus=door?.error?t('driveFault'):state&&!door?t('doorUnavailable'):receiptMessage(door);
+ renderNotice();
 }
 function receiptMessage(door){
  const watch=doorReceiptWatch;
@@ -938,6 +951,7 @@ function controls(){
  update('firmwareClose','disabled',firmwareRunning);
  if(firmwareOffer&&performance.now()>=firmwareOfferExpires){
   firmwareOffer=null;
+  update('firmwareStatus','hidden',true);
   update('firmwareNotice','hidden',true);
   update('firmwareInstall','hidden',true);
   firmwareText('firmwareOfferExpired');
@@ -989,12 +1003,13 @@ function refresh(){
      showPairing();showMatter();
     }
    }
-   if(connectionError)message('');
+   if(connectionStatus){connectionStatus='';renderNotice();}
   }catch(error){
    cancelLightWatch();
    doorReceiptWatch=null;
    state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
-   render();message(errorMessage(error));connectionError=true;
+   connectionStatus=errorMessage(error);
+   render();
   }finally{
    controls();
    reading=null;
@@ -1005,7 +1020,7 @@ function refresh(){
 }
 async function mutate(path,fields,stillAllowed,onAccepted){
  if(busy||!token||!statusFresh())return false;
- busy=true;controls();message('');
+ busy=true;controls();notify('');
  let sent=false,accepted=false;
  try{
   if(reading)await reading;
@@ -1018,7 +1033,7 @@ async function mutate(path,fields,stillAllowed,onAccepted){
   accepted=true;
  }catch(error){
   const reason=errorMessage(error);
-  message(sent&&!error.status?t('actionUnconfirmed',{reason}):reason);
+  notify(sent&&!error.status?t('actionUnconfirmed',{reason}):reason);
  }finally{
   busy=false;token='';controls();await refresh();
  }
@@ -1037,7 +1052,11 @@ const firmwareErrors={
  install_rejected:'firmwareInstallRejected'
 };
 const firmwareError=reason=>Object.hasOwn(firmwareErrors,reason)?firmwareErrors[reason]:'firmwareBlocked';
-const firmwareText=(key,values)=>text('firmwareStatus',t(key,values));
+function setFirmwareActivity(value){
+ firmwareActivity=value;
+ renderNotice();
+}
+const firmwareText=(key,values)=>setFirmwareActivity(t(key,values));
 const uncertainResponse=error=>error instanceof UiRequestError&&
  ['connectionLost','timeout','invalidResponse'].includes(error.key);
 function firmwareStationary(sample){
@@ -1049,6 +1068,7 @@ function firmwareStationary(sample){
 function showFirmwareOffer(offer){
  firmwareOffer=offer;
  firmwareOfferExpires=performance.now()+120000;
+ update('firmwareStatus','hidden',!offer);
  update('firmwareNotice','hidden',!offer);
  update('firmwareInstall','hidden',!offer);
  controls();
@@ -1220,39 +1240,28 @@ async function observeFirmware(attempt,initial=false){
 }
 const firmwareDialog=el('firmwareDialog');
 const firmwareButton=el('firmwareUpdate');
-let firmwareToastTimer;
-function hideFirmwareToast(){
- clearTimeout(firmwareToastTimer);
- attribute('firmwareStatusToast','data-visible',null);
-}
-function showFirmwareToast(value){
- clearTimeout(firmwareToastTimer);
- text('firmwareStatusToast',value);
- attribute('firmwareStatusToast','data-visible','true');
- firmwareToastTimer=setTimeout(hideFirmwareToast,3000);
-}
 async function openFirmwareOffer(){
- hideFirmwareToast();
- text('firmwareStatusToast','');
+ notify('');
  attribute('firmwareUpdate','aria-busy','true');
  update('firmwareCheckSpinner','hidden',false);
  let offer;
  try{
   offer=await checkFirmware(state?.version,await firmwareSession());
  }catch(error){
-  showFirmwareToast(errorMessage(error));
+  notify(errorMessage(error));
   return;
  }finally{
   attribute('firmwareUpdate','aria-busy','false');
   update('firmwareCheckSpinner','hidden',true);
  }
  if(!offer){
-  showFirmwareToast(t('firmwareCurrent'));
+  notify(t('firmwareCurrent'));
   return;
  }
  showFirmwareOffer(offer);
- firmwareText('firmwareAvailable',offer);
+ text('firmwareStatus',t('firmwareAvailable',offer));
  firmwareDialog.showModal();
+ renderNotice();
 }
 firmwareButton.addEventListener('click',async()=>{
  if(firmwareButton.disabled||firmwareDialog.open)return;
@@ -1260,11 +1269,12 @@ firmwareButton.addEventListener('click',async()=>{
  firmwareRunning=true;showFirmwareOffer(null);
  try{
   if(firmwareAttempt){
+   notify('');
    firmwareDialog.showModal();
    firmwareText('firmwareUnknown');
    await observeFirmware(firmwareAttempt);
   }else await openFirmwareOffer();
- }catch(error){text('firmwareStatus',firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+ }catch(error){setFirmwareActivity(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
  finally{
   firmwareRunning=false;controls();
   if(restoreFocus&&!firmwareDialog.open&&!firmwareButton.disabled&&document.activeElement===document.body)
@@ -1272,7 +1282,9 @@ firmwareButton.addEventListener('click',async()=>{
  }
 });
 firmwareDialog.addEventListener('close',()=>{
- if(!firmwareDialog.open&&!firmwareButton.disabled)firmwareButton.focus({preventScroll:true});
+ if(firmwareDialog.open)return;
+ setFirmwareActivity('');
+ if(!firmwareButton.disabled)firmwareButton.focus({preventScroll:true});
 });
 el('firmwareClose').addEventListener('click',()=>{if(!firmwareRunning)firmwareDialog.close();});
 firmwareDialog.addEventListener('cancel',event=>{if(firmwareRunning)event.preventDefault();});
@@ -1280,7 +1292,7 @@ el('firmwareInstall').addEventListener('click',async()=>{
  controls();
  if(el('firmwareInstall').disabled||!firmwareOffer)return;
  const offer=firmwareOffer;
- busy=firmwareRunning=true;cancelDrag();cancelLightWatch();showFirmwareOffer(null);
+ busy=firmwareRunning=true;cancelDrag();cancelLightWatch();showFirmwareOffer(null);notify('');
  firmwareText('firmwareCheck');
  try{
   await requireFirmwareSession(offer.session);
@@ -1301,7 +1313,7 @@ el('firmwareInstall').addEventListener('click',async()=>{
    });
   }catch(error){firmwareAttempt=null;throw error;}
   await observeFirmware(firmwareAttempt,true);
- }catch(error){text('firmwareStatus',firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+ }catch(error){setFirmwareActivity(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
  finally{busy=firmwareRunning=false;controls();refresh();}
 });
 
@@ -1314,9 +1326,7 @@ function openSettings(key){
  activePanel=key;
  for(const panel of Object.keys(panels))update(panel.toLowerCase()+'Panel','hidden',panel!==key);
  text('popupTitle',panels[key]);
- text('popupMessage','');
  const syslog=key==='Syslog';
- update('syslogReadError','hidden',!syslog);
  showPairing();
  if(key==='Name'){
   update('doorNameInput','value',state.door_name);
@@ -1331,6 +1341,7 @@ function openSettings(key){
  }
  el('setting'+key).focus();
  settings.showModal();
+ renderNotice();
  el('popupTitle').focus({preventScroll:true});
  if(key==='Name')el('doorNameInput').focus({preventScroll:true});
  if(syslog){
@@ -1343,7 +1354,6 @@ for(const key of Object.keys(panels))el('setting'+key).addEventListener('click',
 el('doorNameCancel').addEventListener('click',()=>{if(!busy)settings.close();});
 el('doorNameInput').addEventListener('input',()=>{
  attribute('doorNameInput','aria-invalid',null);
- text('popupMessage','');
 });
 el('doorNameForm').addEventListener('submit',async event=>{
  event.preventDefault();
@@ -1351,7 +1361,7 @@ el('doorNameForm').addEventListener('submit',async event=>{
  const name=el('doorNameInput').value.trim();
  if(new TextEncoder().encode(name).length>48||/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(name)){
   attribute('doorNameInput','aria-invalid','true');
-  text('popupMessage',t('invalidCardName'));
+  notify(t('invalidCardName'));
   return;
  }
  if(name===state.door_name||await mutate('/door-name',{name,confirm:'NAME'},cardNameAvailable))
@@ -1361,6 +1371,7 @@ el('syslogCancel').addEventListener('click',()=>{if(!busy)settings.close();});
 el('diagnosisClose').addEventListener('click',()=>settings.close());
 settings.addEventListener('close',()=>{
  if(settings.open)return;
+ renderNotice();
  if(activePanel)el('setting'+activePanel).focus({preventScroll:true});
  activePanel=null;
 });
@@ -1518,7 +1529,6 @@ function renderDiagnosis(report,liveStatus){
  const support=['supramatic-hcp-esp32 – '+t('supportReport'),...reportValues].join('\n')+'\n';
  update('supportPreview','value',support);
  attribute('supportDownload','href','data:text/plain;charset=utf-8,'+encodeURIComponent(support));
- text('supportFeedback','');
  update('supportDetails','hidden',false);
 }
 async function readDiagnosis(){
@@ -1537,19 +1547,20 @@ async function refreshDiagnosis(){
  if(!diagnosisOpen())return;
  const generation=++diagnosisGeneration;
  update('diagnosisReload','disabled',true);
- text('diagnosisMessage',diagnosisCollected?t('diagnosisRefreshing'):t('diagnosisLoading'));
+ diagnosisActivity=diagnosisCollected?t('diagnosisRefreshing'):t('diagnosisLoading');
+ notify('');
  diagnosisRead??=readDiagnosis().finally(()=>{diagnosisRead=null;});
  const {report,liveStatus}=await diagnosisRead;
  if(!diagnosisOpen()||generation!==diagnosisGeneration)return;
  if(report){
   renderDiagnosis(report,liveStatus);
   diagnosisCollected=true;
-  text('diagnosisMessage',t('diagnosisSnapshot'));
- }else if(diagnosisCollected){
-  text('diagnosisMessage',t('diagnosisRefreshFailed'));
+  diagnosisActivity='';
+  notify(t('diagnosisSnapshot'));
  }else{
-  renderDiagnosis(null,liveStatus);
-  text('diagnosisMessage',t('diagnosisReadFailed'));
+  if(!diagnosisCollected)renderDiagnosis(null,liveStatus);
+  diagnosisActivity=t(diagnosisCollected?'diagnosisRefreshFailed':'diagnosisReadFailed');
+  renderNotice();
  }
  update('diagnosisReload','disabled',false);
 }
@@ -1561,12 +1572,12 @@ el('supportCopy').addEventListener('click',async()=>{
  if(!diagnosisOpen()||!content)return;
  try{
   await navigator.clipboard.writeText(content);
-  if(diagnosisOpen()&&generation===diagnosisGeneration)text('supportFeedback',t('reportCopied'));
+  if(diagnosisOpen()&&generation===diagnosisGeneration)notify(t('reportCopied'));
  }catch{
   if(!diagnosisOpen()||generation!==diagnosisGeneration)return;
   preview.focus();
   preview.select();
-  text('supportFeedback',t('reportSelected'));
+  notify(t('reportSelected'));
  }
 });
 
@@ -1599,13 +1610,13 @@ function refreshSyslog(){
     sending:t('udpActive'),send_error:t('sendError'),config_error:t('storageError')};
    text('syslogSummary',data.storage_error?t('storageError'):labels[data.state]||t('ready'));
    attribute('settingSyslog','data-active',String(!data.storage_error&&['ready','sending'].includes(data.state)));
-   text('syslogReadError',data.storage_error?t('saveFailed'):'');
+   syslogIssue=data.storage_error?t('saveFailed'):'';
    if(syslogOpen())fillSyslog();
   }catch(error){
    if(busy)return;
    syslogConfig=null;
    text('syslogSummary',t('unreachable'));
-   text('syslogReadError',errorMessage(error));
+   syslogIssue=errorMessage(error);
    attribute('settingSyslog','data-active','false');
   }finally{
    syslogRead=null;controls();focusSyslogOnDesktop();
@@ -1617,7 +1628,7 @@ function clearSyslogError(){
  attribute('syslogTarget','aria-invalid',null);
 }
 function syslogError(value){
- message(value);
+ notify(value);
  attribute('syslogTarget','aria-invalid','true');
  syslogTarget.focus();
 }
@@ -1646,10 +1657,7 @@ el('syslogForm').addEventListener('submit',async event=>{
  if(syslogRead)await syslogRead;
  await refreshSyslog();
 });
-syslogTarget.addEventListener('input',()=>{
- clearSyslogError();
- text('popupMessage','');
-});
+syslogTarget.addEventListener('input',clearSyslogError);
 // Match Tesla's popup behavior: select on activation and retain native caret placement
 // on a subsequent tap or click in the active field.
 const popupTextField=target=>target?.matches?.('dialog input, dialog textarea')&&typeof target.selectionStart==='number';

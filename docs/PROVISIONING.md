@@ -12,7 +12,8 @@ Open `http://supramatic-hcp-esp32.local/` or the station IP. Settings manages
 HomeKit pairing, code rotation and Syslog. After the last Matter fabric is
 removed, Settings can reopen Matter setup with saved Wi-Fi and HomeKit intact.
 Select the garage card name to rename it. Select the product name below the
-card for diagnostics and the release source.
+card for diagnostics and the release source. The dashboard shows feedback at
+the bottom of the screen.
 
 LAN writes use the per-boot token from `GET /session` and Host/Origin
 checks. Any LAN client can obtain the token. Restrict who can reach the

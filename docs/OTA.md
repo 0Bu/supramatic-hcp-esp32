@@ -7,7 +7,8 @@ The installation dialog appears when a newer release is available. Select
 **Install** to confirm the exact version. Keep the door stationary. The
 ESP32 downloads the signed app directly over HTTPS and may restart for HCP
 qualification before installing it. The update requires live bus feedback and
-matching ULP firmware. The dashboard verifies the boot slot after probation.
+matching ULP firmware. The dashboard shows progress at the bottom of the
+screen and verifies the boot slot after probation.
 If its clock is unset, the ESP32 synchronizes with `time.cloudflare.com`
 to validate the HTTPS certificate.
 If the connection is lost, check the recorded status before another attempt.

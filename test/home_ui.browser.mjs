@@ -14,16 +14,45 @@ const diagnosisReport={
  log:{entries:[{text:'private diagnostic value'}]}
 };
 
+async function checkBottomFeedback(page,text,dialogId){
+ await page.waitForFunction(expected=>{
+  const toast=document.getElementById('statusToast');
+  if(toast?.dataset.visible!=='true'||toast.textContent.trim()!==expected)return false;
+  const inset=window.innerHeight-toast.getBoundingClientRect().bottom;
+  return inset>=0&&inset<=50;
+ },text,{timeout:10000});
+ assert.equal(await page.locator('#statusToast').count(),1);
+ if(dialogId){
+  assert.equal(await page.evaluate(id=>{
+   const dialog=document.getElementById(id),toast=document.getElementById('statusToast');
+   if(!dialog.open||(!dialog.contains(toast)&&toast.parentElement!==document.body))return false;
+   const style=toast.style;
+   const previous=style.getPropertyValue('pointer-events');
+   const priority=style.getPropertyPriority('pointer-events');
+   style.setProperty('pointer-events','auto','important');
+   try{
+    const rect=toast.getBoundingClientRect();
+    return toast.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+   }finally{
+    if(previous)style.setProperty('pointer-events',previous,priority);
+    else style.removeProperty('pointer-events');
+   }
+  },dialogId),true,'feedback must paint above the open dialog');
+ }
+}
+
 async function checkBrowserLanguages(browser,engine){
  const messages={
   en:{door:'Open garage door',light:'Light',lightOff:'Off',wifi:'Wi-Fi',diagnosis:'Diagnostics',
    bus:'Fresh bus contact',ready:'Ready',report:'Support report',save:'Save',
    ipv4:'Enter a valid IPv4 address.',busy:'Device is busy. Try again.',
+   refreshFailed:'Could not refresh diagnostics. Showing the last report.',
    offline:'Cannot reach device',connection:'Connection lost. Checking again.'},
   de:{door:'Garagentor öffnen',light:'Licht',lightOff:'Aus',wifi:'WLAN',diagnosis:'Diagnose',
    bus:'Frischer Buskontakt',ready:'Bereit',report:'Supportbericht',save:'Speichern',
    ipv4:'Gültige IPv4-Adresse eingeben.',busy:'Gerät ist beschäftigt. Erneut versuchen.',
-   offline:'Nicht erreichbar'}
+   refreshFailed:'Diagnose konnte nicht aktualisiert werden. Sichtbar ist der letzte Bericht.',
+   offline:'Nicht erreichbar',connection:'Verbindung verloren. Sie wird erneut geprüft.'}
  };
  for(const {locale,languages,language,checkDetails} of [
   {locale:'en-GB',language:'en',checkDetails:true},
@@ -38,7 +67,7 @@ async function checkBrowserLanguages(browser,engine){
     Object.defineProperty(navigator,'languages',{get:()=>values});
    },languages);
    const errors=[],posts=[],unexpected=[];
-   let offline=false;
+   let offline=false,diagnosticsUnavailable=false;
    page.on('pageerror',error=>errors.push(error.message));
    await page.route('**/*',route=>{
     const request=route.request(),url=new URL(request.url());
@@ -58,7 +87,8 @@ async function checkBrowserLanguages(browser,engine){
     }
     if(path==='/session')return route.fulfill({json:{token:'a'.repeat(32)}});
     if(path==='/syslog')return route.fulfill({json:{server:'192.0.2.8',port:514,state:'sending'}});
-    if(path==='/diagnostics')return route.fulfill({json:diagnosisReport});
+    if(path==='/diagnostics')return diagnosticsUnavailable
+     ?route.fulfill({status:503,json:{}}):route.fulfill({json:diagnosisReport});
     unexpected.push(path);return route.abort();
    });
    await page.goto('http://supramatic.test/');
@@ -83,24 +113,28 @@ async function checkBrowserLanguages(browser,engine){
     assert.match(report,/Firmware: 0\.7\.57-dev/);
     assert.match(report,/Build \(ELF SHA-256\): a{64}/);
     assert.doesNotMatch(report,/private|Garage <Lab>|192\.0\.2\.7/);
+    diagnosticsUnavailable=true;
+    await page.locator('#diagnosisReload').click();
+    await checkBottomFeedback(page,expected.refreshFailed,'settingsDialog');
+    assert.equal(await page.locator('#supportPreview').inputValue(),report);
     await page.keyboard.press('Escape');
     await page.getByRole('button',{name:'Syslog',exact:true}).click();
     const target=page.locator('#syslogTarget');
     const save=page.getByRole('button',{name:expected.save,exact:true});
     await target.fill('256.0.2.8');
     await save.click();
-    assert.equal(await page.locator('#popupMessage').textContent(),expected.ipv4);
+    await checkBottomFeedback(page,expected.ipv4,'settingsDialog');
     assert.equal(await target.getAttribute('aria-invalid'),'true');
     assert.deepEqual(posts,[]);
     await target.fill('192.0.2.9:1514');
     await save.click();
-    await page.waitForFunction(value=>document.getElementById('popupMessage').textContent===value,expected.busy);
+    await checkBottomFeedback(page,expected.busy,'settingsDialog');
     assert.deepEqual(posts,[{server:'192.0.2.9',port:'1514',confirm:'SYSLOG',token:'a'.repeat(32)}]);
     await page.keyboard.press('Escape');
     offline=true;
     await page.evaluate(()=>window.dispatchEvent(new Event('online')));
     await page.waitForFunction(value=>document.getElementById('wifi').textContent===value,expected.offline);
-    if(expected.connection)assert.equal(await page.locator('#message').textContent(),expected.connection);
+    await checkBottomFeedback(page,expected.connection);
    }
    assert.deepEqual(errors,[]);
    assert.deepEqual(unexpected,[]);
@@ -113,14 +147,15 @@ async function checkFirmwareDialog(browser,engine){
  const feed='/ota/stable', token='a'.repeat(32);
  const release={state:'available',version:'0.7.60',offer:'b'.repeat(64),elf:'c'.repeat(64),
   sha256:'d'.repeat(64),bytes:1250000};
- for(const [locale,installText,current,checkError,available,installed] of [
+ for(const [locale,installText,current,checkError,available,downloading,installed] of [
   ['en-US','Install','Firmware is up to date.','The release service is unavailable.',
-   'Version 0.7.60 is available.','Version 0.7.60 installed.'],
+   'Version 0.7.60 is available.','Downloading and verifying firmware…','Version 0.7.60 installed.'],
   ['de-DE','Installieren','Die Firmware ist aktuell.','Der Release-Dienst ist nicht erreichbar.',
-   'Version 0.7.60 ist verfügbar.','Version 0.7.60 wurde installiert.']
+   'Version 0.7.60 ist verfügbar.','Die Firmware wird geladen und geprüft …','Version 0.7.60 wurde installiert.']
  ]){
   const context=await browser.newContext({locale,viewport:{width:390,height:844}});
   const pendingChecks=[Promise.withResolvers(),Promise.withResolvers()];
+  const pendingInstall=Promise.withResolvers();
   try{
    const page=await context.newPage(), writes=[],errors=[];
    let nonce=0, checks=0;
@@ -145,6 +180,7 @@ async function checkFirmwareDialog(browser,engine){
      assert.equal(await request.headerValue('x-ota-offer'),release.offer);
      const value=await request.headerValue('x-ulp-nonce');
      assert.match(value,/^[0-9a-f]{8}$/);
+     await pendingInstall.promise;
      nonce=Number.parseInt(value,16);
      assert.ok(nonce);
      return fulfill({},202);
@@ -168,11 +204,7 @@ async function checkFirmwareDialog(browser,engine){
    const trigger=page.locator('footer.device-meta #firmwareUpdate');
    const spinner=page.locator('#firmwareCheckSpinner');
    const dialog=page.locator('#firmwareDialog');
-   const statusToast=page.locator('#firmwareStatusToast');
-   const toast=async expected=>page.waitForFunction(value=>{
-    const status=document.getElementById('firmwareStatusToast');
-    return status?.dataset.visible==='true'&&status.textContent.trim()===value;
-   },expected);
+   const statusToast=page.locator('#statusToast');
    assert.equal(await spinner.isVisible(),false);
    const triggerCheck=()=>Promise.all([
     page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname===feed+'/check'),
@@ -183,15 +215,10 @@ async function checkFirmwareDialog(browser,engine){
    assert.equal(await trigger.getAttribute('aria-busy'),'true');
    assert.equal(await dialog.isVisible(),false);
    pendingChecks[0].resolve();
-   await toast(current);
+   await checkBottomFeedback(page,current);
    assert.equal(await spinner.isVisible(),false);
    assert.notEqual(await trigger.getAttribute('aria-busy'),'true');
    assert.equal(await dialog.isVisible(),false);
-   await page.waitForFunction(()=>{
-    const toast=document.getElementById('firmwareStatusToast');
-    const inset=window.innerHeight-toast.getBoundingClientRect().bottom;
-    return inset>=0&&inset<=50;
-   },null,{timeout:5000});
 
    await triggerCheck();
    await spinner.waitFor();
@@ -199,7 +226,7 @@ async function checkFirmwareDialog(browser,engine){
    assert.notEqual(await statusToast.getAttribute('data-visible'),'true');
    assert.equal(await dialog.isVisible(),false);
    pendingChecks[1].resolve();
-   await toast(checkError);
+   await checkBottomFeedback(page,checkError);
    assert.equal(await dialog.isVisible(),false);
    assert.equal(await spinner.isVisible(),false);
 
@@ -207,12 +234,18 @@ async function checkFirmwareDialog(browser,engine){
    await dialog.waitFor();
    await page.waitForFunction(value=>document.getElementById('firmwareStatus').textContent===value,available);
    assert.deepEqual(writes,[feed+'/check',feed+'/check',feed+'/check']);
-   await page.getByRole('button',{name:installText,exact:true}).click();
-   await page.waitForFunction(value=>document.getElementById('firmwareStatus').textContent===value,installed);
+   await Promise.all([
+    page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname===feed+'/install'),
+    page.getByRole('button',{name:installText,exact:true}).click()
+   ]);
+   await checkBottomFeedback(page,downloading,'firmwareDialog');
+   pendingInstall.resolve();
+   await checkBottomFeedback(page,installed,'firmwareDialog');
    assert.deepEqual(writes,[feed+'/check',feed+'/check',feed+'/check',feed+'/check',feed+'/install']);
    assert.deepEqual(errors,[]);
   }finally{
    for(const check of pendingChecks)check.resolve();
+   pendingInstall.resolve();
    await context.close();
   }
  }
@@ -250,6 +283,11 @@ async function checkDoorRename(page,posts){
  await name.click();
  await panel.waitFor();
  assert.equal(await input.inputValue(),'Garage');
+ await input.fill('Ä'.repeat(25));
+ await panel.locator('#doorNameSave').click();
+ await checkBottomFeedback(page,'Der Name ist zu lang oder enthält ungültige Zeichen.','settingsDialog');
+ assert.equal(await input.getAttribute('aria-invalid'),'true');
+ assert.equal(posts.length,initialPosts);
  await input.fill('Abgebrochen');
  await panel.locator('#doorNameCancel').click();
  await dialog.waitFor({state:'hidden'});
@@ -379,6 +417,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    assert.equal(await diagnosis.evaluate(e=>e===document.activeElement),true);
    assert.equal(posts.length,0,'diagnostics never writes to the device');
    if(checkStablePolls){
+    await page.waitForFunction(()=>document.getElementById('statusToast')?.dataset.visible!=='true');
     await page.evaluate(()=>{
      window.idleWrites=[];
      window.idleObserver=new MutationObserver(records=>{
@@ -413,11 +452,11 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    await art.click();
    await page.waitForFunction(()=>!document.getElementById('doorArt').disabled);
    assert.equal(new URLSearchParams(posts.at(-1).body).get('command'),'stop');
-   assert.match(await page.locator('#message').textContent(),/Rückmeldung offen/);
+   await checkBottomFeedback(page,'Für den HCP-Bus eingeplant. Rückmeldung offen.');
    door={...door,state:'stopped',position_200:100,command_receipt:{revision:7,command:'stop',state:'target_observed'}};
    // The receipt becomes visible only after the session check following the status read.
-   await page.waitForFunction(()=>document.getElementById('doorSlats').style.getPropertyValue('--lift')==='-60px'&&
-    document.getElementById('message').textContent==='Stillstand beobachtet.');
+   await checkBottomFeedback(page,'Stillstand beobachtet.');
+   await page.waitForFunction(()=>document.getElementById('doorSlats').style.getPropertyValue('--lift')==='-60px');
    assert.equal(await art.getAttribute('aria-label'),'Garagentor schließen');
    assert.equal(await page.evaluate(()=>window.savedSlats===document.getElementById('doorSlats')),true);
    assert.equal(await page.locator('#lightState').textContent(),'An');
@@ -465,6 +504,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    assert.equal(new URLSearchParams(posts.at(-1).body).get('port'),'1514');
    door={...door,state:'unknown',position_200:null,light:null,error:null};
    await page.waitForFunction(()=>document.getElementById('lightState').textContent==='Nicht verfügbar');
+   await checkBottomFeedback(page,'Tor nicht verfügbar');
    assert.equal(await page.locator('#doorLight').isDisabled(),true);
    assert.equal(await page.locator('#doorLight').getAttribute('aria-pressed'),'mixed');
    assert.equal(await page.locator('#doorSlats').evaluate(e=>e.style.visibility),'hidden');
