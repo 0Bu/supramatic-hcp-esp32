@@ -22,6 +22,7 @@ signing key. [Device acceptance](VALIDATION.md) is a separate check.
 ## Signed firmware
 
 Run `ota-release` from a `main` revision whose GitHub build passed.
+The workflow skips packaging when firmware inputs match the last public release.
 The default run verifies the key and bundle privately. Set `publish` to
 publish the Web Installer, signed OTA ZIP and matching source archive.
 `OTA_SIGNING_KEY` must contain the RSA key matching the project trust anchor.
