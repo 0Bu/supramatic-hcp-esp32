@@ -178,6 +178,12 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertLess(text.index("run: python3 scripts/fetch-components.py\n"),
                         text.index("run: scripts/run-contract-tests.sh"))
 
+    def test_pages_deploy_uses_archive_success_when_packaging_is_skipped(self):
+        workflow = (ROOT / ".github/workflows/ota-release.yml").read_text()
+        deploy = workflow.split("\n  deploy:\n", 1)[1]
+        self.assertRegex(deploy, r"(?m)^    needs: archive$")
+        self.assertIn("    if: ${{ !cancelled() && needs.archive.result == 'success' }}\n", deploy)
+
     def test_actions_are_commit_pinned(self):
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
             for action in re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*([^\s#]+)", path.read_text()):
