@@ -1,8 +1,10 @@
+import gzip
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -61,14 +63,16 @@ class OtaSiteTests(unittest.TestCase):
         cls.enterClassContext(patch.dict(fixtures, ROOT=cls.fixture))
 
         repo = cls.fixture / "source"
+        cls.source_repo = repo
         repo.mkdir()
         git(repo, "init", "--quiet", "--template=")
         (repo / "LICENSE").write_text("Source fixture")
-        git(repo, "add", "LICENSE")
+        (repo / "version.txt").write_text(STABLE)
+        git(repo, "add", "LICENSE", "version.txt")
         git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Source fixture")
         cls.commit = git(repo, "rev-parse", "HEAD").decode().strip()
-        cls.source = git(repo, "archive", "--format=tar.gz", "HEAD")
+        cls.source = git(repo, "archive", "--format=tar.gz", f"--prefix=supramatic-hcp-esp32-{STABLE}/", "HEAD")
 
     def signed_package(self, version):
         data = bytearray(8192)
@@ -78,7 +82,7 @@ class OtaSiteTests(unittest.TestCase):
         data[0x30:0x30 + len(version)] = version.encode("ascii")
         name = b"supramatic-hcp-esp32"
         data[0x50:0x50 + len(name)] = name
-        _, channel = checker.public_version(version)
+        _, channel = checker.parse_version(version)
         data[288:352] = struct.pack(
             "<16s24s8sII8s", b"SMHCP-OTA-v1", b"atoms3_lite_a131", channel.encode("ascii"),
             1, 1, bytes(8)
@@ -112,12 +116,16 @@ class OtaSiteTests(unittest.TestCase):
         }))
         return package
 
-    def test_payload_requires_exact_inventory_and_bootstrap_has_no_feed_files(self):
+    def test_payload_requires_stable_version_and_exact_inventory(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            self.release(root, BOOTSTRAP)
+            bootstrap = Path(temporary) / "bootstrap"
+            self.release(bootstrap, BOOTSTRAP)
+            with self.assertRaisesRegex(ValueError, "requires a stable firmware version"):
+                checker.validate_payload(bootstrap)
+            root = Path(temporary) / "stable"
+            self.release(root, STABLE)
             checker.validate_payload(root)
-            extra = root / "ota-artifact.json"
+            extra = root / "unexpected.bin"
             extra.write_text("unexpected")
             with self.assertRaisesRegex(ValueError, "Unexpected path"):
                 checker.validate_payload(root)
@@ -165,13 +173,13 @@ class OtaSiteTests(unittest.TestCase):
             with self.assertRaisesRegex(checker.DEPLOYER["DeploymentError"], "signature verification failed"):
                 checker.validate_payload(root)
 
-    def test_archive_retains_exact_bootstrap_and_advances_only_through_stable_versions(self):
+    def test_archive_accepts_legacy_layout_only_before_pruning(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
 
-            def validate():
+            def validate(*, before_prune=False):
                 git(root, "add", "--all")
-                checker.validate_tree(root, git(root, "write-tree").decode().strip())
+                return checker.validate_tree(root, git(root, "write-tree").decode().strip(), before_prune=before_prune)
 
             git(root, "init", "--quiet", "--template=")
             git(root, "config", "core.filemode", "true")
@@ -180,48 +188,61 @@ class OtaSiteTests(unittest.TestCase):
             self.release(bootstrap, BOOTSTRAP, "0.7.0")
             latest = root / "latest.json"
             latest.write_bytes((bootstrap / "release.json").read_bytes())
-            validate()
             pointer = root / "stable.json"
             pointer.write_text(f'{{"version":"{STABLE}"}}\n')
-            with self.assertRaisesRegex(ValueError, "bootstrap cannot advertise"):
-                validate()
+            with self.assertRaisesRegex(ValueError, "requires a stable firmware version"):
+                validate(before_prune=True)
             stable = root / "versions" / STABLE
             self.release(stable, STABLE)
             latest.write_bytes((stable / "release.json").read_bytes())
-            validate()
+            with self.assertRaisesRegex(ValueError, "requires a stable firmware version"):
+                validate()
+            self.assertEqual(validate(before_prune=True)["version"], STABLE)
             legacy_index = bootstrap / "installer/index.html"
             legacy_index.write_text(installer_html(checker.ESPTOOL_JS_VERSION))
             with self.assertRaisesRegex(ValueError, "Incomplete or unexpected OTA Pages archive assets"):
-                validate()
+                validate(before_prune=True)
             legacy_index.write_text(installer_html("0.7.0"))
             stray_bundle = next(asset for asset in checker.installer_esptool_assets("0.7.0")
                                 if asset.endswith(".bundle.js"))
             create_files(stable, [stray_bundle])
             with self.assertRaisesRegex(ValueError, "Incomplete or unexpected OTA Pages archive assets"):
-                validate()
+                validate(before_prune=True)
             (stable / stray_bundle).unlink()
             pointer.write_text(f'{{"version":"{STABLE}","url":"https://example.invalid"}}\n')
             with self.assertRaisesRegex(ValueError, "Stable offer differs"):
-                validate()
+                validate(before_prune=True)
             pointer.write_text(f'{{"version":"{STABLE}"}}\n')
 
             unapproved = root / "versions" / "0.7.60-dev" / "release.json"
             create_files(unapproved.parent, [unapproved.name])
-            with self.assertRaisesRegex(ValueError, "bootstrap or a numerically newer stable"):
-                validate()
+            with self.assertRaisesRegex(ValueError, "requires a stable firmware version"):
+                validate(before_prune=True)
             unapproved.unlink()
 
             ota_zip = bootstrap / "ota.zip"
             ota_zip.chmod(0o755)
             with self.assertRaisesRegex(ValueError, "Unexpected file mode"):
-                validate()
+                validate(before_prune=True)
             ota_zip.unlink()
             ota_zip.symlink_to(bootstrap / "source.tar.gz")
             with self.assertRaisesRegex(ValueError, "Unexpected file mode"):
+                validate(before_prune=True)
+
+            shutil.rmtree(bootstrap)
+            self.assertEqual(validate()["version"], STABLE)
+            previous = root / "versions" / "0.7.58"
+            self.release(previous, "0.7.58")
+            with self.assertRaisesRegex(ValueError, "exactly one stable release"):
                 validate()
-            ota_zip.unlink()
-            with self.assertRaisesRegex(ValueError, "Incomplete"):
-                validate()
+            self.assertEqual(validate(before_prune=True)["version"], STABLE)
+
+    def test_source_provenance_checks_the_full_archived_bytes(self):
+        info = {"version": STABLE, "git_commit": self.commit}
+        checker.validate_source_checkout(self.source, info, self.source_repo)
+        other_source = gzip.compress(gzip.decompress(self.source) + b"extra data")
+        with self.assertRaisesRegex(ValueError, "Published source bytes differ"):
+            checker.validate_source_checkout(other_source, info, self.source_repo)
 
 
 if __name__ == "__main__":

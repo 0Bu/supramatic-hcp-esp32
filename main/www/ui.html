@@ -331,10 +331,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 <p id="statusToast" class="status-toast" role="status" aria-atomic="true"></p>
 <dialog id="firmwareDialog" aria-labelledby="firmwareTitle">
  <div class="dialog-content">
-  <h2 id="firmwareTitle" data-i18n="firmwareTitle">Firmware updates</h2>
-  <p id="firmwareStatus" hidden></p>
-  <p id="firmwareNotice" data-i18n="firmwareNotice" hidden>Garage controls may be temporarily unavailable during the installation. Keep the door stationary.</p>
-  <p id="firmwareStationary" data-i18n="firmwareStationary" hidden>Installation requires fresh feedback from a stationary door.</p>
+  <h2 id="firmwareTitle"></h2>
   <div class="dialog-actions">
    <button id="firmwareClose" type="button" data-i18n="close" autofocus>Close</button>
    <button id="firmwareInstall" class="primary" type="button" data-i18n="firmwareInstall" disabled hidden>Install</button>
@@ -524,15 +521,16 @@ const translations={
  codeStoreFailed:["Could not store the new code.", "Der neue Code konnte nicht gespeichert werden."],
  firmwareTitle:["Firmware updates", "Firmware-Updates"],
  firmwareVersionUpdates:["Firmware {version}, check for updates", "Firmware {version}, nach Updates suchen"],
- firmwareCheck:["Checking for updates…", "Suche nach Updates …"],
+ firmwarePreparing:["Preparing firmware installation…", "Firmware-Installation wird vorbereitet …"],
  firmwareCurrent:["Firmware is up to date.", "Die Firmware ist aktuell."],
- firmwareAvailable:["Version {version} is available.", "Version {version} ist verfügbar."],
+ firmwareOfferVersion:["Version {version}", "Version {version}"],
  firmwareInstall:["Install", "Installieren"],
- firmwareNotice:["Garage controls may be temporarily unavailable during the installation. Keep the door stationary.", "Während der Installation kann die Torsteuerung vorübergehend ausfallen. Das Tor muss stillstehen."],
  firmwareStationary:["Installation requires fresh feedback from a stationary door.", "Für die Installation braucht das Gerät eine aktuelle Rückmeldung vom stillstehenden Tor."],
  firmwareRestart:["Restarting and checking the HCP bus…", "Neustart und Prüfung des HCP-Busses …"],
  firmwareScratch:["Checking the flash test area…", "Der Flash-Testbereich wird geprüft …"],
  firmwareDownload:["Downloading and verifying firmware…", "Die Firmware wird geladen und geprüft …"],
+ firmwareDownloadProgress:["Downloading firmware… {percent}%", "Firmware wird geladen … {percent} %"],
+ firmwareVerify:["Verifying firmware…", "Firmware wird geprüft …"],
  firmwareProbation:["Waiting for firmware confirmation…", "Die Firmware-Bestätigung steht aus …"],
  firmwareInstalled:["Version {version} installed.", "Version {version} wurde installiert."],
  firmwareRestored:["The previous firmware is active. Check diagnostics before trying again.", "Die bisherige Firmware ist aktiv. Prüfe vor einem neuen Versuch die Diagnose."],
@@ -547,6 +545,7 @@ const translations={
  firmwareUnavailable:["The release service is unavailable.", "Der Release-Dienst ist nicht erreichbar."],
  firmwareInvalid:["The device could not verify the release.", "Das Gerät konnte das Release nicht verifizieren."],
  firmwareBlocked:["The device blocked the update. Check diagnostics.", "Das Gerät hat das Update gesperrt. Prüfe die Diagnose."],
+ firmwareInsufficientMemory:["Not enough memory for the firmware update.", "Zu wenig freier Speicher für das Firmware-Update."],
  firmwareDownloadFailed:["The firmware download failed.", "Der Firmware-Download ist fehlgeschlagen."],
  firmwareInstallRejected:["The device rejected the installation. Check diagnostics.", "Das Gerät hat die Installation abgelehnt. Prüfe die Diagnose."]
 };
@@ -633,9 +632,9 @@ function renderNotice(){
  const host=firmware.open?firmware:settings.open?settings:document.body;
  const toast=el('statusToast');
  if(toast.parentElement!==host)host.append(toast);
- const panelStatus=firmware.open?firmwareActivity:
-  syslogOpen()?syslogIssue:diagnosisOpen()?diagnosisActivity:'';
- const value=notice||panelStatus||connectionStatus||doorStatus;
+ const offerBlocked=firmware.open&&firmwareOffer&&!firmwareStationary(state);
+ const panelStatus=offerBlocked?t('firmwareStationary'):syslogOpen()?syslogIssue:diagnosisOpen()?diagnosisActivity:'';
+ const value=firmwareActivity||notice||panelStatus||connectionStatus||doorStatus;
  text('statusToast',value);
  attribute('statusToast','data-visible',value?'true':null);
 }
@@ -958,15 +957,12 @@ function controls(){
  update('matterUnpair','disabled',blocked||state.matter!=='active');
  update('matterOpen','disabled',blocked||!['commissioning','closed'].includes(state.matter));
  update('firmwareUpdate','disabled',blocked||firmwareRunning||state?.stable_ota!==true);
- update('firmwareClose','disabled',firmwareRunning);
  if(firmwareOffer&&performance.now()>=firmwareOfferExpires){
   firmwareOffer=null;
-  update('firmwareStatus','hidden',true);
-  update('firmwareNotice','hidden',true);
   update('firmwareInstall','hidden',true);
-  firmwareText('firmwareOfferExpired');
+  firmwareDialog.close();
+  notify(t('firmwareOfferExpired'));
  }
- update('firmwareStationary','hidden',!firmwareOffer||firmwareStationary(state));
  update('firmwareInstall','disabled',blocked||firmwareRunning||!firmwareOffer||!firmwareStationary(state));
  renderDoor();
 }
@@ -1058,7 +1054,8 @@ const stableVersion=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,4})(\.(0|[
 const versionNumber=version=>version.split('.').reduce((number,part)=>number*65536+Number(part),0);
 const firmwareErrors={
  time_unavailable:'firmwareClock',release_unavailable:'firmwareUnavailable',invalid_release:'firmwareInvalid',
- update_blocked:'firmwareBlocked',busy:'managementBusy',download_failed:'firmwareDownloadFailed',
+ update_blocked:'firmwareBlocked',busy:'managementBusy',insufficient_memory:'firmwareInsufficientMemory',
+ session_expired:'firmwareSessionChanged',download_failed:'firmwareDownloadFailed',
  install_rejected:'firmwareInstallRejected'
 };
 const firmwareError=reason=>Object.hasOwn(firmwareErrors,reason)?firmwareErrors[reason]:'firmwareBlocked';
@@ -1067,6 +1064,10 @@ function setFirmwareActivity(value){
  renderNotice();
 }
 const firmwareText=(key,values)=>setFirmwareActivity(t(key,values));
+function finishFirmware(value){
+ firmwareActivity='';
+ notify(value);
+}
 const uncertainResponse=error=>error instanceof UiRequestError&&
  ['connectionLost','timeout','invalidResponse'].includes(error.key);
 function firmwareStationary(sample){
@@ -1078,8 +1079,7 @@ function firmwareStationary(sample){
 function showFirmwareOffer(offer){
  firmwareOffer=offer;
  firmwareOfferExpires=performance.now()+120000;
- update('firmwareStatus','hidden',!offer);
- update('firmwareNotice','hidden',!offer);
+ text('firmwareTitle',offer?t('firmwareOfferVersion',offer):'');
  update('firmwareInstall','hidden',!offer);
  controls();
 }
@@ -1218,8 +1218,13 @@ async function firmwareOutcome(attempt,reconcile=false){
  const guard=ota.hcp_guard, matching=guard?.nonce===nonce.number;
  if(matching||work.nonce===nonce.number)attempt.admitted=true;
  if(work.nonce===nonce.number&&work.state==='error')return firmwareError(work.reason);
- if(matching&&(ota.pending_verify===true||ota.phase==='rebooting'||ota.phase==='probation'))
+ if(matching&&(ota.pending_verify===true||ota.phase==='rebooting'||ota.phase==='probation')){
   firmwareText('firmwareProbation');
+ }else if(matching&&ota.phase==='receiving'&&ota.total===offer.bytes&&
+          Number.isInteger(ota.received)&&ota.received>=0&&ota.received<=ota.total){
+  if(ota.received===ota.total)firmwareText('firmwareVerify');
+  else firmwareText('firmwareDownloadProgress',{percent:Math.floor(100*ota.received/ota.total)});
+ }
  if(ota.busy!==false||ota.pending_verify!==false||ota.boot_confirmed!==true||ota.slot!==ota.boot_slot)return;
  if(matching&&ota.phase==='confirmed'&&/^ota_[01]$/.test(ota.slot)&&ota.slot!==source.slot){
   const diagnostics=await read('/diagnostics');
@@ -1246,64 +1251,60 @@ async function observeFirmware(attempt,initial=false){
  const outcome=observed??await firmwareOutcome(attempt,true);
  if(outcome===undefined)throw new UiRequestError('firmwareUnknown');
  firmwareAttempt=null;
- firmwareText(outcome,{version:attempt.offer.version});
+ finishFirmware(t(outcome,{version:attempt.offer.version}));
 }
 const firmwareDialog=el('firmwareDialog');
 const firmwareButton=el('firmwareUpdate');
-async function openFirmwareOffer(){
- notify('');
- attribute('firmwareUpdate','aria-busy','true');
- update('firmwareCheckSpinner','hidden',false);
- let offer;
- try{
-  offer=await checkFirmware(state?.version,await firmwareSession());
- }catch(error){
-  notify(errorMessage(error));
-  return;
- }finally{
-  attribute('firmwareUpdate','aria-busy','false');
-  update('firmwareCheckSpinner','hidden',true);
- }
- if(!offer){
-  notify(t('firmwareCurrent'));
-  return;
- }
- showFirmwareOffer(offer);
- text('firmwareStatus',t('firmwareAvailable',offer));
- firmwareDialog.showModal();
- renderNotice();
+function restoreFirmwareFocus(){
+ if(!firmwareDialog.open&&!firmwareButton.disabled&&document.activeElement===document.body)
+  firmwareButton.focus({preventScroll:true});
 }
 firmwareButton.addEventListener('click',async()=>{
  if(firmwareButton.disabled||firmwareDialog.open)return;
- const restoreFocus=document.activeElement===firmwareButton;
- firmwareRunning=true;showFirmwareOffer(null);
+ notify('');
+ attribute('firmwareUpdate','aria-busy','true');
+ update('firmwareCheckSpinner','hidden',false);
+ firmwareRunning=true;
+ showFirmwareOffer(null);
  try{
   if(firmwareAttempt){
-   notify('');
-   firmwareDialog.showModal();
-   firmwareText('firmwareUnknown');
    await observeFirmware(firmwareAttempt);
-  }else await openFirmwareOffer();
- }catch(error){setFirmwareActivity(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+   return;
+  }
+  const offer=await checkFirmware(state?.version,await firmwareSession());
+  if(!offer){
+   finishFirmware(t('firmwareCurrent'));
+   return;
+  }
+  showFirmwareOffer(offer);
+  firmwareDialog.showModal();
+  renderNotice();
+ }catch(error){finishFirmware(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
  finally{
-  firmwareRunning=false;controls();
-  if(restoreFocus&&!firmwareDialog.open&&!firmwareButton.disabled&&document.activeElement===document.body)
-   firmwareButton.focus({preventScroll:true});
+  attribute('firmwareUpdate','aria-busy','false');
+  update('firmwareCheckSpinner','hidden',true);
+  firmwareRunning=false;
+  controls();
+  restoreFirmwareFocus();
  }
 });
 firmwareDialog.addEventListener('close',()=>{
  if(firmwareDialog.open)return;
- setFirmwareActivity('');
- if(!firmwareButton.disabled)firmwareButton.focus({preventScroll:true});
+ showFirmwareOffer(null);
+ restoreFirmwareFocus();
 });
-el('firmwareClose').addEventListener('click',()=>{if(!firmwareRunning)firmwareDialog.close();});
-firmwareDialog.addEventListener('cancel',event=>{if(firmwareRunning)event.preventDefault();});
+el('firmwareClose').addEventListener('click',()=>firmwareDialog.close());
 el('firmwareInstall').addEventListener('click',async()=>{
  controls();
  if(el('firmwareInstall').disabled||!firmwareOffer)return;
  const offer=firmwareOffer;
- busy=firmwareRunning=true;cancelDrag();cancelLightWatch();showFirmwareOffer(null);notify('');
- firmwareText('firmwareCheck');
+ busy=firmwareRunning=true;
+ firmwareDialog.close();
+ cancelDrag();
+ cancelLightWatch();
+ showFirmwareOffer(null);
+ notify('');
+ firmwareText('firmwarePreparing');
  try{
   await requireFirmwareSession(offer.session);
   const source=await firmwareSource();
@@ -1323,8 +1324,13 @@ el('firmwareInstall').addEventListener('click',async()=>{
    });
   }catch(error){firmwareAttempt=null;throw error;}
   await observeFirmware(firmwareAttempt,true);
- }catch(error){setFirmwareActivity(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
- finally{busy=firmwareRunning=false;controls();refresh();}
+ }catch(error){finishFirmware(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+ finally{
+  busy=firmwareRunning=false;
+  controls();
+  await refresh();
+  restoreFirmwareFocus();
+ }
 });
 
 const settings=el('settingsDialog');
