@@ -4,12 +4,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import urljoin
 import zipfile
 
 
@@ -29,7 +31,15 @@ def create_files(root, names):
 
 
 def installer_html(version):
-    return f'<script type="module">import {{ ESPLoader, Transport }} from "./vendor/esptool-js-{version}.bundle.js";</script>'
+    return f'''<head>
+<title>Install supramatic-hcp-esp32</title>
+</head>
+<script type="module">
+  import {{ ESPLoader, Transport }} from "./vendor/esptool-js-{version}.bundle.js";
+  const controller = attachWebInstaller({{
+    root,
+  }});
+</script>'''
 
 
 def sha(data):
@@ -230,12 +240,29 @@ class OtaSiteTests(unittest.TestCase):
                 validate(before_prune=True)
 
             shutil.rmtree(bootstrap)
+            with self.assertRaisesRegex(ValueError, "Pages root differs"):
+                validate()
+            (root / "index.html").write_bytes(checker.render_installer_index(
+                (stable / "installer/index.html").read_bytes(), STABLE
+            ))
             self.assertEqual(validate()["version"], STABLE)
             previous = root / "versions" / "0.7.58"
             self.release(previous, "0.7.58")
             with self.assertRaisesRegex(ValueError, "exactly one stable release"):
                 validate()
             self.assertEqual(validate(before_prune=True)["version"], STABLE)
+
+    def test_public_root_renders_the_installer_with_versioned_assets(self):
+        html = (ROOT / "installer/index.html").read_bytes()
+        public = checker.render_installer_index(html, STABLE)
+        self.assertIn(b'<title>Install supramatic-hcp-esp32</title>', public)
+        self.assertIn(b'manifestPath: new URL("manifest.json", document.baseURI).href,', public)
+        self.assertNotIn(b'http-equiv="refresh"', public)
+        project = "https://example.test/supramatic-hcp-esp32/"
+        base = urljoin(project, re.search(rb'<base href="([^"]+)">', public)[1].decode())
+        self.assertEqual(urljoin(base, "manifest.json"), project + f"versions/{STABLE}/installer/manifest.json")
+        self.assertEqual(urljoin(base, "./garage-icon.svg"), project + f"versions/{STABLE}/installer/garage-icon.svg")
+        self.assertEqual(urljoin(base, "../source.tar.gz"), project + f"versions/{STABLE}/source.tar.gz")
 
     def test_source_provenance_checks_the_full_archived_bytes(self):
         info = {"version": STABLE, "git_commit": self.commit}

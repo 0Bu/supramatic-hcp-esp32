@@ -46,23 +46,7 @@ else
 fi
 release="$work/versions/$version"
 
-render_index() {
-    cat <<PAGE
-<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="0; url=versions/$version/installer/">
-<title>supramatic-hcp-esp32</title>
-<a href="versions/$version/installer/">Web Installer</a>
-<a href="versions/$version/ota.zip">Signed OTA</a>
-<a href="versions/$version/source.tar.gz">Source</a>
-</html>
-PAGE
-}
-
 if [[ "$version" == "$current" ]]; then
-    cmp -s "$work/index.html" <(render_index)
     if [[ "$redeploy" == false ]]; then
         # A retry keeps the original signed bytes and source for the same revision.
         [[ "$(jq -er '.git_commit' "$release/release.json")" == "$GITHUB_SHA" ]]
@@ -72,8 +56,8 @@ else
     cp -R -- "$payload/." "$release/"
     cp -- "$release/release.json" "$work/latest.json"
     printf '{"version":"%s"}\n' "$version" > "$work/stable.json"
-    render_index > "$work/index.html"
 fi
+python3 "$scripts/check-ota-site.py" "$work" --write-installer-index
 
 for obsolete in "$work"/versions/*; do
     if [[ "$obsolete" != "$release" ]]; then
