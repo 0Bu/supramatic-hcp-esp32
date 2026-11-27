@@ -188,7 +188,7 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertIn("pull_request_target:", text)
         self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", text)
         self.assertNotIn("ref: ${{ github.event.pull_request.head", text)
-        self.assertIn("python3 .trusted-policy/scripts/check-pr-metadata.py", text)
+        self.assertIn("python3 scripts/check-pr-metadata.py", text)
         self.assertNotIn("secrets.", text)
 
 
