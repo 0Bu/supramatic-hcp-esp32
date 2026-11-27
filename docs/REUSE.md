@@ -19,5 +19,7 @@
   observations draw on Tesla Key ESP32 `78423d3cb3fdadf50b0e3ac01428cbdc06a136d8`.
 - Espressif HAP and managed dependencies are pinned in `dependencies.lock*`.
   SDK adapters and their license are under `integrations/esp_hap`.
-- `qrcode-generator@2.0.4` and `esptool-js@0.7.0` are bundled with upstream
-  notices. The esptool-js bundle embeds [pako and atob-lite](../installer/vendor/esptool-js-0.7.0.THIRD-PARTY-NOTICES.txt).
+- `qrcode-generator@2.0.4` and `esptool-js@0.7.1` are bundled with upstream
+  notices. The esptool-js bundle is the unmodified npm `package/bundle.js`
+  with [pinned archive integrity](../installer/vendor/esptool-js-0.7.1.LICENSE)
+  and [pako and atob-lite notices](../installer/vendor/esptool-js-0.7.1.THIRD-PARTY-NOTICES.txt).

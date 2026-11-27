@@ -22,6 +22,17 @@ VERSIONS = DEPLOYER["VERSIONS"]
 BOOTSTRAP_VERSION = VERSIONS["BOOTSTRAP_VERSION"]
 public_version = VERSIONS["public_version"]
 app_filename = VERSIONS["app_filename"]
+ESPTOOL_JS_VERSION = INSTALLER["ESPTOOL_JS_VERSION"]
+LEGACY_ESPTOOL_VERSIONS = {"0.7.0"}
+ESPTOOL_IMPORT = re.compile(rb'from "\./vendor/esptool-js-([0-9]+\.[0-9]+\.[0-9]+)\.bundle\.js"')
+
+
+def installer_esptool_assets(version):
+    return {f"installer/{name}" for name in INSTALLER["esptool_assets"](version)}
+
+
+RETIRED_ESPTOOL_FILES = {asset for version in LEGACY_ESPTOOL_VERSIONS
+                         for asset in installer_esptool_assets(version)}
 INSTALLER_FILES = {
     "LICENSE", "manifest.json", "artifacts.json", INSTALLER["APP"],
     *INSTALLER["PARTS"].values(), *INSTALLER["STATIC_ASSETS"],
@@ -41,8 +52,21 @@ def ota_files(version):
     return {"ota-artifact.json", "ota-artifact.sig", app_filename(version)}
 
 
-def release_files(version):
-    return RELEASE_FILES if version == BOOTSTRAP_VERSION else RELEASE_FILES | ota_files(version)
+def release_files(version, esptool_version=ESPTOOL_JS_VERSION):
+    files = RELEASE_FILES if version == BOOTSTRAP_VERSION else RELEASE_FILES | ota_files(version)
+    if esptool_version == ESPTOOL_JS_VERSION:
+        return files
+    return (files - installer_esptool_assets(ESPTOOL_JS_VERSION)) | installer_esptool_assets(esptool_version)
+
+
+def installer_esptool_version(html):
+    imports = ESPTOOL_IMPORT.findall(html)
+    if len(imports) != 1:
+        raise ValueError("Expected one versioned esptool-js bundle import")
+    version = imports[0].decode("ascii")
+    if version != ESPTOOL_JS_VERSION and version not in LEGACY_ESPTOOL_VERSIONS:
+        raise ValueError("Unrecognized esptool-js version in the installer")
+    return version
 
 
 def release_info(data):
@@ -132,6 +156,8 @@ def validate_payload(folder):
             files.add(relative)
     if files != expected:
         raise ValueError("Incomplete OTA release payload")
+    if installer_esptool_version((folder / "installer/index.html").read_bytes()) != ESPTOOL_JS_VERSION:
+        raise ValueError("New installer payload must import the current esptool-js bundle")
     validate_release(lambda name: (folder / name).read_bytes(), version)
 
 
@@ -162,12 +188,17 @@ def validate_tree(repository, tree):
             raise ValueError("Unexpected path in OTA Pages archive")
         _, version, filename = parts
         public_version(version)
-        if filename not in release_files(version):
+        if filename not in release_files(version) and filename not in RETIRED_ESPTOOL_FILES:
             raise ValueError("Unexpected path in OTA Pages archive")
         releases.setdefault(version, {})[filename] = oid
-    if (BOOTSTRAP_VERSION not in releases or not SITE_FILES <= site_files.keys() or
-            any(files.keys() != release_files(version) for version, files in releases.items())):
+    if BOOTSTRAP_VERSION not in releases or not SITE_FILES <= site_files.keys():
         raise ValueError("Incomplete OTA Pages archive")
+    for version, files in releases.items():
+        if "installer/index.html" not in files:
+            raise ValueError("Incomplete OTA Pages archive")
+        installer_release = installer_esptool_version(git("cat-file", "blob", files["installer/index.html"]))
+        if files.keys() != release_files(version, installer_release):
+            raise ValueError("Incomplete or unexpected OTA Pages archive assets")
 
     latest = max(releases, key=lambda version: public_version(version)[0])
     if site_files["latest.json"] != releases[latest]["release.json"]:

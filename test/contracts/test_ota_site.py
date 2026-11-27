@@ -26,6 +26,10 @@ def create_files(root, names):
         path.write_text("fixture")
 
 
+def installer_html(version):
+    return f'<script type="module">import {{ ESPLoader, Transport }} from "./vendor/esptool-js-{version}.bundle.js";</script>'
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -90,8 +94,9 @@ class OtaSiteTests(unittest.TestCase):
         )
         return {"ota-artifact.json": index, "ota-artifact.sig": signature, manifest["file"]: bytes(data)}
 
-    def release(self, directory, version):
-        create_files(directory, checker.release_files(version))
+    def release(self, directory, version, esptool_version=checker.ESPTOOL_JS_VERSION):
+        create_files(directory, checker.release_files(version, esptool_version))
+        (directory / "installer/index.html").write_text(installer_html(esptool_version))
         package = self.signed_package(version)
         with zipfile.ZipFile(directory / "ota.zip", "w") as archive:
             for name, data in package.items():
@@ -130,6 +135,11 @@ class OtaSiteTests(unittest.TestCase):
             root = Path(temporary)
             package = self.release(root, STABLE)
             checker.validate_payload(root)
+            index = root / "installer/index.html"
+            index.write_text(installer_html("0.7.0"))
+            with self.assertRaisesRegex(ValueError, "must import the current esptool-js bundle"):
+                checker.validate_payload(root)
+            index.write_text(installer_html(checker.ESPTOOL_JS_VERSION))
             app = root / checker.app_filename(STABLE)
             app.write_bytes(b"altered")
             with self.assertRaisesRegex(ValueError, "Stable OTA feed differs"):
@@ -167,7 +177,7 @@ class OtaSiteTests(unittest.TestCase):
             git(root, "config", "core.filemode", "true")
             create_files(root, checker.SITE_FILES)
             bootstrap = root / "versions" / BOOTSTRAP
-            self.release(bootstrap, BOOTSTRAP)
+            self.release(bootstrap, BOOTSTRAP, "0.7.0")
             latest = root / "latest.json"
             latest.write_bytes((bootstrap / "release.json").read_bytes())
             validate()
@@ -179,6 +189,17 @@ class OtaSiteTests(unittest.TestCase):
             self.release(stable, STABLE)
             latest.write_bytes((stable / "release.json").read_bytes())
             validate()
+            legacy_index = bootstrap / "installer/index.html"
+            legacy_index.write_text(installer_html(checker.ESPTOOL_JS_VERSION))
+            with self.assertRaisesRegex(ValueError, "Incomplete or unexpected OTA Pages archive assets"):
+                validate()
+            legacy_index.write_text(installer_html("0.7.0"))
+            stray_bundle = next(asset for asset in checker.installer_esptool_assets("0.7.0")
+                                if asset.endswith(".bundle.js"))
+            create_files(stable, [stray_bundle])
+            with self.assertRaisesRegex(ValueError, "Incomplete or unexpected OTA Pages archive assets"):
+                validate()
+            (stable / stray_bundle).unlink()
             pointer.write_text(f'{{"version":"{STABLE}","url":"https://example.invalid"}}\n')
             with self.assertRaisesRegex(ValueError, "Stable offer differs"):
                 validate()

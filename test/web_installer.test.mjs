@@ -1016,7 +1016,7 @@ test("the published page checks the device first and keeps a compact framed log 
   assert.match(html, /onSerialLine: setup.line/);
   assert.match(html, /onSessionReset: setup.reset/);
   // Local installer: the pinned esptool-js bundle is vendored, never loaded from a CDN.
-  assert.match(html, /from "\.\/vendor\/esptool-js-0\.7\.0\.bundle\.js"/);
+  assert.match(html, /from "\.\/vendor\/esptool-js-0\.7\.1\.bundle\.js"/);
   assert.doesNotMatch(html, /https:\/\/cdn\./);
   assert.doesNotMatch(html, /esp-web-install-button/);
 });
@@ -1078,7 +1078,7 @@ function lifecyclePort(name) {
   return port;
 }
 
-// Like esptool-js 0.7.0: the loader opens the port through Transport.connect(device.open) and the
+// Like esptool-js 0.7.1: the loader opens the port through Transport.connect(device.open) and the
 // transport closes it in disconnect().
 function lifecycleEsptool() {
   class Transport {

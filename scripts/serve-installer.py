@@ -25,11 +25,19 @@ PARTS = {
     "partition_table/partition-table.bin": "supramatic-hcp-esp32-web-partition-table.bin",
     "ota_data_initial.bin": "supramatic-hcp-esp32-web-ota_data_initial.bin",
 }
+ESPTOOL_JS_VERSION = "0.7.1"
+ESPTOOL_JS_BUNDLE_SHA256 = "d6a4b0b7c9b747a7370cfa976164a962f56332d5faa7c3b45cdb95a2a8b1d456"
+
+
+def esptool_assets(version):
+    prefix = f"vendor/esptool-js-{version}"
+    return tuple(f"{prefix}.{suffix}" for suffix in ("bundle.js", "LICENSE", "THIRD-PARTY-NOTICES.txt"))
+
+
 STATIC_ASSETS = (
     "index.html", "garage-icon.svg",
     "web-installer.mjs", "serial-port-release.mjs", "matter-setup.mjs", "setup-card.mjs",
-    "vendor/esptool-js-0.7.0.bundle.js", "vendor/esptool-js-0.7.0.LICENSE",
-    "vendor/esptool-js-0.7.0.THIRD-PARTY-NOTICES.txt",
+    *esptool_assets(ESPTOOL_JS_VERSION),
     "vendor/qrcode-generator-2.0.4.mjs", "vendor/qrcode-generator-MIT.txt",
 )
 
@@ -122,6 +130,9 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
     else:
         shutil.rmtree(site, ignore_errors=True)
         shutil.copytree(ROOT / "installer", site)
+    esptool_bundle = site / esptool_assets(ESPTOOL_JS_VERSION)[0]
+    if hashlib.sha256(esptool_bundle.read_bytes()).hexdigest() != ESPTOOL_JS_BUNDLE_SHA256:
+        raise ValueError("Installer bundle does not match the pinned esptool-js distribution")
     shutil.copyfile(ROOT / "LICENSE", site / "LICENSE")
     for name, data in files.items():
         (site / name).write_bytes(data)

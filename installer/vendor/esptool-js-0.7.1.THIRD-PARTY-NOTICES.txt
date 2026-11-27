@@ -1,5 +1,5 @@
-Third-party notices for the esptool-js 0.7.0 browser bundle
-The esptool-js Apache-2.0 license is in esptool-js-0.7.0.LICENSE.
+Third-party notices for the esptool-js 0.7.1 browser bundle
+The esptool-js Apache-2.0 license is in esptool-js-0.7.1.LICENSE.
 
 pako 2.1.0 (MIT AND Zlib)
 Source: https://registry.npmjs.org/pako/-/pako-2.1.0.tgz
