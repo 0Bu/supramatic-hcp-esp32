@@ -14,8 +14,7 @@ body {
  container-type:inline-size; max-width:640px; margin:auto;
  padding:clamp(16px,3vw,24px) clamp(12px,3vw,20px);
 }
-h1,h2,p { margin:0; }
-h1 { font-size:clamp(1rem,4.3vw,1.6rem); font-weight:750; letter-spacing:-.035em; overflow-wrap:anywhere; }
+h2,p { margin:0; }
 h2 { font-size:1.05rem; font-weight:680; }
 button,input { font:inherit; color:inherit; }
 button {
@@ -24,17 +23,32 @@ button {
 }
 button:disabled { cursor:default; opacity:.5; }
 button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-header { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
-.identity { min-width:0; }
 .device-meta {
- display:flex; flex-wrap:wrap; gap:0 .42rem; color:var(--muted); font-size:.86rem;
+ display:flex; align-items:center; flex-wrap:wrap; gap:0 .42rem;
+ margin-top:6px; color:var(--muted); font-size:.86rem;
 }
-.device-meta span:empty,
-.device-meta:has(#deviceIp:empty, #version:empty) .device-meta-separator { display:none; }
-#firmwareUpdate { min-height:0; padding:0 2px; border:0; border-radius:3px; background:none; text-decoration:underline; }
+.device-meta-group { display:inline-flex; align-items:center; gap:.42rem; white-space:nowrap; }
+.device-meta button { min-height:32px; padding:0; border-radius:3px; }
+#firmwareUpdate { text-decoration:underline; }
+.firmware-check-spinner {
+ flex:none; width:.9em; height:.9em; border:2px solid var(--line);
+ border-top-color:var(--accent); border-radius:50%; animation:firmware-check-spin .75s linear infinite;
+}
+@keyframes firmware-check-spin { to { transform:rotate(1turn); } }
+.status-toast {
+ position:fixed; z-index:4; left:50%;
+ bottom:calc(var(--notice-inset,0px) + max(12px,env(safe-area-inset-bottom)));
+ width:max-content; max-width:calc(100% - 24px); padding:9px 14px;
+ border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--fg);
+ box-shadow:0 6px 24px #0008; font-size:.9rem; overflow-wrap:anywhere; pointer-events:none;
+ opacity:0; visibility:hidden; transform:translate(-50%,calc(100% + 12px));
+ transition:opacity .2s ease,transform .2s ease,visibility 0s .2s;
+}
+.status-toast[data-visible="true"] {
+ opacity:1; visibility:visible; transform:translate(-50%,0); transition-delay:0s;
+}
+.status-toast:empty { visibility:hidden; opacity:0; transition:none; }
 .device-source { margin-inline-start:.4em; color:var(--accent); }
-.product-icon { display:grid; place-items:center; flex:none; width:48px; height:48px; border-radius:14px; background:var(--blue); }
-.product-icon svg { width:26px; height:26px; }
 .door-card {
  --card-inset:clamp(8px,calc(3cqi - 1px),18px);
  --tool-size:clamp(40px,12cqi,48px);
@@ -54,7 +68,12 @@ header { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
 .door-card[data-light="true"]::before { opacity:1; }
 .door-main,.tools { grid-area:1 / 1; min-width:0; }
 .door-main { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); }
-.door-main h2 { grid-area:1 / 1; align-self:start; justify-self:start; }
+.door-main h2 {
+ grid-area:1 / 1; align-self:start; justify-self:start; z-index:1;
+ max-width:calc(100% - var(--tool-size) - var(--tool-gap));
+}
+#settingName { display:block; max-width:100%; padding:4px 6px; text-align:left; overflow-wrap:anywhere; }
+#settingName:hover:not(:disabled) { background:#93c5fd12; }
 .door-stage {
  grid-area:1 / 1; display:grid; grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);
  justify-items:center; margin-inline:calc(var(--tool-size) + var(--tool-gap));
@@ -101,14 +120,13 @@ header { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
 .signal[data-bars="1"] i:first-child,.signal[data-bars="2"] i:nth-child(-n+2),
 .signal[data-bars="3"] i:nth-child(-n+3),.signal[data-bars="4"] i { opacity:1; }
 .signal[data-bars="1"],.signal[data-bars="2"] { color:var(--amber); }
-#message { grid-row:3; align-self:start; margin-top:8px; color:var(--muted); font-size:.86rem; overflow-wrap:anywhere; }
-#message:empty,body:has(dialog[open]) #message { display:none; }
 body:has(dialog[open]) { overflow:hidden; }
 dialog {
  width:min(460px,calc(100% - 32px)); max-height:calc(100% - 32px); margin:auto; padding:0;
  color:var(--fg); background:var(--card); border:0; border-radius:20px;
- box-shadow:0 20px 60px #0008; animation:sheet .22s ease-out;
+ box-shadow:0 20px 60px #0008;
 }
+dialog[open] > .dialog-content { animation:sheet .22s ease-out; }
 dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 @keyframes sheet { from { opacity:0; transform:translateY(8px) scale(.98); } }
 @keyframes fade { from { opacity:0; } }
@@ -134,14 +152,10 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 .field input:focus { background:#334669; }
 .field input[aria-invalid="true"] { background:#4b2837; }
 .field input::selection { background:var(--accent); color:var(--bg); }
-#popupMessage,#syslogReadError { color:var(--accent); }
-#popupMessage:empty,#syslogReadError:empty,#popupMessage:not(:empty) + #syslogReadError { display:none; }
 .pairing-code { display:grid; justify-items:center; gap:10px; text-align:center; }
 .qr svg { display:block; width:144px; height:144px; border-radius:8px; }
 #code,#matterCode { color:var(--fg); font:600 1rem ui-monospace,monospace; }
-.support-tools { display:flex; justify-content:flex-end; margin-top:6px; }
-.support-tools button { color:var(--accent); }
-.support-tools button:hover,#diagnosisPanel summary:hover { background:#93c5fd12; }
+#diagnosisPanel summary:hover { background:#93c5fd12; }
 .diagnosis-values { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:6px 12px; margin:0; font-size:.9rem; }
 .diagnosis-values dt { color:var(--muted); }
 .diagnosis-values dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
@@ -162,28 +176,16 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 #supportPreview { display:block; width:100%; min-height:9em; margin-top:8px; padding:8px;
  border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg);
  font:inherit; font-size:.82rem; resize:vertical; }
-#supportFeedback { margin-top:8px; }
-#supportFeedback:empty { display:none; }
 @media (prefers-reduced-motion:reduce) {
  *,*::before,*::after { transition:none!important; animation:none!important; }
 }
 </style>
-<header>
- <span class="product-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21V9l9-7 9 7v12H3Z"/><path d="M7 21V11h10v10M7 14h10M7 17h10"/></svg></span>
- <div class="identity">
-  <h1>supramatic-hcp-esp32</h1>
-  <p class="device-meta">
-   <span id="deviceIp"></span> <span class="device-meta-separator" aria-hidden="true">·</span> <span id="version"></span><button id="firmwareUpdate" type="button" aria-haspopup="dialog" data-i18n-aria-label="firmwareTitle" hidden disabled></button>
-   <a id="firmwareSource" class="device-source" data-i18n="sourceCode" rel="noreferrer" hidden>Source code</a>
-  </p>
- </div>
-</header>
 <main>
  <section id="doorCard" class="door-card" aria-labelledby="doorTitle">
   <div class="door-main">
-   <h2 id="doorTitle" data-i18n="garageDoor">Garage door</h2>
+   <h2 id="doorTitle"><button id="settingName" type="button" aria-haspopup="dialog" disabled>Garage</button></h2>
    <div class="door-stage">
-    <button id="doorArt" class="door-art" type="button" aria-label="Garage door" data-i18n-aria-label="garageDoor" aria-describedby="message" disabled>
+    <button id="doorArt" class="door-art" type="button" aria-label="Garage door" data-i18n-aria-label="garageDoor" disabled>
      <svg viewBox="0 0 240 176" class="door-svg" fill="none" aria-hidden="true">
       <defs>
        <clipPath id="doorClip"><rect x="30" y="23" width="180" height="136" rx="3"/></clipPath>
@@ -203,7 +205,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
       <path d="M12 161h216" stroke="#657894" stroke-width="3" stroke-linecap="round"/>
      </svg>
     </button>
-    <p id="message" role="status"></p>
    </div>
   </div>
   <div class="tools" role="group" aria-label="Status and settings" data-i18n-aria-label="settings">
@@ -229,7 +230,15 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
    </div>
   </div>
  </section>
- <div class="support-tools"><button id="settingDiagnosis" type="button" aria-haspopup="dialog" data-i18n="diagnostics">Diagnostics</button></div>
+ <footer class="device-meta">
+  <button id="settingDiagnosis" type="button" aria-haspopup="dialog" data-i18n-aria-label="deviceDiagnostics">supramatic-hcp-esp32</button>
+  <span id="deviceIpGroup" class="device-meta-group" hidden><span aria-hidden="true">·</span><span id="deviceIp"></span></span>
+  <span id="deviceVersionGroup" class="device-meta-group" hidden>
+   <span aria-hidden="true">·</span><span id="version"></span>
+   <button id="firmwareUpdate" type="button" aria-haspopup="dialog" aria-busy="false" data-i18n-aria-label="firmwareTitle" hidden disabled></button>
+   <span id="firmwareCheckSpinner" class="firmware-check-spinner" aria-hidden="true" hidden></span>
+  </span>
+ </footer>
 </main>
 <dialog id="settingsDialog" aria-labelledby="popupTitle">
  <div class="dialog-content">
@@ -240,8 +249,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
     <span id="newCodeTip" class="tool-tip" role="tooltip" data-i18n="renewHomekitCode">Renew HomeKit code</span>
    </div>
   </div>
-  <p id="popupMessage" role="status"></p>
-  <p id="syslogReadError" role="status" hidden></p>
   <div id="homekitPanel" class="dialog-body" hidden>
    <p id="homekitDetail">—</p>
    <div id="pairing" class="pairing-code" hidden>
@@ -268,10 +275,21 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
     </div>
    </form>
   </div>
+  <div id="namePanel" class="dialog-body" hidden>
+   <form id="doorNameForm" class="dialog-form">
+    <div class="field">
+     <label for="doorNameInput" data-i18n="cardName">Card name</label>
+     <input id="doorNameInput" type="text" maxlength="48" placeholder="Garage" autocomplete="off">
+    </div>
+    <div class="dialog-actions">
+     <button id="doorNameCancel" type="button" data-i18n="cancel">Cancel</button>
+     <button id="doorNameSave" class="primary" type="submit" data-i18n="save" disabled>Save</button>
+    </div>
+   </form>
+  </div>
   <div id="diagnosisPanel" class="dialog-body" hidden>
-   <p id="diagnosisMessage" role="status"></p>
    <dl class="diagnosis-values">
-    <dt>Firmware</dt><dd id="diagnosisVersion" data-i18n="unavailable">Not available</dd>
+    <dt>Firmware</dt><dd><span id="diagnosisVersion" data-i18n="unavailable">Not available</span><a id="firmwareSource" class="device-source" data-i18n="sourceCode" rel="noreferrer" hidden>Source code</a></dd>
     <dt data-i18n="wifi">Wi-Fi</dt><dd id="diagnosisWifi" data-i18n="unavailable">Not available</dd>
     <dt>HomeKit</dt><dd id="diagnosisHomeKit" data-i18n="unavailable">Not available</dd>
     <dt>Matter</dt><dd id="diagnosisMatter" data-i18n="unavailable">Not available</dd>
@@ -293,7 +311,6 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
      <button id="supportCopy" type="button" data-i18n="copy">Copy</button>
      <a id="supportDownload" class="report-download" download="supramatic-hcp-esp32-support.txt">Download</a>
     </div>
-    <p id="supportFeedback" role="status"></p>
    </details>
    <div class="dialog-actions">
     <button id="diagnosisClose" type="button" data-i18n="close">Close</button>
@@ -302,10 +319,11 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
   </div>
  </div>
 </dialog>
+<p id="statusToast" class="status-toast" role="status" aria-atomic="true"></p>
 <dialog id="firmwareDialog" aria-labelledby="firmwareTitle">
  <div class="dialog-content">
   <h2 id="firmwareTitle" data-i18n="firmwareTitle">Firmware updates</h2>
-  <p id="firmwareStatus" role="status"></p>
+  <p id="firmwareStatus" hidden></p>
   <p id="firmwareNotice" data-i18n="firmwareNotice" hidden>Garage controls may be temporarily unavailable during the installation. Keep the door stationary.</p>
   <p id="firmwareStationary" data-i18n="firmwareStationary" hidden>Installation requires fresh feedback from a stationary door.</p>
   <div class="dialog-actions">
@@ -324,6 +342,11 @@ const numberFormat=new Intl.NumberFormat(locale);
 const translations={
  sourceCode:["Source code", "Quellcode"],
  garageDoor:["Garage door", "Garagentor"],
+ renameGarage:["Rename garage card", "Garagenkarte umbenennen"],
+ cardName:["Card name", "Kartenname"],
+ invalidCardName:["The name is too long or contains unsupported characters.", "Der Name ist zu lang oder enthält ungültige Zeichen."],
+ cardNameSaveFailed:["Could not save the card name. Check the status.", "Der Kartenname konnte nicht gespeichert werden. Prüfe den Status."],
+ deviceDiagnostics:["supramatic-hcp-esp32 diagnostics", "supramatic-hcp-esp32 Diagnose"],
  settings:["Status and settings", "Status und Einstellungen"],
  light:["Light", "Licht"],
  wifi:["Wi-Fi", "WLAN"],
@@ -560,6 +583,8 @@ const deviceErrors={
  "HomeKit is not ready":"homekitNotReady",
  "Invalid Syslog target":"invalidSyslogTarget",
  "Syslog persistence failed; refresh status":"syslogSaveFailed",
+ "Invalid garage card name":"invalidCardName",
+ "Garage card name persistence failed; refresh status":"cardNameSaveFailed",
  "Not paired":"notPairedError",
  "Unpair persistence failed":"unpairSaveFailed",
  "Matter unpair failed":"matterUnpairFailed",
@@ -578,7 +603,8 @@ class UiRequestError extends Error{
 const errorMessage=error=>error instanceof UiRequestError?error.message:t('requestFailed');
 
 let state=null, statusAt=null, token='', busy=false, reading=null, pair=null, matterPair=null;
-let connectionError=false, doorMessage='';
+let noticeTimer, notice='', connectionStatus='', doorStatus='', firmwareActivity='';
+let diagnosisActivity='', syslogIssue='';
 let doorReceiptWatch=null;
 let firmwareOffer=null, firmwareOfferExpires=0, firmwareAttempt=null, firmwareRunning=false;
 const el=id=>document.getElementById(id);
@@ -592,12 +618,32 @@ function attribute(id,name,value){
  if(value===null){if(element.hasAttribute(name))element.removeAttribute(name);}
  else if(element.getAttribute(name)!==value)element.setAttribute(name,value);
 }
-function message(value){
- const popup=el('settingsDialog').open;
- doorMessage=popup?'':value;
- text('popupMessage',popup?value:'');
- renderDoorMessage(freshDoor());
- connectionError=false;
+function renderNotice(){
+ const firmware=el('firmwareDialog'), settings=el('settingsDialog');
+ const host=firmware.open?firmware:settings.open?settings:document.body;
+ const toast=el('statusToast');
+ if(toast.parentElement!==host)host.append(toast);
+ const panelStatus=firmware.open?firmwareActivity:
+  syslogOpen()?syslogIssue:diagnosisOpen()?diagnosisActivity:'';
+ const value=notice||panelStatus||connectionStatus||doorStatus;
+ text('statusToast',value);
+ attribute('statusToast','data-visible',value?'true':null);
+}
+function notify(value){
+ clearTimeout(noticeTimer);
+ notice=value;
+ renderNotice();
+ if(value)noticeTimer=setTimeout(()=>{notice='';renderNotice();},3000);
+}
+const visualViewport=window.visualViewport;
+if(visualViewport){
+ const updateNoticeInset=()=>{
+  const inset=Math.max(0,window.innerHeight-visualViewport.height-visualViewport.offsetTop);
+  el('statusToast').style.setProperty('--notice-inset',inset+'px');
+ };
+ visualViewport.addEventListener('resize',updateNoticeInset);
+ visualViewport.addEventListener('scroll',updateNoticeInset);
+ updateNoticeInset();
 }
 async function api(path,options={},timeout=10000,expectedStatus){
  const controller=new AbortController();
@@ -702,7 +748,8 @@ function cancelDrag(){
  renderDoor();
 }
 function renderDoorMessage(door){
- text('message',doorMessage||(door?.error?t('driveFault'):state&&!door?t('doorUnavailable'):receiptMessage(door)));
+ doorStatus=door?.error?t('driveFault'):state&&!door?t('doorUnavailable'):receiptMessage(door);
+ renderNotice();
 }
 function receiptMessage(door){
  const watch=doorReceiptWatch;
@@ -814,7 +861,9 @@ function render(){
  const bars=[-85,-75,-65,-55].filter(threshold=>hasSignal&&rssi>=threshold).length;
  const ip=s?.connected&&typeof s.ip==='string'&&s.ip!=='0.0.0.0'?s.ip:'';
  text('deviceIp',ip);
+ update('deviceIpGroup','hidden',!ip);
  if(s){
+  text('settingName',typeof s.door_name==='string'&&s.door_name?s.door_name:'Garage');
   const version=s.version||'';
   text('version',version);
   text('firmwareUpdate',version);
@@ -823,6 +872,7 @@ function render(){
    ?'https://0bu.github.io/supramatic-hcp-esp32/versions/'+version+'/source.tar.gz':null;
   attribute('firmwareSource','href',source);
   update('firmwareSource','hidden',!source);
+  update('deviceVersionGroup','hidden',!version);
  }
  update('version','hidden',s?.stable_ota===true);
  update('firmwareUpdate','hidden',s?.stable_ota!==true);
@@ -882,8 +932,14 @@ function qrSvg(payload){
  for(let row=0;row<size;row++)for(let col=0;col<size;col++)if(qr.isDark(row,col))path+='M'+(col+quiet)+' '+(row+quiet)+'h1v1h-1z';
  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+full+' '+full+'" shape-rendering="crispEdges"><rect width="'+full+'" height="'+full+'" fill="#fff"/><path d="'+path+'" fill="#000"/></svg>';
 }
+const cardNameAvailable=()=>typeof state?.door_name==='string'&&state.hap_ready&&
+ !state.pending&&!state.storage_error;
 function controls(){
  const blocked=busy||!token||!state||!statusFresh();
+ update('settingName','disabled',blocked||firmwareRunning||!cardNameAvailable());
+ update('doorNameInput','disabled',busy);
+ update('doorNameCancel','disabled',busy);
+ update('doorNameSave','disabled',blocked||firmwareRunning||!cardNameAvailable());
  update('syslogTarget','disabled',busy||!syslogPrefilled);
  update('syslogCancel','disabled',busy);
  update('syslogSave','disabled',blocked||!syslogConfig||!state.hap_ready||state.pending||state.storage_error);
@@ -895,6 +951,7 @@ function controls(){
  update('firmwareClose','disabled',firmwareRunning);
  if(firmwareOffer&&performance.now()>=firmwareOfferExpires){
   firmwareOffer=null;
+  update('firmwareStatus','hidden',true);
   update('firmwareNotice','hidden',true);
   update('firmwareInstall','hidden',true);
   firmwareText('firmwareOfferExpired');
@@ -946,12 +1003,13 @@ function refresh(){
      showPairing();showMatter();
     }
    }
-   if(connectionError)message('');
+   if(connectionStatus){connectionStatus='';renderNotice();}
   }catch(error){
    cancelLightWatch();
    doorReceiptWatch=null;
    state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
-   render();message(errorMessage(error));connectionError=true;
+   connectionStatus=errorMessage(error);
+   render();
   }finally{
    controls();
    reading=null;
@@ -962,7 +1020,7 @@ function refresh(){
 }
 async function mutate(path,fields,stillAllowed,onAccepted){
  if(busy||!token||!statusFresh())return false;
- busy=true;controls();message('');
+ busy=true;controls();notify('');
  let sent=false,accepted=false;
  try{
   if(reading)await reading;
@@ -975,7 +1033,7 @@ async function mutate(path,fields,stillAllowed,onAccepted){
   accepted=true;
  }catch(error){
   const reason=errorMessage(error);
-  message(sent&&!error.status?t('actionUnconfirmed',{reason}):reason);
+  notify(sent&&!error.status?t('actionUnconfirmed',{reason}):reason);
  }finally{
   busy=false;token='';controls();await refresh();
  }
@@ -994,7 +1052,11 @@ const firmwareErrors={
  install_rejected:'firmwareInstallRejected'
 };
 const firmwareError=reason=>Object.hasOwn(firmwareErrors,reason)?firmwareErrors[reason]:'firmwareBlocked';
-const firmwareText=(key,values)=>text('firmwareStatus',t(key,values));
+function setFirmwareActivity(value){
+ firmwareActivity=value;
+ renderNotice();
+}
+const firmwareText=(key,values)=>setFirmwareActivity(t(key,values));
 const uncertainResponse=error=>error instanceof UiRequestError&&
  ['connectionLost','timeout','invalidResponse'].includes(error.key);
 function firmwareStationary(sample){
@@ -1006,6 +1068,7 @@ function firmwareStationary(sample){
 function showFirmwareOffer(offer){
  firmwareOffer=offer;
  firmwareOfferExpires=performance.now()+120000;
+ update('firmwareStatus','hidden',!offer);
  update('firmwareNotice','hidden',!offer);
  update('firmwareInstall','hidden',!offer);
  controls();
@@ -1176,20 +1239,52 @@ async function observeFirmware(attempt,initial=false){
  firmwareText(outcome,{version:attempt.offer.version});
 }
 const firmwareDialog=el('firmwareDialog');
-el('firmwareUpdate').addEventListener('click',async()=>{
- if(el('firmwareUpdate').disabled)return;
- firmwareDialog.showModal();
- firmwareRunning=true;showFirmwareOffer(null);
- firmwareText(firmwareAttempt?'firmwareUnknown':'firmwareCheck');
+const firmwareButton=el('firmwareUpdate');
+async function openFirmwareOffer(){
+ notify('');
+ attribute('firmwareUpdate','aria-busy','true');
+ update('firmwareCheckSpinner','hidden',false);
+ let offer;
  try{
-  if(firmwareAttempt)await observeFirmware(firmwareAttempt);
-  else{
-   const offer=await checkFirmware(state?.version,await firmwareSession());
-   showFirmwareOffer(offer);
-   firmwareText(offer?'firmwareAvailable':'firmwareCurrent',offer);
-  }
- }catch(error){text('firmwareStatus',firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
- finally{firmwareRunning=false;controls();}
+  offer=await checkFirmware(state?.version,await firmwareSession());
+ }catch(error){
+  notify(errorMessage(error));
+  return;
+ }finally{
+  attribute('firmwareUpdate','aria-busy','false');
+  update('firmwareCheckSpinner','hidden',true);
+ }
+ if(!offer){
+  notify(t('firmwareCurrent'));
+  return;
+ }
+ showFirmwareOffer(offer);
+ text('firmwareStatus',t('firmwareAvailable',offer));
+ firmwareDialog.showModal();
+ renderNotice();
+}
+firmwareButton.addEventListener('click',async()=>{
+ if(firmwareButton.disabled||firmwareDialog.open)return;
+ const restoreFocus=document.activeElement===firmwareButton;
+ firmwareRunning=true;showFirmwareOffer(null);
+ try{
+  if(firmwareAttempt){
+   notify('');
+   firmwareDialog.showModal();
+   firmwareText('firmwareUnknown');
+   await observeFirmware(firmwareAttempt);
+  }else await openFirmwareOffer();
+ }catch(error){setFirmwareActivity(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+ finally{
+  firmwareRunning=false;controls();
+  if(restoreFocus&&!firmwareDialog.open&&!firmwareButton.disabled&&document.activeElement===document.body)
+   firmwareButton.focus({preventScroll:true});
+ }
+});
+firmwareDialog.addEventListener('close',()=>{
+ if(firmwareDialog.open)return;
+ setFirmwareActivity('');
+ if(!firmwareButton.disabled)firmwareButton.focus({preventScroll:true});
 });
 el('firmwareClose').addEventListener('click',()=>{if(!firmwareRunning)firmwareDialog.close();});
 firmwareDialog.addEventListener('cancel',event=>{if(firmwareRunning)event.preventDefault();});
@@ -1197,7 +1292,7 @@ el('firmwareInstall').addEventListener('click',async()=>{
  controls();
  if(el('firmwareInstall').disabled||!firmwareOffer)return;
  const offer=firmwareOffer;
- busy=firmwareRunning=true;cancelDrag();cancelLightWatch();showFirmwareOffer(null);
+ busy=firmwareRunning=true;cancelDrag();cancelLightWatch();showFirmwareOffer(null);notify('');
  firmwareText('firmwareCheck');
  try{
   await requireFirmwareSession(offer.session);
@@ -1218,12 +1313,12 @@ el('firmwareInstall').addEventListener('click',async()=>{
    });
   }catch(error){firmwareAttempt=null;throw error;}
   await observeFirmware(firmwareAttempt,true);
- }catch(error){text('firmwareStatus',firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+ }catch(error){setFirmwareActivity(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
  finally{busy=firmwareRunning=false;controls();refresh();}
 });
 
 const settings=el('settingsDialog');
-const panels={Homekit:'HomeKit',Matter:'Matter',Syslog:'Syslog',Diagnosis:t('diagnostics')};
+const panels={Homekit:'HomeKit',Matter:'Matter',Syslog:'Syslog',Diagnosis:t('diagnostics'),Name:t('renameGarage')};
 let activePanel=null;
 function openSettings(key){
  if(settings.open)return;
@@ -1231,10 +1326,12 @@ function openSettings(key){
  activePanel=key;
  for(const panel of Object.keys(panels))update(panel.toLowerCase()+'Panel','hidden',panel!==key);
  text('popupTitle',panels[key]);
- text('popupMessage','');
  const syslog=key==='Syslog';
- update('syslogReadError','hidden',!syslog);
  showPairing();
+ if(key==='Name'){
+  update('doorNameInput','value',state.door_name);
+  attribute('doorNameInput','aria-invalid',null);
+ }
  if(syslog){
   syslogPrefilled=false;
   update('syslogTarget','value','');
@@ -1244,7 +1341,9 @@ function openSettings(key){
  }
  el('setting'+key).focus();
  settings.showModal();
+ renderNotice();
  el('popupTitle').focus({preventScroll:true});
+ if(key==='Name')el('doorNameInput').focus({preventScroll:true});
  if(syslog){
   focusSyslogOnDesktop();
   refreshSyslog();
@@ -1252,10 +1351,27 @@ function openSettings(key){
  if(key==='Diagnosis')void refreshDiagnosis();
 }
 for(const key of Object.keys(panels))el('setting'+key).addEventListener('click',()=>openSettings(key));
+el('doorNameCancel').addEventListener('click',()=>{if(!busy)settings.close();});
+el('doorNameInput').addEventListener('input',()=>{
+ attribute('doorNameInput','aria-invalid',null);
+});
+el('doorNameForm').addEventListener('submit',async event=>{
+ event.preventDefault();
+ if(!settings.open||activePanel!=='Name'||el('doorNameSave').disabled)return;
+ const name=el('doorNameInput').value.trim();
+ if(new TextEncoder().encode(name).length>48||/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(name)){
+  attribute('doorNameInput','aria-invalid','true');
+  notify(t('invalidCardName'));
+  return;
+ }
+ if(name===state.door_name||await mutate('/door-name',{name,confirm:'NAME'},cardNameAvailable))
+  settings.close();
+});
 el('syslogCancel').addEventListener('click',()=>{if(!busy)settings.close();});
 el('diagnosisClose').addEventListener('click',()=>settings.close());
 settings.addEventListener('close',()=>{
  if(settings.open)return;
+ renderNotice();
  if(activePanel)el('setting'+activePanel).focus({preventScroll:true});
  activePanel=null;
 });
@@ -1413,7 +1529,6 @@ function renderDiagnosis(report,liveStatus){
  const support=['supramatic-hcp-esp32 – '+t('supportReport'),...reportValues].join('\n')+'\n';
  update('supportPreview','value',support);
  attribute('supportDownload','href','data:text/plain;charset=utf-8,'+encodeURIComponent(support));
- text('supportFeedback','');
  update('supportDetails','hidden',false);
 }
 async function readDiagnosis(){
@@ -1432,19 +1547,20 @@ async function refreshDiagnosis(){
  if(!diagnosisOpen())return;
  const generation=++diagnosisGeneration;
  update('diagnosisReload','disabled',true);
- text('diagnosisMessage',diagnosisCollected?t('diagnosisRefreshing'):t('diagnosisLoading'));
+ diagnosisActivity=diagnosisCollected?t('diagnosisRefreshing'):t('diagnosisLoading');
+ notify('');
  diagnosisRead??=readDiagnosis().finally(()=>{diagnosisRead=null;});
  const {report,liveStatus}=await diagnosisRead;
  if(!diagnosisOpen()||generation!==diagnosisGeneration)return;
  if(report){
   renderDiagnosis(report,liveStatus);
   diagnosisCollected=true;
-  text('diagnosisMessage',t('diagnosisSnapshot'));
- }else if(diagnosisCollected){
-  text('diagnosisMessage',t('diagnosisRefreshFailed'));
+  diagnosisActivity='';
+  notify(t('diagnosisSnapshot'));
  }else{
-  renderDiagnosis(null,liveStatus);
-  text('diagnosisMessage',t('diagnosisReadFailed'));
+  if(!diagnosisCollected)renderDiagnosis(null,liveStatus);
+  diagnosisActivity=t(diagnosisCollected?'diagnosisRefreshFailed':'diagnosisReadFailed');
+  renderNotice();
  }
  update('diagnosisReload','disabled',false);
 }
@@ -1456,12 +1572,12 @@ el('supportCopy').addEventListener('click',async()=>{
  if(!diagnosisOpen()||!content)return;
  try{
   await navigator.clipboard.writeText(content);
-  if(diagnosisOpen()&&generation===diagnosisGeneration)text('supportFeedback',t('reportCopied'));
+  if(diagnosisOpen()&&generation===diagnosisGeneration)notify(t('reportCopied'));
  }catch{
   if(!diagnosisOpen()||generation!==diagnosisGeneration)return;
   preview.focus();
   preview.select();
-  text('supportFeedback',t('reportSelected'));
+  notify(t('reportSelected'));
  }
 });
 
@@ -1494,13 +1610,13 @@ function refreshSyslog(){
     sending:t('udpActive'),send_error:t('sendError'),config_error:t('storageError')};
    text('syslogSummary',data.storage_error?t('storageError'):labels[data.state]||t('ready'));
    attribute('settingSyslog','data-active',String(!data.storage_error&&['ready','sending'].includes(data.state)));
-   text('syslogReadError',data.storage_error?t('saveFailed'):'');
+   syslogIssue=data.storage_error?t('saveFailed'):'';
    if(syslogOpen())fillSyslog();
   }catch(error){
    if(busy)return;
    syslogConfig=null;
    text('syslogSummary',t('unreachable'));
-   text('syslogReadError',errorMessage(error));
+   syslogIssue=errorMessage(error);
    attribute('settingSyslog','data-active','false');
   }finally{
    syslogRead=null;controls();focusSyslogOnDesktop();
@@ -1512,7 +1628,7 @@ function clearSyslogError(){
  attribute('syslogTarget','aria-invalid',null);
 }
 function syslogError(value){
- message(value);
+ notify(value);
  attribute('syslogTarget','aria-invalid','true');
  syslogTarget.focus();
 }
@@ -1541,10 +1657,7 @@ el('syslogForm').addEventListener('submit',async event=>{
  if(syslogRead)await syslogRead;
  await refreshSyslog();
 });
-syslogTarget.addEventListener('input',()=>{
- clearSyslogError();
- text('popupMessage','');
-});
+syslogTarget.addEventListener('input',clearSyslogError);
 // Match Tesla's popup behavior: select on activation and retain native caret placement
 // on a subsequent tap or click in the active field.
 const popupTextField=target=>target?.matches?.('dialog input, dialog textarea')&&typeof target.selectionStart==='number';

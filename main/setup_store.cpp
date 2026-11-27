@@ -48,4 +48,36 @@ esp_err_t save_config(const Config& config) {
         result = ESP_ERR_INVALID_STATE;
     return result;
 }
+esp_err_t load_door_name(DoorCardName& name) {
+    nvs_handle_t handle{};
+    auto         result = nvs_open("sm_setup", NVS_READONLY, &handle);
+    DoorCardName stored{};
+    if (result == ESP_OK) {
+        size_t bytes = stored.size();
+        result       = nvs_get_blob(handle, "door_name", stored.data(), &bytes);
+        nvs_close(handle);
+        if (result == ESP_OK && bytes != stored.size()) return ESP_ERR_INVALID_SIZE;
+    }
+    if (result == ESP_ERR_NVS_NOT_FOUND) {
+        name = {};
+        return ESP_OK;
+    }
+    if (result != ESP_OK) return result;
+    if (!valid_door_name(stored)) return ESP_ERR_INVALID_STATE;
+    name = stored;
+    return ESP_OK;
+}
+esp_err_t save_door_name(const DoorCardName& name) {
+    if (!valid_door_name(name)) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t handle{};
+    auto         result = nvs_open("sm_setup", NVS_READWRITE, &handle);
+    if (result != ESP_OK) return result;
+    result = nvs_set_blob(handle, "door_name", name.data(), name.size());
+    if (result == ESP_OK) result = nvs_commit(handle);
+    nvs_close(handle);
+    if (result != ESP_OK) return result;
+    DoorCardName readback{};
+    result = load_door_name(readback);
+    return result == ESP_OK && name != readback ? ESP_ERR_INVALID_STATE : result;
+}
 } // namespace supramatic::setup

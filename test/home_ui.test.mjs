@@ -14,6 +14,7 @@ const tokenA = 'a'.repeat(32), tokenB = 'b'.repeat(32);
 const status = {
   connected: true, pending: false, storage_error: false, hap_ready: true, paired_controllers: 0,
   ip: '192.0.2.7', operation: 'idle', uptime_ms: 3_723_000, hcp_ready: true, bus_seen: true,
+  door_name: '',
   door: { state:'closed', position_200:0, light:false, error:false, age_ms:50 },
   version: 'test', board: 'atoms3_lite_a131', setup_button: 'G41'
 };
@@ -33,9 +34,9 @@ const accepted=()=>({...ok({}),status:202});
 function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=false,prepared=false,
                    changed=false,badScratch=false,lostRestart=false,lostInstall=false,badElf=false,
                    staleRestartProof=false,rollback=false,checkRejected,unrecorded=false,
-                   otherSession='',locale='en-US'}={}){
+                   holdInitialCheck=false,otherSession='',locale='en-US'}={}){
  let checks=0,restart=0,scratch=0,install=0,finalReads=0,nonce=0,testNow=0;
- let restartReads=0, lostBeforeAdmission=false, sourceReconciled=false;
+ let restartReads=0, lostBeforeAdmission=false, sourceReconciled=false, releaseCheck;
  const runningElf='f'.repeat(64);
  const legacySlot='ota_0',targetSlot='ota_1';
  const ui=loadUi((path,options,fallback)=>{
@@ -52,6 +53,7 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
     lostBeforeAdmission&&!sourceReconciled?'6'.repeat(64):updated&&!badElf?stableOffer.elf:runningElf});
   if(path===stableFeed+'/check'&&post){
    checks++;
+   if(holdInitialCheck&&checks===1)return new Promise(resolve=>{releaseCheck=()=>resolve(accepted());});
    return checkRejected?{ok:false,status:503,json:async()=>({reason:checkRejected})}:accepted();
   }
   if(path===stableFeed+'/status'&&lostBeforeAdmission&&checks===2)return ok({state:'idle',nonce:0});
@@ -88,20 +90,33 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
   return fallback(path);
  },{qrcode,navigator:{languages:[locale]},performance:{now:()=>testNow},
     crypto:{getRandomValues:array=>{array[0]=++nonce;return array;}}});
- return {...ui,advanceTime:ms=>{testNow+=ms;},confirmSource:()=>{sourceReconciled=true;}};
+ return {...ui,advanceTime:ms=>{testNow+=ms;},confirmSource:()=>{sourceReconciled=true;},
+  releaseCheck:()=>releaseCheck()};
 }
 const firmwarePosts=ui=>ui.posts().map(request=>request.path);
 async function settleFirmware(ui){
  for(let i=0;i<8;i++){await settle();await ui.expire(1500);}
 }
 
-test('stable version click checks read-only and exposes the localized offer',async()=>{
+test('stable version click shows a spinner, checks once and exposes the localized offer',async()=>{
  const dev=stableUi({enabled:false});
  await settle();
  assert.equal(dev.element('firmwareUpdate').hidden,true);
  assert.deepEqual(firmwarePosts(dev),[]);
- const ui=stableUi({locale:'de-DE'});
- await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ const ui=stableUi({locale:'de-DE',holdInitialCheck:true});
+ await settle();
+ ui.element('statusToast').textContent='Die Firmware ist aktuell.';
+ await ui.fire('firmwareUpdate:click');
+ assert.equal(ui.element('statusToast').textContent,'');
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(ui.element('firmwareUpdate').getAttribute('aria-busy'),'true');
+ assert.equal(ui.element('firmwareCheckSpinner').hidden,false);
+ assert.equal(ui.element('statusToast').getAttribute('data-visible'),null);
+ await ui.fire('firmwareUpdate:click');
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+ ui.releaseCheck();await settleFirmware(ui);
+ assert.equal(ui.element('firmwareCheckSpinner').hidden,true);
+ assert.equal(ui.element('firmwareUpdate').getAttribute('aria-busy'),'false');
  assert.equal(ui.element('firmwareDialog').open,true);
  assert.equal(ui.element('firmwareTitle').textContent,'Firmware-Updates');
  assert.match(ui.element('firmwareStatus').textContent,/0\.7\.60 ist verfügbar/);
@@ -111,18 +126,49 @@ test('stable version click checks read-only and exposes the localized offer',asy
  assert.equal(ui.posts()[0].options.body,undefined);
 });
 
-test('typed update check refusals are localized before polling',async()=>{
+test('current firmware shows a short localized toast without opening a dialog',async()=>{
+ for(const [locale,expected] of [['en-US','Firmware is up to date.'],['de-DE','Die Firmware ist aktuell.']]){
+  const ui=stableUi({locale,offer:{state:'current'}});
+  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+  assert.equal(ui.element('firmwareDialog').open,false);
+  assert.equal(ui.element('firmwareCheckSpinner').hidden,true);
+  assert.equal(ui.element('firmwareUpdate').getAttribute('aria-busy'),'false');
+  assert.equal(ui.element('statusToast').getAttribute('data-visible'),'true');
+  assert.equal(ui.element('statusToast').textContent,expected);
+  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+  await ui.expire(3000);
+  assert.equal(ui.element('statusToast').getAttribute('data-visible'),null);
+ }
+});
+
+test('typed update check refusals stay in the localized toast before polling',async()=>{
  const ui=stableUi({locale:'de-DE',checkRejected:'time_unavailable'});
  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(ui.element('firmwareCheckSpinner').hidden,true);
  assert.equal(ui.element('firmwareInstall').hidden,true);
- assert.equal(ui.element('firmwareStatus').textContent,'Die Gerätezeit ist noch nicht verfügbar.');
+ assert.equal(ui.element('statusToast').getAttribute('data-visible'),'true');
+ assert.equal(ui.element('statusToast').textContent,'Die Gerätezeit ist noch nicht verfügbar.');
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
  assert.ok(!ui.paths().includes(stableFeed+'/status'));
 });
 
+test('a non-newer offer is rejected in the toast and never opens the dialog',async()=>{
+ const ui=stableUi({offer:{...stableOffer,version:'0.7.59'}});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.equal(ui.element('firmwareInstall').hidden,true);
+ assert.equal(ui.element('statusToast').getAttribute('data-visible'),'true');
+ assert.equal(ui.element('statusToast').textContent,'The device could not verify the release.');
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+});
+
 test('install obtains restart and restored scratch proof with new session and observes final probation',async()=>{
  const ui=stableUi({lostRestart:true,lostInstall:true});
- await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ await settle();
+ const toast=ui.element('statusToast'),pageHost=toast.parentElement;
+ await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(toast.parentElement,ui.element('firmwareDialog'));
  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check','/debug/ulp/restart','/debug/ulp/flash',
    stableFeed+'/check',stableFeed+'/install']);
@@ -138,7 +184,12 @@ test('install obtains restart and restored scratch proof with new session and ob
  assert.equal(install.options.headers['X-Confirm-OTA'],'UPDATE');
  assert.equal(install.options.headers['X-ULP-Nonce'],'00000003');
  assert.equal(install.options.body,undefined);
- assert.match(ui.element('firmwareStatus').textContent,/Version 0\.7\.60 installed/);
+ await ui.expire(3000);
+ assert.match(toast.textContent,/Version 0\.7\.60 installed/);
+ assert.equal(toast.getAttribute('data-visible'),'true');
+ await ui.fire('firmwareClose:click');
+ assert.equal(toast.parentElement,pageHost);
+ assert.equal(toast.getAttribute('data-visible'),null);
 });
 
 test('a stale restart nonce cannot permit scratch writes',async()=>{
@@ -147,9 +198,9 @@ test('a stale restart nonce cannot permit scratch writes',async()=>{
  await ui.fire('firmwareInstall:click');
  for(let i=0;i<8;i++)await settle();
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check','/debug/ulp/restart']);
- assert.match(ui.element('firmwareStatus').textContent,/HCP bus/);
+ assert.match(ui.element('statusToast').textContent,/HCP bus/);
  await settleFirmware(ui);
- assert.match(ui.element('firmwareStatus').textContent,/installed/);
+ assert.match(ui.element('statusToast').textContent,/installed/);
 });
 
 test('an unrelated LAN session cannot authorize preparation or installation',async()=>{
@@ -159,7 +210,7 @@ test('an unrelated LAN session cannot authorize preparation or installation',asy
   await ui.fire('firmwareInstall:click');await settleFirmware(ui);
   assert.deepEqual(firmwarePosts(ui),otherSession==='before'?[stableFeed+'/check']:
     [stableFeed+'/check','/debug/ulp/restart']);
-  assert.match(ui.element('firmwareStatus').textContent,/device session changed/);
+  assert.match(ui.element('statusToast').textContent,/device session changed/);
  }
 });
 
@@ -176,7 +227,7 @@ test('moving or changing feedback, bad scratch proof and a changed offer prevent
   await ui.fire('firmwareInstall:click');await settleFirmware(ui);
   assert.equal(ui.posts().length,count);
   assert.ok(!firmwarePosts(ui).includes(stableFeed+'/install'));
-  assert.match(ui.element('firmwareStatus').textContent,message);
+  assert.match(ui.element(args.moving?'firmwareStatus':'statusToast').textContent,message);
  }
 });
 
@@ -186,13 +237,13 @@ test('an expired offer requires a new check and a rollback never presents succes
  expired.advanceTime(120000);
  await expired.fire('firmwareInstall:click');await settleFirmware(expired);
  assert.deepEqual(firmwarePosts(expired),[stableFeed+'/check']);
- assert.match(expired.element('firmwareStatus').textContent,/offer expired/);
+ assert.match(expired.element('statusToast').textContent,/offer expired/);
 
  const ui=stableUi({prepared:true,rollback:true,lostInstall:true});
  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
- assert.match(ui.element('firmwareStatus').textContent,/previous firmware is active/);
+ assert.match(ui.element('statusToast').textContent,/previous firmware is active/);
 });
 
 test('mismatched ELF cannot confirm success and re-opening observes with GET only',async()=>{
@@ -200,7 +251,7 @@ test('mismatched ELF cannot confirm success and re-opening observes with GET onl
  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
  ui.advanceTime(460000);await settleFirmware(ui);
- assert.match(ui.element('firmwareStatus').textContent,/Installation status is unknown/);
+ assert.match(ui.element('statusToast').textContent,/Installation status is unknown/);
  await ui.poll();await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
 });
@@ -214,15 +265,15 @@ test('lost unrecorded install consumes its single deadline and can reconcile onl
  assert.equal(ui.element('firmwareClose').disabled,true);
 
  ui.advanceTime(455000);await settleFirmware(ui);await ui.poll();
- assert.match(ui.element('firmwareStatus').textContent,/Installation status is unknown/);
+ assert.match(ui.element('statusToast').textContent,/Installation status is unknown/);
  await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settle();
  assert.equal(ui.element('firmwareClose').disabled,false);
- assert.match(ui.element('firmwareStatus').textContent,/Installation status is unknown/);
+ assert.match(ui.element('statusToast').textContent,/Installation status is unknown/);
  assert.deepEqual(firmwarePosts(ui),posts);
 
  ui.confirmSource();
  await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settle();
- assert.match(ui.element('firmwareStatus').textContent,/recorded no installation/);
+ assert.match(ui.element('statusToast').textContent,/recorded no installation/);
  assert.deepEqual(firmwarePosts(ui),posts);
  assert.equal(ui.element('firmwareInstall').hidden,true);
  await ui.fire('firmwareClose:click');await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
@@ -240,7 +291,7 @@ test('Syslog prefills its single target field and leaves it alone while the popu
   await ui.fire('settingSyslog:click');
   const input=ui.element('syslogTarget');
   assert.equal(input.value,'192.0.2.8:1514');
-  assert.equal(ui.element('syslogReadError').textContent,'');
+  assert.equal(ui.element('statusToast').textContent,'');
   assert.doesNotMatch(ui.html,/gesendet ·|verworfen/);
   port=1515;await ui.poll();
   assert.equal(input.value,'192.0.2.8:1514');
@@ -258,7 +309,7 @@ test('Syslog saves IP:PORT with the current session and defaults to 514 for an I
     assert.equal(post.options.headers['Content-Type'],'application/x-www-form-urlencoded');
     const body=new URLSearchParams(String(post.options.body));
     assert.deepEqual(Object.fromEntries(body),{server:'192.0.2.9',port,confirm:'SYSLOG',token:tokenA});
-    assert.equal(ui.element('message').textContent,'');
+    assert.equal(ui.element('statusToast').textContent,'');
   }
 });
 test('Syslog accepts an empty field to disable forwarding and rejects invalid input without a POST',async()=>{
@@ -279,7 +330,7 @@ test('a lost Syslog save response retains the draft and never replays the change
   ui.element('syslogTarget').value='192.0.2.9:5514';await ui.fire('syslogTarget:input');
   await ui.fire('syslogForm:submit');await ui.poll();
   assert.equal(ui.posts().length,1);assert.equal(ui.element('syslogTarget').value,'192.0.2.9:5514');
-  assert.match(ui.element('popupMessage').textContent,/nicht automatisch wiederholt/);
+  assert.match(ui.element('statusToast').textContent,/nicht automatisch wiederholt/);
 });
 test('a Syslog persistence failure preserves the draft and exposes the failure',async()=>{
   const ui=loadSyslogUi(()=>rejected(503,'Syslog persistence failed; refresh status'));await settle();
@@ -287,7 +338,7 @@ test('a Syslog persistence failure preserves the draft and exposes the failure',
   ui.element('syslogTarget').value='192.0.2.9:514';await ui.fire('syslogTarget:input');
   await ui.fire('syslogForm:submit');
   assert.equal(ui.posts().length,1);
-  assert.equal(ui.element('popupMessage').textContent,'Die Syslog-Einstellungen konnten nicht gespeichert werden. Prüfe den Status.');
+  assert.equal(ui.element('statusToast').textContent,'Die Syslog-Einstellungen konnten nicht gespeichert werden. Prüfe den Status.');
   assert.equal(ui.element('syslogTarget').value,'192.0.2.9:514');
 });
 
@@ -334,7 +385,7 @@ test('diagnosis is on demand and copy and download share only the typed preview'
   assert.equal(decodeURIComponent(ui.element('supportDownload').getAttribute('href').split(',')[1]),value);
   await ui.fire('supportCopy:click');
   assert.deepEqual(copied,[value]);
-  assert.match(ui.element('supportFeedback').textContent,/kopiert/);
+  assert.match(ui.element('statusToast').textContent,/kopiert/);
   await ui.fire('diagnosisClose:click');
   assert.equal(ui.element('settingsDialog').open,false);
   await ui.fire('settingHomekit:click');
@@ -392,10 +443,14 @@ test('older or malformed diagnostics keep missing fields explicit and offline re
   assert.doesNotMatch(value,/private-field|__proto__/);
   offline=true;
   await ui.fire('diagnosisReload:click');
-  assert.match(ui.element('diagnosisMessage').textContent,/Sichtbar ist der letzte Bericht/);
+  assert.match(ui.element('statusToast').textContent,/Sichtbar ist der letzte Bericht/);
   assert.equal(preview.value,value);
   await ui.fire('supportCopy:click');
-  assert.match(ui.element('supportFeedback').textContent,/Bericht markiert/);
+  assert.match(ui.element('statusToast').textContent,/Bericht markiert/);
+  await ui.expire(3000);
+  assert.match(ui.element('statusToast').textContent,/Sichtbar ist der letzte Bericht/);
+  await ui.fire('diagnosisClose:click');
+  assert.equal(ui.element('statusToast').getAttribute('data-visible'),null);
 });
 
 test('failed initial diagnostics leaves a preview with explicit unavailable evidence',async()=>{
@@ -404,7 +459,7 @@ test('failed initial diagnostics leaves a preview with explicit unavailable evid
   await ui.fire('settingDiagnosis:click');
   assert.equal(ui.element('diagnosisReload').disabled,false);
   assert.equal(ui.element('supportDetails').hidden,false);
-  assert.match(ui.element('diagnosisMessage').textContent,/konnte nicht abgerufen werden/);
+  assert.match(ui.element('statusToast').textContent,/konnte nicht abgerufen werden/);
   assert.match(ui.element('supportPreview').value,/Gerätediagnose: Nicht verfügbar/);
   assert.doesNotMatch(ui.element('supportPreview').value,/private-error-detail/);
 });
@@ -434,10 +489,12 @@ test('status is rendered for everyone', async () => {
   assert.doesNotMatch(ui.html,/id="(?:settingBus|busPanel|uptime)"/);
 });
 
-test('the header follows the current address and links the exact release source', async () => {
+test('the card footer follows the current address and diagnostics links the exact release source', async () => {
   let next = status;
   const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...next }) : fallback(path));
   await settle();
+  assert.doesNotMatch(ui.html, /<header>|class="product-icon"|class="support-tools"/);
+  assert.match(ui.html, /<\/section>\s*<footer class="device-meta">\s*<button id="settingDiagnosis"[^>]*>supramatic-hcp-esp32<\/button>/);
   assert.equal(ui.element('deviceIp').textContent, status.ip);
   assert.equal(ui.element('firmwareSource').hidden, true);
   for (const [patch, shown] of [
@@ -449,6 +506,7 @@ test('the header follows the current address and links the exact release source'
     next = { ...status, version: '0.7.55-dev', ...patch };
     await ui.poll();
     assert.equal(ui.element('deviceIp').textContent, shown);
+    assert.equal(ui.element('deviceIpGroup').hidden, !shown);
     assert.equal(ui.element('version').textContent, '0.7.55-dev');
     assert.equal(ui.element('firmwareSource').getAttribute('href'),
       'https://0bu.github.io/supramatic-hcp-esp32/versions/0.7.55-dev/source.tar.gz');
@@ -458,6 +516,58 @@ test('the header follows the current address and links the exact release source'
   await ui.poll();
   assert.equal(ui.element('firmwareSource').getAttribute('href'), null);
   assert.equal(ui.element('firmwareSource').hidden, true);
+});
+
+test('the garage card name is saved on the device and can be reset to Garage', async () => {
+  let storedName = '';
+  const ui = loadUi((path, options, fallback) => {
+    if (path === '/status') return ok({ ...status, door_name: storedName });
+    if (path === '/door-name') {
+      storedName = new URLSearchParams(String(options.body)).get('name');
+      return ok({ ok:true });
+    }
+    return fallback(path);
+  });
+  await settle();
+  assert.equal(ui.element('settingName').textContent,'Garage');
+  await ui.fire('settingName:click');
+  assert.equal(ui.element('popupTitle').textContent,'Garagenkarte umbenennen');
+  assert.equal(ui.element('doorNameInput').value,'');
+  ui.element('doorNameInput').value='  Gäste & Garage  ';
+  await ui.poll();
+  assert.equal(ui.element('doorNameInput').value,'  Gäste & Garage  ');
+  await ui.fire('doorNameForm:submit');
+  assert.equal(ui.posts().length,1);
+  assert.equal(ui.posts()[0].path,'/door-name');
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(String(ui.posts()[0].options.body))),
+    {name:'Gäste & Garage',confirm:'NAME',token:tokenA});
+  assert.equal(ui.element('settingName').textContent,'Gäste & Garage');
+  assert.equal(ui.element('settingsDialog').open,false);
+  await ui.fire('settingName:click');
+  assert.equal(ui.element('doorNameInput').value,'Gäste & Garage');
+  ui.element('doorNameInput').value='';
+  await ui.fire('doorNameForm:submit');
+  assert.equal(storedName,'');
+  assert.equal(ui.element('settingName').textContent,'Garage');
+});
+
+test('an invalid or rejected garage card name keeps the last saved name', async () => {
+  const ui = loadUi((path, options, fallback) => path === '/door-name' ?
+    rejected(503,'Garage card name persistence failed; refresh status') : fallback(path));
+  await settle();
+  await ui.fire('settingName:click');
+  ui.element('doorNameInput').value='ä'.repeat(25);
+  await ui.fire('doorNameForm:submit');
+  assert.equal(ui.posts().length,0);
+  assert.equal(ui.element('doorNameInput').getAttribute('aria-invalid'),'true');
+  ui.element('doorNameInput').value='Freie Garage';
+  await ui.fire('doorNameInput:input');
+  await ui.fire('doorNameForm:submit');
+  assert.equal(ui.posts().length,1);
+  assert.equal(ui.element('settingsDialog').open,true);
+  assert.equal(ui.element('doorNameInput').value,'Freie Garage');
+  assert.equal(ui.element('settingName').textContent,'Garage');
+  assert.match(ui.element('statusToast').textContent,/Kartenname konnte nicht gespeichert/);
 });
 
 test('paired: no code is requested, a shown code leaves the page, and unpairing is offered', async () => {
@@ -492,7 +602,7 @@ test('the HomeKit button unpairs directly once and shows the code', async () => 
   assert.deepEqual(posts.map(c => c.path), ['/unpair']);
   assert.equal(posts[0].options.body.get('confirm'), 'UNPAIR');
   assert.equal(posts[0].options.body.get('token'), tokenA);
-  assert.equal(ui.element('message').textContent, '');
+  assert.equal(ui.element('statusToast').textContent, '');
   assert.equal(ui.element('paired').hidden, true);
   assert.equal(ui.element('code').textContent, '111-22-333');
 });
@@ -505,14 +615,14 @@ test('a lost unpair response is never replayed', async () => {
   await ui.expire();
   await ui.poll(); await ui.fire('window:online'); await ui.fire('document:visibilitychange');
   assert.deepEqual(ui.posts().map(c => c.path), ['/unpair']);
-  assert.match(ui.element('popupMessage').textContent, /nicht automatisch wiederholt/);
+  assert.match(ui.element('statusToast').textContent, /nicht automatisch wiederholt/);
 });
 
 test('pairing between the status and code reads (409) hides the code without an error', async () => {
   const ui = loadUi((path, options, fallback) => path === '/pairing' ? rejected(409, 'Already paired') : fallback(path));
   await settle();
   assert.equal(ui.element('pairing').hidden, true);
-  assert.equal(ui.element('message').textContent, '');
+  assert.equal(ui.element('statusToast').textContent, '');
 });
 
 test('storage faults and HomeKit not ready request no code', async () => {
@@ -531,9 +641,9 @@ test('invalid status fails closed and a connection error clears once the device 
   await settle();
   assert.equal(ui.element('pairing').hidden, true);
   assert.equal(ui.element('newCode').disabled, true);
-  assert.match(ui.element('message').textContent, /Ungültiger Status/);
+  assert.match(ui.element('statusToast').textContent, /Ungültiger Status/);
   invalid = false; await ui.poll();
-  assert.equal(ui.element('message').textContent, '');
+  assert.equal(ui.element('statusToast').textContent, '');
   assert.equal(ui.element('pairing').hidden, false);
 });
 
@@ -552,7 +662,7 @@ test('a new code is requested once with ROTATE and the current token, then re-re
   assert.equal(posts[0].options.body.get('confirm'), 'ROTATE');
   assert.equal(posts[0].options.body.get('token'), tokenA);
   assert.equal(ui.element('code').textContent, '444-55-666');
-  assert.equal(ui.element('message').textContent, '');
+  assert.equal(ui.element('statusToast').textContent, '');
 });
 
 test('a lost code-rotation response is never replayed', async () => {
@@ -562,7 +672,7 @@ test('a lost code-rotation response is never replayed', async () => {
   await ui.expire();
   await ui.poll(); await ui.fire('window:online'); await ui.fire('document:visibilitychange');
   assert.deepEqual(ui.posts().map(c => c.path), ['/pairing-code']);
-  assert.match(ui.element('message').textContent, /nicht automatisch wiederholt/);
+  assert.match(ui.element('statusToast').textContent, /nicht automatisch wiederholt/);
 });
 
 test('hung reads time out and recover', async () => {
@@ -571,7 +681,7 @@ test('hung reads time out and recover', async () => {
   await settle();
   await ui.expire();
   assert.equal(ui.timers.size, 0);
-  assert.match(ui.element('message').textContent, /Zeitüberschreitung/);
+  assert.match(ui.element('statusToast').textContent, /Zeitüberschreitung/);
   hang = false; await ui.poll();
   assert.equal(ui.element('newCode').disabled, false);
 });
@@ -672,7 +782,7 @@ test('Matter: commissioned shows active state and allows unpairing via MUNPAIR',
  assert.deepEqual(posts.map(c => c.path), ['/matter/unpair']);
  assert.equal(posts[0].options.body.get('confirm'), 'MUNPAIR');
  assert.equal(posts[0].options.body.get('token'), tokenA);
- assert.equal(ui.element('message').textContent, '');
+ assert.equal(ui.element('statusToast').textContent, '');
  assert.equal(ui.element('matterPaired').hidden, true);
  assert.equal(ui.element('matterClosed').hidden, false);
 });
@@ -727,7 +837,7 @@ test('Matter: closed window allows opening via MOPEN', async () => {
  assert.deepEqual(posts.map(c => c.path), ['/matter/open']);
  assert.equal(posts[0].options.body.get('confirm'), 'MOPEN');
  assert.equal(posts[0].options.body.get('token'), tokenA);
- assert.equal(ui.element('message').textContent, '');
+ assert.equal(ui.element('statusToast').textContent, '');
 });
 
 test('tapping the door starts, stops, and reverses after observed travel', async () => {
@@ -746,7 +856,7 @@ test('tapping the door starts, stops, and reverses after observed travel', async
   door.state=current;door.position_200=position;
   await ui.poll();
   assert.equal(ui.element('doorArt').getAttribute('aria-label'),label);
-  assert.equal(ui.element('message').textContent,'');
+  assert.equal(ui.element('statusToast').textContent,'');
   await ui.fire('doorArt:pointerdown',pointer(80));
   await ui.fire('doorArt:pointerup',pointer(82));
   await ui.fire('doorArt:click',{detail:1});
@@ -757,7 +867,7 @@ test('tapping the door starts, stops, and reverses after observed travel', async
  assert.doesNotMatch(ui.html,/id="(?:doorAction|doorClose|doorPct|doorHint|doorState)"/);
 });
 
-test('door supports keyboard activation and reports drive errors in the single message line', async () => {
+test('door supports keyboard activation and keeps drive errors visible in the shared toast', async () => {
  const door = { ...status.door };
  const ui = loadUi((path, options, fallback) => path === '/status' ?
   ok({ ...status, door:{...door} }) : fallback(path));
@@ -767,7 +877,9 @@ test('door supports keyboard activation and reports drive errors in the single m
  assert.equal(ui.posts()[0].options.body.get('command'),'open');
  door.error=true;
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Antriebsfehler');
+ assert.equal(ui.element('statusToast').textContent,'Antriebsfehler');
+ await ui.expire(3000);
+ assert.equal(ui.element('statusToast').getAttribute('data-visible'),'true');
  assert.equal(ui.element('doorArt').disabled,true);
  await ui.fire('doorArt:click',{detail:0});
  assert.equal(ui.posts().length,1);
@@ -783,31 +895,31 @@ test('door messages follow only the acknowledged command revision and reported d
  await settle();
  await ui.fire('doorArt:click',{detail:0});
  assert.equal(ui.posts().length,1);
- assert.equal(ui.element('message').textContent,'Auftrag angenommen. Rückmeldung offen.');
+ assert.equal(ui.element('statusToast').textContent,'Auftrag angenommen. Rückmeldung offen.');
 
  door.command_receipt={revision:46,command:'open',state:'target_observed'};
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Auftrag angenommen. Rückmeldung offen.');
+ assert.equal(ui.element('statusToast').textContent,'Auftrag angenommen. Rückmeldung offen.');
  now+=4000;
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Keine passende Rückmeldung zum Auftrag.');
+ assert.equal(ui.element('statusToast').textContent,'Keine passende Rückmeldung zum Auftrag.');
 
  door.command_receipt={revision:47,command:'open',state:'staged'};
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Für den HCP-Bus eingeplant. Rückmeldung offen.');
+ assert.equal(ui.element('statusToast').textContent,'Für den HCP-Bus eingeplant. Rückmeldung offen.');
  door={...door,state:'opening',command_receipt:{...door.command_receipt,state:'direction_observed'}};
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Öffnungsbewegung beobachtet.');
+ assert.equal(ui.element('statusToast').textContent,'Öffnungsbewegung beobachtet.');
  door={...door,state:'open',command_receipt:{...door.command_receipt,state:'target_observed'}};
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Tor als offen gemeldet.');
+ assert.equal(ui.element('statusToast').textContent,'Tor als offen gemeldet.');
  door={...door,error:true};
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Antriebsfehler');
+ assert.equal(ui.element('statusToast').textContent,'Antriebsfehler');
  uptime=200;
  door={...door,error:false};
  await ui.poll();
- assert.equal(ui.element('message').textContent,'');
+ assert.equal(ui.element('statusToast').textContent,'');
  assert.equal(ui.posts().length,1);
 });
 
@@ -822,14 +934,14 @@ test('door status cannot advance the receipt while a different boot session is b
  });
  await settle();
  await ui.fire('doorArt:click',{detail:0});
- assert.equal(ui.element('message').textContent,'Auftrag angenommen. Rückmeldung offen.');
+ assert.equal(ui.element('statusToast').textContent,'Auftrag angenommen. Rückmeldung offen.');
 
  rebooted=true;
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Auftrag angenommen. Rückmeldung offen.');
+ assert.equal(ui.element('statusToast').textContent,'Auftrag angenommen. Rückmeldung offen.');
  finishSession(ok({token:tokenB}));
  await settle();
- assert.equal(ui.element('message').textContent,'');
+ assert.equal(ui.element('statusToast').textContent,'');
  assert.equal(ui.posts().length,1);
 });
 
@@ -845,13 +957,13 @@ test('an expired or lost door receipt never repeats the original action',async()
  await ui.fire('doorArt:click',{detail:0});
  door.command_receipt={revision:51,command:'open',state:'expired'};
  await ui.poll();
- assert.equal(ui.element('message').textContent,'Auftrag abgelaufen. Ausführung nicht bestätigt.');
+ assert.equal(ui.element('statusToast').textContent,'Auftrag abgelaufen. Ausführung nicht bestätigt.');
  session=tokenB;
  await ui.poll();
- assert.equal(ui.element('message').textContent,'');
+ assert.equal(ui.element('statusToast').textContent,'');
  await ui.fire('doorArt:click',{detail:0});
  await ui.poll();
- assert.match(ui.element('message').textContent,/nicht automatisch wiederholt/);
+ assert.match(ui.element('statusToast').textContent,/nicht automatisch wiederholt/);
  assert.equal(ui.posts().length,2);
 });
 
@@ -898,7 +1010,7 @@ test('door drag previews travel and submits a single command on release in each 
     await ui.fire('doorArt:pointerdown', pointer(start));
     await ui.fire('doorArt:pointermove', pointer(end));
     assert.notEqual(slats.getPropertyValue('--lift'), originalLift);
-    assert.equal(ui.element('message').textContent,'');
+    assert.equal(ui.element('statusToast').textContent,'');
     assert.equal(ui.posts().length, 0);
     await ui.poll();
     assert.notEqual(slats.getPropertyValue('--lift'), originalLift, 'poll preserves preview');
@@ -940,7 +1052,7 @@ test('door requires current HCP feedback at release', async () => {
   await ui.fire('doorArt:pointerup', pointer(90));
   assert.equal(ui.posts().length, 0);
   assert.equal(ui.element('doorArt').disabled, true);
-  assert.equal(ui.element('message').textContent,'Tor nicht verfügbar');
+  assert.equal(ui.element('statusToast').textContent,'Tor nicht verfügbar');
 });
 
 test('door rechecks a released gesture after an in-flight status read', async () => {

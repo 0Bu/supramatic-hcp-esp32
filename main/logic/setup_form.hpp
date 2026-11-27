@@ -3,6 +3,7 @@
 // commit 930b6967b296dab8a08c72890eb4e9662344621a (AGPL-3.0).
 // Its allocating substring search is replaced with a bounded, whole-form parser:
 // exact field names, rejection of duplicates and unknown fields, and atomic publication.
+#include "door_card_name.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -19,16 +20,18 @@ enum class Field : uint8_t {
     Token    = 4,
     Confirm  = 8,
     Server   = 16,
-    Port     = 32
+    Port     = 32,
+    Name     = 64
 };
 
 struct Form {
-    char    ssid[33]{};
-    char    password[65]{};
-    char    token[33]{};
-    char    confirm[8]{};
-    char    server[16]{}, port[6]{};
-    uint8_t present = 0;
+    char         ssid[33]{};
+    char         password[65]{};
+    char         token[33]{};
+    char         confirm[8]{};
+    char         server[16]{}, port[6]{};
+    DoorCardName name{};
+    uint8_t      present = 0;
 
     bool has(Field field) const noexcept {
         const auto bit = static_cast<uint8_t>(field);
@@ -40,7 +43,7 @@ static_assert(std::is_trivially_copyable<Form>::value, "form output must own no 
 
 // The management actions of the home-network UI. Each one carries its own typed
 // confirmation word and rejects fields that belong to another action.
-enum class FormAction : uint8_t { Rotate, Unpair, Syslog, MatterUnpair, MatterOpen };
+enum class FormAction : uint8_t { Rotate, Unpair, Syslog, MatterUnpair, MatterOpen, DoorName };
 inline const char* form_confirmation(FormAction action) noexcept {
     switch (action) {
     case FormAction::Syslog:
@@ -51,6 +54,8 @@ inline const char* form_confirmation(FormAction action) noexcept {
         return "MUNPAIR";
     case FormAction::MatterOpen:
         return "MOPEN";
+    case FormAction::DoorName:
+        return "NAME";
     case FormAction::Rotate:
         break;
     }
@@ -60,6 +65,7 @@ inline bool form_action_valid(FormAction action, const Form& form) noexcept {
     if (!form.has(Field::Confirm) || std::strcmp(form.confirm, form_confirmation(action)) != 0)
         return false;
     if (form.has(Field::Ssid) || form.has(Field::Password)) return false;
+    if (form.has(Field::Name) != (action == FormAction::DoorName)) return false;
     if (action == FormAction::Syslog) return form.has(Field::Server);
     return !form.has(Field::Server) && !form.has(Field::Port);
 }
@@ -100,7 +106,7 @@ inline bool decode_form_component(std::string_view encoded, char* out,
 // reassembly. Allows subsets for different routes, but at least one exact field.
 // The route MUST check required field presence and validate credentials, token
 // equality and confirmation separately. An empty password is a supplied value.
-// Output is unchanged on ANY failure. No trim, normalization, truncation or heap.
+// Output is unchanged on any failure. The card name alone is trimmed and validated.
 inline bool parse_form(std::string_view body, Form& out) noexcept {
     if (body.empty() || body.size() > FORM_BODY_MAX) return false;
     Form staged{};
@@ -140,12 +146,21 @@ inline bool parse_form(std::string_view body, Form& out) noexcept {
             field       = Field::Port;
             destination = staged.port;
             capacity    = sizeof(staged.port);
+        } else if (decoded_key == "name") {
+            field = Field::Name;
         } else {
             return false;
         }
-        if (staged.has(field) ||
-            !detail::decode_form_component(item.substr(equals + 1), destination, capacity))
+        if (staged.has(field)) return false;
+        const auto encoded = item.substr(equals + 1);
+        if (field == Field::Name) {
+            char decoded[FORM_BODY_MAX + 1];
+            if (!detail::decode_form_component(encoded, decoded, sizeof(decoded)) ||
+                !normalize_door_name(decoded, staged.name))
+                return false;
+        } else if (!detail::decode_form_component(encoded, destination, capacity)) {
             return false;
+        }
         staged.present = static_cast<uint8_t>(staged.present | static_cast<uint8_t>(field));
         if (delimiter == std::string_view::npos) break;
         body.remove_prefix(delimiter + 1);

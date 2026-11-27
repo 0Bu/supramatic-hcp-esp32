@@ -37,6 +37,8 @@ assert len(records)==2
 assert records[0]['network']['rssi']==-48
 assert records[0]['network']['ssid']=='Garage "<Lab>"\\ é'
 assert records[0]['network']['standard']=='Wi-Fi 4'
+assert records[0]['door_name']=='Garage "Nord"\\ é'
+assert records[1]['door_name']==''
 assert records[0]['network']['recovery_requests']==4294967295
 assert records[0]['network']['probe_uptime_ms']==18446744073709551615
 assert records[1]['network']['rssi'] is None

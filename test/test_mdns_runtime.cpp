@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "logic/light_target.hpp"
 // Actual discovery refresh and LAN HTTP guard, compiled against pinned API shapes.
+#include "logic/door_card_name.hpp"
 #include "logic/setup_config.hpp"
 #include "logic/lan_session.hpp"
 #include "logic/network_watch.hpp"

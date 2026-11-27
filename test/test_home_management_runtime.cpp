@@ -48,7 +48,20 @@ bool     configure(const Config& config) {
 } // namespace supramatic::syslog
 namespace supramatic::setup {
 #include "home_management_types.inc"
-Config        config;
+Config       config;
+DoorCardName door_name, stored_door_name;
+bool         door_name_loaded{true}, fail_name_save{};
+unsigned     door_name_writes{};
+esp_err_t    load_door_name(DoorCardName& out) {
+    out = stored_door_name;
+    return ESP_OK;
+}
+esp_err_t save_door_name(const DoorCardName& value) {
+    ++door_name_writes;
+    if (fail_name_save) return ESP_FAIL;
+    stored_door_name = value;
+    return ESP_OK;
+}
 bool          storage_fault{}, waiting_for_stop{};
 uint64_t      clock_ms{}, trial_started{}, next_checkpoint{}, lease_since{};
 RollbackWatch rollback_watch;
@@ -155,6 +168,24 @@ int  main() {
     supramatic::syslog::fail_save = false;
     assert(std::memcmp(&original, &config, sizeof(config)) == 0 && backend.paired == 2);
     no_writes(0);
+    Request naming = lan(FormAction::DoorName);
+    assert(normalize_door_name("Garage \"Nord\"\\ é", naming.door_name));
+    denied = naming;
+    denied.token[0] ^= 1;
+    assert(execute(denied).status == 403 && door_name_writes == 0);
+    supramatic::ota::update_busy = true;
+    assert(execute(naming).status == 409 && door_name_writes == 0);
+    supramatic::ota::update_busy = false;
+    assert(execute(naming).status == 200 && door_name_writes == 1 && door_name == naming.door_name);
+    assert(execute(naming).status == 200 && door_name_writes == 1);
+    Request clear  = lan(FormAction::DoorName);
+    fail_name_save = true;
+    assert(execute(clear).status == 503 && door_name == naming.door_name && !storage_fault);
+    fail_name_save = false;
+    assert(execute(clear).status == 200 && door_name_writes == 3 && door_name == DoorCardName{});
+    assert(std::memcmp(&original, &config, sizeof(config)) == 0 && backend.paired == 2);
+    no_writes(0);
+
     backend.paired = 0;
     // No button or AP window: an unpaired accessory offers its code for as long as needed.
     for (const uint64_t elapsed : {0ULL, 300000ULL, 3600000ULL, 86400000ULL}) {
@@ -226,7 +257,11 @@ int  main() {
     view.door_receipt       = {UINT32_MAX, supramatic::DoorCommand::Open,
                                 supramatic::DoorReceiptState::DirectionObserved};
     assert(send_status(&req, view) == ESP_OK && http_status == 200);
-    assert(response.size() < 1664);
+    assert(normalize_door_name(std::string(door_name_max_bytes, '"'), view.door_name));
+    assert(send_status(&req, view) == ESP_OK && http_status == 200);
+    assert(supramatic::json::json_syntax_valid(response.data(), response.size()));
+    view.door_name = naming.door_name;
+    assert(send_status(&req, view) == ESP_OK && http_status == 200);
     assert(response.find("\"light_pending\":true,\"light_target\":true,\"light_revision\":"
                            "\"18446744073709551615\"") != std::string::npos);
     assert(response.find("\"storage_error\":true") != std::string::npos);
@@ -244,6 +279,7 @@ int  main() {
     assert(response.find("\"ssid\":null") != std::string::npos);
     view.connected          = false;
     view.network.associated = false;
+    view.door_name          = {};
     view.door_receipt       = {};
     assert(send_status(&req, view) == ESP_OK);
     assert(response.find("\"command_receipt\":null") != std::string::npos);
