@@ -103,8 +103,27 @@ uint32_t install_nonce(httpd_req_t* request) {
     }
     return nonce;
 }
-const char* worker_refusal(const ManagementGuard& guard, const Job& job, const char* stage) {
-    if (!guard) return "busy";
+class AcquiredManagement {
+public:
+    AcquiredManagement() noexcept {
+        for (unsigned attempt = 0; !locked_ && !busy(); ++attempt) {
+            locked_ = try_management();
+            if (locked_ || attempt >= 25) break;
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+    }
+    ~AcquiredManagement() noexcept {
+        if (locked_) end_management();
+    }
+    explicit operator bool() const noexcept { return locked_; }
+    AcquiredManagement(const AcquiredManagement&)            = delete;
+    AcquiredManagement& operator=(const AcquiredManagement&) = delete;
+
+private:
+    bool locked_{};
+};
+const char* worker_refusal(bool management_acquired, const Job& job, const char* stage) {
+    if (!management_acquired) return "busy";
     if (!job.authorized(job.session)) return "session_expired";
     const auto heap = sample_heap();
     return heap.sufficient() ? nullptr : memory_refused(stage, heap);
@@ -113,8 +132,10 @@ void check_worker(const Job& job) {
     bool        newer = false;
     Offer       offer{};
     const auto* reason = [&]() -> const char* {
-        const ManagementGuard guard(true);
-        if (const auto* blocked = worker_refusal(guard, job, "check_before_fetch")) return blocked;
+        const AcquiredManagement guard;
+        if (const auto* blocked =
+                worker_refusal(static_cast<bool>(guard), job, "check_before_fetch"))
+            return blocked;
         return release_source::fetch_offer(offer, newer);
     }();
     if (reason)
@@ -128,8 +149,10 @@ void install_worker(const Job& job) {
     const auto*                reason = [&]() -> const char* {
         // Hold the management slot during TLS setup. The common writer acquires its own
         // slot after this scope and rechecks admission before the first flash write.
-        const ManagementGuard guard(true);
-        if (const auto* blocked = worker_refusal(guard, job, "install_before_open")) return blocked;
+        const AcquiredManagement guard;
+        if (const auto* blocked =
+                worker_refusal(static_cast<bool>(guard), job, "install_before_open"))
+            return blocked;
         return release_source::open_image(job.offer, source);
     }();
     if (reason) {

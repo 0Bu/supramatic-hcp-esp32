@@ -33,7 +33,7 @@ bool           permission{true}, management{}, fail_creation{}, empty_heap_after
 bool           competing_management{}, image_open{}, ota_busy{}, incompatible_image{};
 bool           saw_connection_close{};
 unsigned       creates{}, fetches{}, opens{}, closes{}, writes{}, quiesce_depth{};
-unsigned       writer_calls{};
+unsigned       writer_calls{}, delay_calls{}, release_management_after_delays{};
 TaskFunction_t pending_worker{};
 void*          pending_context{};
 
@@ -145,6 +145,14 @@ BaseType_t xTaskCreate(TaskFunction_t work, const char* name, uint32_t stack, vo
     return pdPASS;
 }
 void vTaskDelete(TaskHandle_t task) { assert(task == nullptr); }
+void vTaskDelay(TickType_t delay) {
+    assert(delay == pdMS_TO_TICKS(20));
+    ++delay_calls;
+    if (release_management_after_delays && delay_calls >= release_management_after_delays) {
+        release_management_after_delays = 0;
+        management                      = false;
+    }
+}
 
 namespace supramatic::ota {
 bool busy() { return ota_busy; }
@@ -282,11 +290,12 @@ int main() {
 
     check_available();
     assert(ota::release::install(&request, session, authorized) == ESP_OK);
-    management = true;
+    management  = true;
+    delay_calls = 0;
     run_worker();
     status("error", nonce);
     expect(200, "busy");
-    assert(opens == 0 && closes == 0 && writer_calls == 0 && management);
+    assert(opens == 0 && closes == 0 && writer_calls == 0 && management && delay_calls == 25);
     management = false;
 
     check_available();
@@ -357,5 +366,39 @@ int main() {
     expect(200, "\"offer\":\"" + offer_id + "\"");
     expect(200, "\"sha256\":\"" + image_sha + "\"");
     assert(opens == 3 && closes == 3 && !image_open && writes == 1 && !management);
+
+    // Transient management lock recovers cleanly within the bounded retry budget for check().
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    management                      = true;
+    delay_calls                     = 0;
+    release_management_after_delays = 3;
+    const auto fetches_before       = fetches;
+    run_worker();
+    status("available");
+    assert(!management && delay_calls == 3 && fetches == fetches_before + 1);
+
+    // Transient management lock recovers cleanly within the bounded retry budget for install().
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    management                      = true;
+    delay_calls                     = 0;
+    release_management_after_delays = 4;
+    run_worker();
+    status("submitted", nonce);
+    assert(opens == 4 && closes == 4 && !image_open && writes == 2 && !management &&
+           delay_calls == 4);
+
+    // If OTA becomes busy during management contention, retry stops immediately.
+    check_available();
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    management  = true;
+    ota_busy    = true;
+    delay_calls = 0;
+    run_worker();
+    status("error", nonce);
+    expect(200, "busy");
+    assert(opens == 4 && closes == 4 && writes == 2 && delay_calls == 0 && management);
+    ota_busy   = false;
+    management = false;
+
     std::puts("stable release runtime passed");
 }
