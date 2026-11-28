@@ -46,7 +46,7 @@ jobs:
       - name: Node.js for the delivered UI tests
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version: '26'
           package-manager-cache: false
       - name: Production-unit runtime adapters and Matter setup
         run: scripts/run-runtime-integration-tests.sh
