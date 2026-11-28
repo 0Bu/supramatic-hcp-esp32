@@ -6,7 +6,6 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
 using esp_err_t      = int;
@@ -14,11 +13,6 @@ constexpr int ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_NOT_FINISHED = -3;
 using CHIP_ERROR                   = int;
 constexpr CHIP_ERROR CHIP_NO_ERROR = 0;
 #define CHIP_IM_GLOBAL_STATUS(status) (-2)
-int esp_efuse_mac_get_default(uint8_t* mac) {
-    const uint8_t id[] = {0x02, 0, 0, 0, 0, 1};
-    std::memcpy(mac, id, sizeof(id));
-    return ESP_OK;
-}
 namespace chip {
 using EndpointId = uint16_t;
 template <class T> struct Optional {};
@@ -128,12 +122,6 @@ namespace Attributes::OnOff {
 constexpr uint32_t Id = 0x0000;
 }
 } // namespace OnOff
-namespace BridgedDeviceBasicInformation {
-constexpr uint32_t Id = 0x0039;
-namespace Attributes::Reachable {
-constexpr uint32_t Id = 0x0011;
-}
-} // namespace BridgedDeviceBasicInformation
 } // namespace chip::app::Clusters
 
 struct esp_matter_attr_val_t {
@@ -159,20 +147,18 @@ namespace esp_matter {
 struct node_t {};
 struct endpoint_t {
     uint16_t id = 1;
-} ep, parent{2};
+} ep;
 struct cluster_t {
-} cl, reachable_cl;
+} cl;
 struct attribute_t {
     bool state = false;
-} attr, reachable_attr;
+} attr;
 
-constexpr uint8_t     ENDPOINT_FLAG_NONE = 0, ENDPOINT_FLAG_BRIDGE = 2;
-uint16_t              parent_id{};
-bool                  bridged_added{};
+constexpr uint8_t     ENDPOINT_FLAG_NONE = 0;
 std::vector<uint32_t> report_clusters;
 bool                  report_ok         = true;
 bool                  endpoint_ok       = true;
-unsigned              endpoint_capacity = 3, endpoint_count = 1; // Root already exists.
+unsigned              endpoint_capacity = 2, endpoint_count = 1; // Root already exists.
 
 namespace data_model::provider {
 struct Provider {
@@ -249,15 +235,9 @@ esp_err_t report(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_i
     assert(endpoint_id == ep.id);
     if (!report_ok) return ESP_FAIL;
     report_clusters.push_back(cluster_id);
-    if (cluster_id == chip::app::Clusters::BridgedDeviceBasicInformation::Id) {
-        assert(attribute_id ==
-               chip::app::Clusters::BridgedDeviceBasicInformation::Attributes::Reachable::Id);
-        reachable_attr.state = val->val.b;
-    } else {
-        assert(cluster_id == chip::app::Clusters::OnOff::Id && attribute_id == 0);
-        attr.state = last_updated_val = val->val.b;
-        ++updates;
-    }
+    assert(cluster_id == chip::app::Clusters::OnOff::Id && attribute_id == 0);
+    attr.state = last_updated_val = val->val.b;
+    ++updates;
     return ESP_OK;
 }
 } // namespace attribute
@@ -270,49 +250,18 @@ struct config_t {
     } on_off;
 };
 endpoint_t* create(node_t*, config_t*, uint8_t flags, void*) {
-    assert(flags == ENDPOINT_FLAG_BRIDGE);
+    assert(flags == ENDPOINT_FLAG_NONE);
     if (!endpoint_ok || endpoint_count == endpoint_capacity) return nullptr;
     ++endpoint_count;
     return &ep;
 }
 } // namespace on_off_light
-namespace bridged_node {
-struct config_t {
-    struct {
-        bool reachable;
-        char unique_id[33];
-    } bridged_device_basic_information;
-};
-esp_err_t add(endpoint_t* e, config_t* c) {
-    assert(e == &ep && !c->bridged_device_basic_information.reachable);
-    assert(std::strcmp(c->bridged_device_basic_information.unique_id, "hcp-lamp-020000000001") ==
-           0);
-    bridged_added = true;
-    return ESP_OK;
-}
-} // namespace bridged_node
-namespace aggregator {
-struct config_t {};
-endpoint_t* create(node_t*, config_t*, uint8_t flags, void*) {
-    assert(bridged_added && flags == ENDPOINT_FLAG_NONE);
-    if (endpoint_count == endpoint_capacity) return nullptr;
-    ++endpoint_count;
-    return &parent;
-}
-} // namespace aggregator
-esp_err_t set_parent_endpoint(endpoint_t* e, endpoint_t* p) {
-    assert(e == &ep && p == &parent);
-    parent_id = p->id;
-    return ESP_OK;
-}
 uint16_t get_id(endpoint_t* e) { return e->id; }
 } // namespace endpoint
 
 namespace cluster {
 cluster_t* get(endpoint_t* e, uint32_t id) {
     if (e == &ep && id == chip::app::Clusters::OnOff::Id) return &cl;
-    if (e == &ep && id == chip::app::Clusters::BridgedDeviceBasicInformation::Id)
-        return &reachable_cl;
     return nullptr;
 }
 } // namespace cluster
@@ -320,9 +269,6 @@ cluster_t* get(endpoint_t* e, uint32_t id) {
 namespace attribute {
 attribute_t* get(cluster_t* c, uint32_t id) {
     if (c == &cl && id == chip::app::Clusters::OnOff::Attributes::OnOff::Id) return &attr;
-    if (c == &reachable_cl &&
-        id == chip::app::Clusters::BridgedDeviceBasicInformation::Attributes::Reachable::Id)
-        return &reachable_attr;
     return nullptr;
 }
 } // namespace attribute
@@ -455,8 +401,8 @@ void reset(bool on = false) {
     next_report_us                       = esp_timer_get_time() + 100000;
     next_poll_us                         = esp_timer_get_time() + 70000;
     fresh_light();
-    light_reachable = esp_matter::reachable_attr.state = false;
-    esp_matter::report_ok                              = true;
+    light_reachable       = false;
+    esp_matter::report_ok = true;
     report_light(0);
 }
 esp_err_t request(bool on) {
@@ -487,13 +433,12 @@ int main() {
     esp_matter::endpoint_ok = false;
     assert(!create_light(&node));
     esp_matter::endpoint_ok       = true;
+    esp_matter::endpoint_capacity = 1;
+    assert(!create_light(&node)); // An undersized table must fail cleanly.
     esp_matter::endpoint_capacity = 2;
-    assert(!create_light(&node)); // An undersized table must not publish a partial bridge.
-    esp_matter::endpoint_capacity = 3;
     esp_matter::endpoint_count    = 1;
-    assert(create_light(&node) && light_endpoint_id == 1 && esp_matter::parent_id == 2);
-    assert(esp_matter::endpoint_count == 3); // No spare endpoint is needed by the product.
-    assert(esp_matter::bridged_added);
+    assert(create_light(&node) && light_endpoint_id == 1);
+    assert(esp_matter::endpoint_count == 2);
     assert(chip::app::AttributeAccessInterfaceRegistry::Instance().registered ==
            &light_read_access);
     chip::app::AttributeValueEncoder           encoder;
@@ -504,8 +449,8 @@ int main() {
     // Startup must first publish the real state from HCP, even if the SDK
     // cache was restored with another value and client reads still fail.
     reset(true);
-    light_reachable = esp_matter::reachable_attr.state = false;
-    esp_matter::attr.state                             = false;
+    light_reachable        = false;
+    esp_matter::attr.state = false;
     assert(light_read_access.Read(onoff, encoder) != CHIP_NO_ERROR);
     report_light(0);
     assert(light_reachable && esp_matter::attr.state && protocol_light_value());
@@ -633,8 +578,8 @@ int main() {
     physical_on = false;
     fresh_light();
     report_light(0);
-    assert(esp_matter::attr.state && !esp_matter::reachable_attr.state &&
-           callback_count == callbacks && light_submissions == requests);
+    assert(esp_matter::attr.state && !light_reachable && callback_count == callbacks &&
+           light_submissions == requests);
     assert(request(true) == ESP_FAIL);
     // An explicit Off must supersede a UI On even when the SDK cache is still Off.
     // The opposite order and Toggle must also enter the owner exactly once.
@@ -661,17 +606,17 @@ int main() {
     observed.garage.light_valid = false;
     assert(invoke(0) == Status::Failure && light_submissions == before_malformed);
 
-    // A failed availability report must not leave a readable stale OnOff cache.
+    // An unavailable feedback sample clears reachability and keeps client reads failing closed.
     reset(true);
     esp_matter::report_ok    = false;
     observed.responder_ready = false;
     report_light(0);
-    assert(esp_matter::reachable_attr.state && !light_reachable);
+    assert(!light_reachable);
     assert(light_read_access.Read(onoff, encoder) != CHIP_NO_ERROR);
     assert(request(false) == ESP_FAIL);
     esp_matter::report_ok = true;
     report_light(0);
-    assert(!esp_matter::reachable_attr.state && esp_matter::attr.state);
+    assert(!light_reachable && esp_matter::attr.state);
     const chip::app::ConcreteReadAttributePath cluster_revision{1, 0xfffd};
     assert(light_read_access.Read(cluster_revision, encoder) == CHIP_NO_ERROR);
 
@@ -696,7 +641,7 @@ int main() {
     clock_time_ms += bus_max_age_us / 1000 + 1;
     assert(light_read_access.Read(onoff, encoder) != CHIP_NO_ERROR); // Before the reporting tick.
     report_light(0);
-    assert(!esp_matter::reachable_attr.state && esp_matter::attr.state);
+    assert(!light_reachable && esp_matter::attr.state);
     assert(request(false) == ESP_FAIL && light_submissions == before_unavailable);
     fresh_light();
     observed.garage.light_valid = false;
@@ -710,12 +655,10 @@ int main() {
     assert(!light_reachable && light_read_access.Read(onoff, encoder) != CHIP_NO_ERROR);
     esp_matter::report_ok = true;
     report_light(0);
-    assert(!esp_matter::attr.state && esp_matter::reachable_attr.state && light_reachable);
+    assert(!esp_matter::attr.state && light_reachable);
     assert(light_read_access.Read(onoff, encoder) == CHIP_NO_ERROR);
-    assert(esp_matter::report_clusters.size() == 2 &&
-           esp_matter::report_clusters[0] == chip::app::Clusters::OnOff::Id &&
-           esp_matter::report_clusters[1] ==
-               chip::app::Clusters::BridgedDeviceBasicInformation::Id);
+    assert(esp_matter::report_clusters.size() == 1 &&
+           esp_matter::report_clusters[0] == chip::app::Clusters::OnOff::Id);
     assert(light_submissions == before_unavailable);
     std::puts("Shared light: pending-state preservation, UI/Matter supersession, debounce, "
               "original expiry and feedback-only reports passed");
