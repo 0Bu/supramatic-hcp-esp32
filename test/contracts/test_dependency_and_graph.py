@@ -87,6 +87,7 @@ class DependencyAndGraph(unittest.TestCase):
         config += "CONFIG_ESP_TASK_WDT_EN=y\nCONFIG_ESP_TASK_WDT_INIT=y\nCONFIG_ESP_TASK_WDT_TIMEOUT_S=60\n"
         config += "CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y\nCONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y\nCONFIG_ESP_COREDUMP_CHECKSUM_SHA256=y\nCONFIG_ESP_COREDUMP_MAX_TASKS_NUM=16\nCONFIG_ESP_COREDUMP_STACK_SIZE=2048\n"
         config += "CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64\n"
+        config += "CONFIG_MDNS_ACTION_QUEUE_LEN=8\n"
         config += "".join(f"CONFIG_{setting}=y\n" for setting in
                           ("BOOTLOADER_APP_ROLLBACK_ENABLE", "SECURE_SIGNED_APPS_NO_SECURE_BOOT",
                            "SECURE_SIGNED_APPS_RSA_SCHEME", "SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT"))
@@ -99,7 +100,10 @@ class DependencyAndGraph(unittest.TestCase):
                 config.replace("CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64", "CONFIG_APP_RETRIEVE_LEN_ELF_SHA=9"),
                 config.replace("CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=16", "CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=64"),
                 config + "CONFIG_ESP_COREDUMP_CHECK_BOOT=y\n",
-                config + "CONFIG_ESP_COREDUMP_CAPTURE_DRAM=y\n"):
+                config + "CONFIG_ESP_COREDUMP_CAPTURE_DRAM=y\n",
+                config + "CONFIG_ESP_WIFI_IRAM_OPT=y\n",
+                config + "CONFIG_ESP_WIFI_RX_IRAM_OPT=y\n",
+                config.replace("CONFIG_MDNS_ACTION_QUEUE_LEN=8", "CONFIG_MDNS_ACTION_QUEUE_LEN=16")):
             with self.assertRaises(ValueError):
                 graph_checker.validate("homekit", hap, wrong_config, 1400000)
         wrong_name = copy.deepcopy(hap)

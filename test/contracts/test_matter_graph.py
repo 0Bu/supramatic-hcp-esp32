@@ -56,6 +56,10 @@ class MatterGraph(unittest.TestCase):
                         config.replace('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y', ''),
                         config.replace('CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y', ''),
                         config.replace('CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y', ''),
+                        config.replace('CONFIG_MDNS_ACTION_QUEUE_LEN=8',
+                                       'CONFIG_MDNS_ACTION_QUEUE_LEN=16'),
+                        config + 'CONFIG_ESP_WIFI_IRAM_OPT=y\n',
+                        config + 'CONFIG_ESP_WIFI_RX_IRAM_OPT=y\n',
                         config + 'CONFIG_USE_MINIMAL_MDNS=y\n', config + 'CONFIG_SPIRAM=y\n'):
             with self.assertRaises(ValueError):
                 graph.validate('homekit_matter', description, changed, 2_000_000)

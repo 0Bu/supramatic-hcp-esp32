@@ -109,6 +109,10 @@ def validate(profile, description, config, size, resident_bridge=False):
                 raise ValueError("Unexpected irreversible security or implicit signing configuration")
         if components & {"arduino", "homespan"} or re.search(r"(?m)^CONFIG_ARDUINO_.*=", config):
             raise ValueError("Legacy Arduino/HomeSpan dependency in native HomeKit build")
+        if "CONFIG_ESP_WIFI_IRAM_OPT=y\n" in config or "CONFIG_ESP_WIFI_RX_IRAM_OPT=y\n" in config:
+            raise ValueError("Wi-Fi IRAM hot paths consume shared ESP32-S3 internal heap")
+        if "CONFIG_MDNS_ACTION_QUEUE_LEN=8\n" not in config:
+            raise ValueError("mDNS RX action queue budget mismatch")
 
     if size <= 0 or size > 0x380000 - 0x10000:
         raise ValueError("prototype image exceeds OTA slot headroom or is empty")

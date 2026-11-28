@@ -44,6 +44,22 @@ pending app needs 30 seconds of continuous health inside a 60-second probation
 window. Failed probation rolls back. Confirm `pending_verify: false` and compare
 the running ELF SHA from `/diagnostics` with the signed artifact.
 
+To protect scarce contiguous internal SRAM on ESP32-S3 during dual-stack
+Matter + native HAP operation:
+
+- Wi-Fi hot paths run from flash (`CONFIG_ESP_WIFI_IRAM_OPT=n`,
+  `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`), mDNS action queueing is capped at 8 frames,
+  mbedTLS uses dynamic record buffers, and Matter BLE commissioning uses bounded
+  peripheral-only NimBLE pools.
+- While an OTA upload, stable release stream, or flash probe is active, non-OTA
+  HTTP requests are shed with `503` and `Connection: close`, background mDNS
+  refreshes and `io_task` probes/syslog forwarding quiesce boundedly, and
+  `HeapWatch` excuses transient OTA allocations.
+- Receive buffers and SHA state leave the stack before `esp_ota_end()`, which
+  waits boundedly for two consecutive samples of at least 24 KiB free internal
+  heap and a 12 KiB largest contiguous internal block before RSA-3072 signature
+  verification.
+
 After a lost response, inspect the attempt and running slot. Start a new
 upload only after an explicit safe abort. For ULP blocks, use `/debug/ulp`,
 `/debug/ulp/flash` and the refusal reason in `/ota/status`. Recovery of a failed

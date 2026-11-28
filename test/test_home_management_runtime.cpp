@@ -32,6 +32,7 @@ void publish_control_fault(bool) {}
 namespace supramatic::ota {
 bool update_busy{};
 bool busy() { return update_busy; }
+bool transfer_active() noexcept { return update_busy; }
 bool try_management() { return !update_busy; }
 void end_management() {}
 } // namespace supramatic::ota

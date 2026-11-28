@@ -18,12 +18,13 @@ inline const char* name(Service service) {
     return static_cast<size_t>(service) < service_count ? names[static_cast<size_t>(service)]
                                                         : "unknown";
 }
-// A critical episode survives OTA and oscillation below the recovery threshold.
+// Active OTA excuses transient low-heap peaks and clears the arming phase until OTA ends.
 struct HeapWatch {
     bool     armed{};
     uint32_t since{};
-    bool     observe(uint32_t now, uint32_t largest) {
-        if (largest >= 8192) armed = false;
+    bool     observe(uint32_t now, uint32_t largest, bool ota_active = false) {
+        if (ota_active || largest >= 8192) armed = false;
+        if (ota_active) return false;
         if (!armed && largest < 4096) {
             armed = true;
             since = now;

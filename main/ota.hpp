@@ -7,6 +7,15 @@ void initialize(); // read boot state after HCP startup; never touch Wi-Fi/HomeK
 void publish_health(const Health& health);
 void poll(); // main owner, including recovery: probation, confirmation and scheduled reboot
 bool busy();
+bool transfer_active() noexcept;
+void begin_transfer_quiesce() noexcept;
+void end_transfer_quiesce() noexcept;
+struct TransferQuiesceGuard {
+    TransferQuiesceGuard() noexcept { begin_transfer_quiesce(); }
+    ~TransferQuiesceGuard() noexcept { end_transfer_quiesce(); }
+    TransferQuiesceGuard(const TransferQuiesceGuard&)            = delete;
+    TransferQuiesceGuard& operator=(const TransferQuiesceGuard&) = delete;
+};
 // Exclusive fault recovery; never validates a pending image or bypasses ULP qualification.
 bool try_fault_recovery();
 bool fault_recovery_ready();

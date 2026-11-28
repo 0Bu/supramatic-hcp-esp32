@@ -249,6 +249,16 @@ expected_stable_close = &bad_signature.closes;
 assert(!stable_transfer(bad_signature, signed_offer()));
 expected_stable_close = nullptr;
 assert(bad_signature.closes == 1 && ends == 1 && selections == 0 && !barrier_held);
+
+prepare_stable();
+StableSource recovered_stable;
+fake_dip_at_query          = 5;
+fake_recovered_free        = 24000;
+fake_recovered_largest     = 12000;
+fake_heap_recover_at_query = 7;
+assert(stable_transfer(recovered_stable, signed_offer()));
+assert(recovered_stable.closes == 1 && ends == 1 && !ota::transfer_active());
+assert(heap_query_count >= 9);
 #endif
 
 reset();

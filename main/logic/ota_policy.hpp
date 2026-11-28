@@ -181,6 +181,57 @@ inline constexpr uint32_t largest_block_reserve_bytes = 16000;
 inline constexpr uint32_t heap_reserve_bytes          = 96000;
 inline constexpr uint32_t largest_block_reserve_bytes = 64000;
 #endif
+inline constexpr uint32_t validation_heap_reserve_bytes  = 24000;
+inline constexpr uint32_t validation_largest_block_bytes = 12000;
+inline constexpr unsigned validation_stable_samples      = 2;
+inline constexpr uint32_t http_min_largest_block_bytes   = 6144;
+inline constexpr uint32_t ota_quiesce_max_cycles         = 3600;
+
+struct OtaQuiesceState {
+    uint32_t held{};
+};
+
+inline bool ota_quiesce_step(OtaQuiesceState& state, bool active) {
+    if (!active) {
+        state.held = 0;
+        return false;
+    }
+    if (state.held >= ota_quiesce_max_cycles) return false;
+    ++state.held;
+    return true;
+}
+
+inline bool ota_quiesce_exhausted(const OtaQuiesceState& state, bool active) {
+    return active && state.held >= ota_quiesce_max_cycles;
+}
+
+inline bool headroom_ok(uint32_t free_bytes, uint32_t largest_bytes, uint32_t min_free,
+                        uint32_t min_largest) {
+    return free_bytes >= min_free && largest_bytes >= min_largest;
+}
+
+inline unsigned headroom_streak_next(unsigned streak, unsigned target, uint32_t free_bytes,
+                                     uint32_t largest_bytes, uint32_t min_free,
+                                     uint32_t min_largest) {
+    if (!headroom_ok(free_bytes, largest_bytes, min_free, min_largest)) return 0;
+    return streak < target ? streak + 1 : streak;
+}
+
+inline bool http_route_exempt_from_heap_shedding(std::string_view uri, bool is_post) {
+    if (!is_post) {
+        return uri == "/ota/status" || uri == "/ota/stable/status" || uri == "/session" ||
+               uri == "/debug/ulp" || uri == "/debug/ulp/flash" || uri == "/debug/ulp/migration";
+    }
+    return uri == "/ota" || uri == "/ota/stable/check" || uri == "/ota/stable/install" ||
+           uri == "/ota/recover" || uri == "/ota/pause-probe" || uri == "/debug/ulp/restart" ||
+           uri == "/debug/ulp/flash" || uri == "/debug/ulp/migration";
+}
+
+inline bool http_route_allowed_during_transfer(std::string_view uri, bool is_post) {
+    if (is_post) return false;
+    return uri == "/ota/status" || uri == "/ota/stable/status" || uri == "/debug/ulp" ||
+           uri == "/debug/ulp/flash" || uri == "/debug/ulp/migration";
+}
 
 inline uint32_t health_issues(const Health& h, const GarageObservation& bus, uint64_t now_us) {
     const auto now = now_us / 1000;

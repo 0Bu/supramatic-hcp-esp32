@@ -12,6 +12,10 @@ int main() {
     assert(!heap.observe(300101, 8192));
     assert(!heap.observe(UINT32_MAX - 999, 4095));
     assert(heap.observe(299001, 4095)); // 32-bit clock wrap.
+    assert(
+        !heap.observe(300000, 2048, true)); // Active OTA excuses critical heap and clears arming.
+    assert(!heap.observe(600000, 2048, false)); // Re-arms cleanly only after OTA finishes.
+    assert(heap.observe(900000, 2048, false));
     Continuity health;
     assert(!health.observe(10, true, 5000));
     assert(!health.observe(1010, true, 5000));
