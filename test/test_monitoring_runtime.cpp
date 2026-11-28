@@ -29,6 +29,7 @@ bool     owner_live = true, fail_commit{}, qualify{}, requested{}, acknowledged{
 bool     has_ledger{}, log_loaded{};
 bool     trace_boot_heap{};
 bool     manual_protocol{};
+bool     ota_active{};
 uint32_t manual_polls{}, manual_replies{};
 unsigned log_polls{};
 monitoring::RestartLedger   stored;
@@ -157,6 +158,7 @@ bool fault_recovery_ready() { return qualify; }
 bool try_management() { return !requested; }
 void end_management() {}
 void request_monitor_abort() { ++aborts; }
+bool transfer_active() noexcept { return ota_active; }
 } // namespace ota
 } // namespace supramatic
 int main(int argc, char** argv) {
@@ -266,6 +268,26 @@ int main(int argc, char** argv) {
         tasks[1](nullptr);
     } catch (const Stop&) {}
     assert(log_polls == 1 && probes > 0);
+    // Active OTA transfer quiesces io_task probes and syslog forwarding while keeping Io beat
+    // alive.
+    ota_active               = true;
+    const auto probes_before = probes;
+    const auto logs_before   = log_polls;
+    clock_ms += 5000;
+    stop_after = 1;
+    delays     = 0;
+    try {
+        tasks[1](nullptr);
+    } catch (const Stop&) {}
+    assert(probes == probes_before && log_polls == logs_before);
+    // Active OTA excuses HeapWatch from raising a critical heap fault.
+    owner_live = true;
+    heap_block = 2048;
+    run(365);
+    assert(!monitoring::inhibited());
+    ota_active = false;
+    heap_block = 32000;
+    owner_live = false;
     if (heap_fault) {
         owner_live = true;
         heap_block = 4095;

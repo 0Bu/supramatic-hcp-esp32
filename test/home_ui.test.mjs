@@ -1130,3 +1130,17 @@ test('door rechecks a released gesture after an in-flight status read', async ()
   assert.equal(ui.posts().length, 0);
   assert.equal(ui.element('doorArt').getAttribute('aria-label'), 'Garagentor anhalten');
 });
+
+test('HTTP 503 backs off periodic polling and recovers on the next window or online event', async () => {
+  let shedding = true;
+  const ui = loadUi((path, options, fallback) =>
+    shedding ? rejected(503, 'Firmware update in progress') : fallback(path));
+  await settle();
+  const initialCalls = ui.calls.length;
+  for (let i = 0; i < 3; i++) await ui.poll();
+  assert.equal(ui.calls.length, initialCalls);
+  shedding = false;
+  await ui.poll();
+  assert.ok(ui.calls.length > initialCalls);
+  assert.equal(ui.element('statusToast').textContent, '');
+});

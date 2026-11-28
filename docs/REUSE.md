@@ -17,6 +17,11 @@
 - Support reporting and crash attribution draw on Daikin Altherma ESP32
   `0b68a8ddf80cf7442b49bebe729e89b085cefea2`. Heap history and command
   observations draw on Tesla Key ESP32 `78423d3cb3fdadf50b0e3ac01428cbdc06a136d8`.
+- Internal-RAM recovery (`ESP_WIFI_IRAM_OPT=n`, `ESP_WIFI_RX_IRAM_OPT=n`, BLE
+  commissioning pool bounds, `MDNS_ACTION_QUEUE_LEN=8`, `MBEDTLS_DYNAMIC_BUFFER`),
+  HTTP heap/OTA shedding, bounded background quiesce, and two-phase OTA
+  validation headroom adapt patterns from Tesla Key ESP32 and Daikin Altherma
+  ESP32.
 - Espressif HAP and managed dependencies are pinned in `dependencies.lock*`.
   SDK adapters and their license are under `integrations/esp_hap`.
 - `qrcode-generator@2.0.4` and `esptool-js@0.7.1` are bundled with upstream

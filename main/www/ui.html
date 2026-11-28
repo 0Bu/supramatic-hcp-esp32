@@ -966,12 +966,15 @@ function controls(){
  update('firmwareInstall','disabled',blocked||firmwareRunning||!firmwareOffer||!firmwareStationary(state));
  renderDoor();
 }
-function refresh(){
+let statusBackoff=0,syslogBackoff=0;
+function refresh(force=false){
  if(busy||document.hidden)return Promise.resolve();
+ if(!force&&statusBackoff>0){--statusBackoff;return Promise.resolve();}
  if(reading)return reading;
  reading=(async()=>{
   try{
    const next=await api('/status');
+   statusBackoff=0;
    if(typeof next.connected!=='boolean'||typeof next.storage_error!=='boolean'||
       !Number.isInteger(next.paired_controllers)||next.paired_controllers<0)throw new UiRequestError('invalidStatus');
    const previousDoor=freshDoor();
@@ -1011,6 +1014,7 @@ function refresh(){
    }
    if(connectionStatus){connectionStatus='';renderNotice();}
   }catch(error){
+   if(error.status===503)statusBackoff=3;
    cancelLightWatch();
    doorReceiptWatch=null;
    state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
@@ -1611,12 +1615,14 @@ function focusSyslogOnDesktop(){
   syslogTarget.select();
  }
 }
-function refreshSyslog(){
+function refreshSyslog(force=false){
  if(busy||document.hidden)return Promise.resolve();
+ if(!force&&!syslogOpen()&&syslogBackoff>0){--syslogBackoff;return Promise.resolve();}
  if(syslogRead)return syslogRead;
  syslogRead=(async()=>{
   try{
    const data=await api('/syslog');
+   syslogBackoff=0;
    if(typeof data.server!=='string'||!Number.isInteger(data.port)||data.port<1||data.port>65535)
     throw new UiRequestError('invalidSyslogStatus');
    // A read started before saving may complete while the mutation is pending.
@@ -1629,6 +1635,7 @@ function refreshSyslog(){
    syslogIssue=data.storage_error?t('saveFailed'):'';
    if(syslogOpen())fillSyslog();
   }catch(error){
+   if(error.status===503)syslogBackoff=3;
    if(busy)return;
    syslogConfig=null;
    text('syslogSummary',t('unreachable'));
@@ -1743,18 +1750,18 @@ el('doorLight').addEventListener('click',()=>{
  renderDoor();
 });
 
-function poll(){
+function poll(force=false){
  controls();
- refresh();
- refreshSyslog();
+ refresh(force);
+ refreshSyslog(force);
 }
-poll();
-setInterval(poll,3000);
-window.addEventListener('online',poll);
+poll(true);
+setInterval(()=>poll(),3000);
+window.addEventListener('online',()=>poll(true));
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
   statusAt=null;lastTravel=null;doorReceiptWatch=null;cancelLightWatch();cancelDrag();controls();
- }else poll();
+ }else poll(true);
 });
 </script>
 <script type="module">

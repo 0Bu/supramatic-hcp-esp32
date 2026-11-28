@@ -60,22 +60,25 @@ bool save(const RestartLedger& next) {
            std::memcmp(&next, &check, sizeof(next)) == 0;
 }
 void io_task(void*) {
-    uint32_t next_probe{}, next_stack{};
+    uint32_t             next_probe{}, next_stack{};
+    ota::OtaQuiesceState quiesce{};
     for (;;) {
         const auto now = now_ms();
-        if (elapsed(now, next_probe) < 0x80000000U) {
-            next_probe = now + 5000;
-            // These calls may depend on lwIP/CHIP. They never run on the supervisor.
-            hap_backend::probe();
-            matter_setup::probe();
-        }
-        if (syslog::configuration_loaded()) {
-            const auto* app         = esp_app_get_description();
-            const auto  observation = read_hcp_observation();
-            const auto  precise     = static_cast<uint64_t>(esp_timer_get_time());
-            syslog::trace_hcp(observation, precise / 1000, app->version, app->app_elf_sha256,
-                              precise);
-            syslog::poll(online.load(), now);
+        if (!ota::ota_quiesce_step(quiesce, ota::transfer_active())) {
+            if (elapsed(now, next_probe) < 0x80000000U) {
+                next_probe = now + 5000;
+                // These calls may depend on lwIP/CHIP. They never run on the supervisor.
+                hap_backend::probe();
+                matter_setup::probe();
+            }
+            if (syslog::configuration_loaded()) {
+                const auto* app         = esp_app_get_description();
+                const auto  observation = read_hcp_observation();
+                const auto  precise     = static_cast<uint64_t>(esp_timer_get_time());
+                syslog::trace_hcp(observation, precise / 1000, app->version, app->app_elf_sha256,
+                                  precise);
+                syslog::poll(online.load(), now);
+            }
         }
         const bool sample = elapsed(now, next_stack) < 0x80000000U;
         if (sample) next_stack = now + 1000;
@@ -129,7 +132,7 @@ void supervisor_task(void*) {
         if (http_expired()) mask |= 1U << 8;
         if (elapsed(now, previous_sample) > 3000) heap = {};
         previous_sample = now;
-        if (heap.observe(now, block)) mask |= 1U << 9;
+        if (heap.observe(now, block, ota::transfer_active())) mask |= 1U << 9;
         heap_critical_ms.store(heap.armed ? elapsed(now, heap.since) : 0);
         // A stopped supervisor cannot turn a missed sampling interval into an earned reset.
 

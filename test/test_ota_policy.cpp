@@ -178,6 +178,51 @@ int main() {
     assert(trial.step(1000, true, true) == D::Wait);
     for (uint64_t t = 1250; t <= 31000; t += 250) assert(trial.step(t, true, false) == D::Wait);
     assert(trial.step(31001, true, true) == D::Confirm);
+
+    // Bounded quiesce, headroom streaks, and HTTP route shedding policies.
+    OtaQuiesceState quiesce{};
+    assert(!ota_quiesce_step(quiesce, false));
+    assert(quiesce.held == 0 && !ota_quiesce_exhausted(quiesce, true));
+    for (uint32_t i = 0; i < ota_quiesce_max_cycles; ++i) assert(ota_quiesce_step(quiesce, true));
+    assert(ota_quiesce_exhausted(quiesce, true));
+    assert(!ota_quiesce_step(quiesce, true));
+    assert(!ota_quiesce_step(quiesce, false) && quiesce.held == 0);
+
+    assert(!headroom_ok(validation_heap_reserve_bytes - 1, validation_largest_block_bytes,
+                        validation_heap_reserve_bytes, validation_largest_block_bytes));
+    assert(!headroom_ok(validation_heap_reserve_bytes, validation_largest_block_bytes - 1,
+                        validation_heap_reserve_bytes, validation_largest_block_bytes));
+    assert(headroom_ok(validation_heap_reserve_bytes, validation_largest_block_bytes,
+                       validation_heap_reserve_bytes, validation_largest_block_bytes));
+    unsigned streak = 0;
+    streak = headroom_streak_next(streak, validation_stable_samples, 24000, 12000, 24000, 12000);
+    assert(streak == 1);
+    streak = headroom_streak_next(streak, validation_stable_samples, 24000, 11999, 24000, 12000);
+    assert(streak == 0);
+    streak = headroom_streak_next(streak, validation_stable_samples, 24000, 12000, 24000, 12000);
+    assert(streak == 1);
+    streak = headroom_streak_next(streak, validation_stable_samples, 24000, 12000, 24000, 12000);
+    assert(streak == 2);
+
+    assert(http_route_exempt_from_heap_shedding("/ota/status", false));
+    assert(http_route_exempt_from_heap_shedding("/ota/stable/status", false));
+    assert(http_route_exempt_from_heap_shedding("/session", false));
+    assert(http_route_exempt_from_heap_shedding("/ota", true));
+    assert(http_route_exempt_from_heap_shedding("/ota/stable/check", true));
+    assert(http_route_exempt_from_heap_shedding("/ota/stable/install", true));
+    assert(http_route_exempt_from_heap_shedding("/ota/recover", true));
+    assert(!http_route_exempt_from_heap_shedding("/status", false));
+    assert(!http_route_exempt_from_heap_shedding("/diagnostics", false));
+    assert(!http_route_exempt_from_heap_shedding("/motion", true));
+
+    assert(http_route_allowed_during_transfer("/ota/status", false));
+    assert(http_route_allowed_during_transfer("/ota/stable/status", false));
+    assert(http_route_allowed_during_transfer("/debug/ulp", false));
+    assert(http_route_allowed_during_transfer("/debug/ulp/flash", false));
+    assert(!http_route_allowed_during_transfer("/status", false));
+    assert(!http_route_allowed_during_transfer("/ota/status", true));
+    assert(!http_route_allowed_during_transfer("/ota/stable/install", true));
+    assert(!http_route_allowed_during_transfer("/ota", true));
     trial = {1000};
     assert(trial.step(1000, true, false) == D::Wait);
     assert(trial.step(60999, true, false) == D::Wait);

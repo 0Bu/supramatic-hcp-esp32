@@ -87,6 +87,9 @@ const unsigned* expected_stable_close{};
 #endif
 unsigned begins{}, writes{}, ends{}, aborts{}, selections{}, confirmations{}, rollbacks{},
     restarts{}, stops{};
+size_t                 fake_free_internal = 128000, fake_largest_internal = 64000;
+size_t                 fake_recovered_free = 128000, fake_recovered_largest = 64000;
+unsigned               heap_query_count{}, fake_dip_at_query{}, fake_heap_recover_at_query{};
 esp_ota_img_states_t   boot_state = ESP_OTA_IMG_VALID;
 esp_partition_t        part0{0x380000, 0x80000, "ota_0"}, part1{0x380000, 0x400000, "ota_1"};
 const esp_partition_t* running = &part0;
@@ -163,6 +166,7 @@ esp_err_t esp_ota_begin(const esp_partition_t* p, size_t n, esp_ota_handle_t* ha
 esp_err_t esp_ota_write(esp_ota_handle_t handle, const void* data, size_t n) {
     assert(handle == 7);
     assert(ota::update_guard_held());
+    assert(ota::transfer_active());
     ++writes;
     if (check_lock) assert(!ota::try_management());
     if (write_fail) return ESP_FAIL;
@@ -257,6 +261,19 @@ void vTaskDelay(TickType_t delay) {
     clock_ms += delay;
     refresh_ulp();
 }
+size_t heap_caps_get_free_size(unsigned) {
+    ++heap_query_count;
+    if (fake_heap_recover_at_query && heap_query_count >= fake_heap_recover_at_query)
+        return fake_recovered_free;
+    if (fake_dip_at_query && heap_query_count >= fake_dip_at_query) return 20000;
+    return fake_free_internal;
+}
+size_t heap_caps_get_largest_free_block(unsigned) {
+    if (fake_heap_recover_at_query && heap_query_count >= fake_heap_recover_at_query)
+        return fake_recovered_largest;
+    if (fake_dip_at_query && heap_query_count >= fake_dip_at_query) return 8192;
+    return fake_largest_internal;
+}
 size_t    httpd_req_get_hdr_value_len(httpd_req_t*, const char* key) { return headers[key].size(); }
 esp_err_t httpd_req_get_hdr_value_str(httpd_req_t*, const char* key, char* out, size_t n) {
     auto it = headers.find(key);
@@ -343,7 +360,11 @@ void reset(bool preserve_ticket = false) {
     bus_during = timeout_during = lose_at_end = write_fail = begin_fail = end_fail = boot_fail =
         confirm_fail = timer_fail = check_lock = false;
     begins = writes = ends = aborts = selections = confirmations = rollbacks = restarts = stops = 0;
-    position                                                                                    = 0;
+    fake_free_internal = fake_recovered_free = 128000;
+    fake_largest_internal = fake_recovered_largest = 64000;
+    heap_query_count = fake_dip_at_query = fake_heap_recover_at_query = 0;
+    ota::transfer_quiesce_depth.store(0);
+    position = 0;
     written.clear();
     response.clear();
     http_status       = 0;
@@ -815,6 +836,37 @@ int main() {
     } catch (const Restart&) {}
     assert(restarts == 1 && ota::retained_attempt.stage == 4 &&
            ota::report_valid(ota::retained_attempt));
+    // Pre-verify headroom gate aborts cleanly with 503 if internal heap stays too fragmented,
+    // and passes once two consecutive validation-floor samples succeed.
+    reset();
+    headers["X-OTA-Mode"] = "development";
+    fake_free_internal    = 96000;
+    fake_largest_internal = 8192; // admission uses published health; live check is below 12 KiB
+    assert(upload() == ESP_FAIL && http_status == 503 && begins == 0 && !ota::transfer_active());
+    assert(response.find("Insufficient internal heap for firmware upload") != std::string::npos);
+
+    reset();
+    headers["X-OTA-Mode"]      = "development";
+    fake_free_internal         = 128000;
+    fake_largest_internal      = 64000;
+    fake_recovered_free        = 20000; // below validation floor (24 KiB)
+    fake_recovered_largest     = 8192;  // below validation floor (12 KiB)
+    fake_heap_recover_at_query = 5;     // drops after upload_start & before_begin
+    assert(upload() == ESP_FAIL && http_status == 503 && begins == 1 && ends == 0 && aborts == 1 &&
+           selections == 0 && !ota::transfer_active());
+    assert(response.find("Insufficient internal heap for signature verification") !=
+           std::string::npos);
+
+    reset();
+    headers["X-OTA-Mode"]      = "development";
+    fake_free_internal         = 128000;
+    fake_largest_internal      = 64000;
+    fake_dip_at_query          = 5; // dips at first validation samples (queries 5..6)
+    fake_recovered_free        = 24000;
+    fake_recovered_largest     = 12000;
+    fake_heap_recover_at_query = 7; // recovers to exact validation floor for 2 consecutive samples
+    assert(upload() == ESP_OK && http_status == 202 && ends == 1 && !ota::transfer_active());
+    assert(heap_query_count >= 9);
     std::puts("OTA production adapter: auth/mode/header/identity gates, management exclusion, "
               "partial/time-out/bus/write/signature/commit failures, exact streaming, scheduled "
               "reboot, RTC-bound probation, confirmation and rollback passed");

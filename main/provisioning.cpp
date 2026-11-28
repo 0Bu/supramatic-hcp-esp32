@@ -441,7 +441,8 @@ void publish_view() {
                              : -1;
     view.free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     view.largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    refresh_mdns(view.uptime, view.connected, static_cast<uint32_t>(wifi::address()));
+    if (!ota::transfer_active())
+        refresh_mdns(view.uptime, view.connected, static_cast<uint32_t>(wifi::address()));
     if (view.connected) {
         std::memcpy(view.hostname, network_name.hostname, sizeof(view.hostname));
         auto ip = wifi::address();
@@ -529,6 +530,7 @@ esp_err_t reply(httpd_req_t* req, int status, const char* body) {
     return status >= 400 ? ESP_FAIL : sent; // close rejected bodies instead of unbounded IDF purge
 }
 esp_err_t error(httpd_req_t* req, int status, const char* message) {
+    if (status == 503) httpd_resp_set_hdr(req, "Connection", "close");
     char body[192]{};
     std::snprintf(body, sizeof(body), "{\"ok\":false,\"message\":\"%s\"}", message);
     return reply(req, status, body);
@@ -680,6 +682,13 @@ esp_err_t handle(httpd_req_t* req) {
     try {
         const auto view = snapshot();
         if (!lan_ui(req, view)) return error(req, 403, "Home-network access required");
+        const bool is_post = req->method == HTTP_POST;
+        if (ota::transfer_active() && !ota::http_route_allowed_during_transfer(req->uri, is_post))
+            return error(req, 503, "Firmware update in progress");
+        if (!ota::http_route_exempt_from_heap_shedding(req->uri, is_post) &&
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
+                ota::http_min_largest_block_bytes)
+            return error(req, 503, "Heap low; retry shortly");
         if (req->method == HTTP_GET) {
             if (req->content_len) return error(req, 400, "GET requires an empty body");
             if (std::strcmp(req->uri, "/status") == 0) return send_status(req, view);
@@ -731,6 +740,7 @@ esp_err_t handle(httpd_req_t* req) {
             if (std::strcmp(req->uri, "/session") == 0) {
                 char body[80]{};
                 std::snprintf(body, sizeof(body), "{\"token\":\"%s\"}", view.lan_token);
+                httpd_resp_set_hdr(req, "Connection", "close");
                 return reply(req, 200, body);
             }
             if (std::strcmp(req->uri, "/pairing") == 0) return send_pairing(req, view);
@@ -1264,7 +1274,8 @@ void poll() {
     }
     const bool connected = wifi::connected();
     monitoring::maintenance();
-    if (syslog::configured()) diagnostics::log_hcp_resources(now, read_hcp_observation());
+    if (syslog::configured() && !ota::transfer_active())
+        diagnostics::log_hcp_resources(now, read_hcp_observation());
     wifi_ap_record_t access_point{};
     const bool expected_ssid = connected && esp_wifi_sta_get_ap_info(&access_point) == ESP_OK &&
                                std::strncmp(reinterpret_cast<const char*>(access_point.ssid),

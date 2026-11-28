@@ -31,7 +31,8 @@ constexpr size_t                   available_heap = 200000;
 size_t                             free_heap{available_heap}, largest_heap{available_heap};
 bool           permission{true}, management{}, fail_creation{}, empty_heap_after_open{};
 bool           competing_management{}, image_open{}, ota_busy{}, incompatible_image{};
-unsigned       creates{}, fetches{}, opens{}, closes{}, writes{};
+bool           saw_connection_close{};
+unsigned       creates{}, fetches{}, opens{}, closes{}, writes{}, quiesce_depth{};
 unsigned       writer_calls{};
 TaskFunction_t pending_worker{};
 void*          pending_context{};
@@ -40,6 +41,7 @@ bool authorized(const char* token) { return permission && std::strcmp(token, ses
 
 void expect(int code, const std::string& content) {
     assert(http_status == code);
+    if (code == 503) assert(saw_connection_close);
     assert(response.find(content) != std::string::npos);
 }
 void expect_memory_log(const std::string& stage, size_t free, size_t largest) {
@@ -61,7 +63,7 @@ void run_worker() {
     pending_worker  = nullptr;
     pending_context = nullptr;
     run(context);
-    assert(!pending_worker && !pending_context);
+    assert(!pending_worker && !pending_context && quiesce_depth == 0);
 }
 void check_available() {
     assert(ota::release::check(&request, session, authorized) == ESP_OK);
@@ -110,7 +112,8 @@ esp_err_t httpd_req_get_hdr_value_str(httpd_req_t*, const char* key, char* dest,
     return ESP_OK;
 }
 esp_err_t httpd_resp_set_status(httpd_req_t*, const char* status_line) {
-    http_status = std::stoi(status_line);
+    saw_connection_close = false;
+    http_status          = std::stoi(status_line);
     return ESP_OK;
 }
 esp_err_t httpd_resp_set_type(httpd_req_t*, const char* type) {
@@ -118,6 +121,11 @@ esp_err_t httpd_resp_set_type(httpd_req_t*, const char* type) {
     return ESP_OK;
 }
 esp_err_t httpd_resp_set_hdr(httpd_req_t*, const char* key, const char* value) {
+    if (std::strcmp(key, "Connection") == 0) {
+        assert(std::strcmp(value, "close") == 0);
+        saw_connection_close = true;
+        return ESP_OK;
+    }
     assert(std::strcmp(key, "Cache-Control") == 0 && std::strcmp(value, "no-store") == 0);
     return ESP_OK;
 }
@@ -140,6 +148,12 @@ void vTaskDelete(TaskHandle_t task) { assert(task == nullptr); }
 
 namespace supramatic::ota {
 bool busy() { return ota_busy; }
+bool transfer_active() noexcept { return quiesce_depth > 0; }
+void begin_transfer_quiesce() noexcept { ++quiesce_depth; }
+void end_transfer_quiesce() noexcept {
+    assert(quiesce_depth > 0);
+    --quiesce_depth;
+}
 bool try_management() {
     if (management) return false;
     management = true;
@@ -151,6 +165,7 @@ void end_management() {
 }
 bool install_stable(StableInput input, const StableImage& image, uint32_t received_nonce,
                     const char* token, Authorized authorize) {
+    assert(ota::transfer_active());
     assert(input.context == &image_open && image_open);
     assert(input.read == read_input && input.close == close_input);
     assert(received_nonce == nonce && authorize(token));
@@ -177,6 +192,7 @@ const char* fetch_offer(Offer& result, bool& newer) {
     return nullptr;
 }
 const char* open_image(const Offer& current, StableInput& source) {
+    assert(ota::transfer_active());
     assert(management && !image_open && current.manifest_sha.front() == 0x11);
     if (incompatible_image) return "update_blocked";
     ++opens;

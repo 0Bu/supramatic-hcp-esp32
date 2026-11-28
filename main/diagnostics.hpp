@@ -25,7 +25,7 @@ void     trace_memory(const char* stage);
 inline int print(const char* format, ...) __attribute__((format(printf, 1, 2)));
 inline int print(const char* format, ...) {
     if (format == nullptr) return 0;
-    char    line[768]{};
+    char    line[320]{};
     va_list args, copy;
     va_start(args, format);
     va_copy(copy, args);

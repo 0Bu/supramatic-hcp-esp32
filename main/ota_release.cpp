@@ -67,6 +67,7 @@ int reply(httpd_req_t* request, const char* status, const char* body) {
     httpd_resp_set_status(request, status);
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    if (std::strncmp(status, "503", 3) == 0) httpd_resp_set_hdr(request, "Connection", "close");
     const auto sent = httpd_resp_send(request, body, HTTPD_RESP_USE_STRLEN);
     return status[0] >= '4' ? ESP_FAIL : sent;
 }
@@ -122,8 +123,9 @@ void check_worker(const Job& job) {
         finish(newer ? Phase::Available : Phase::Current, 0, offer);
 }
 void install_worker(const Job& job) {
-    StableInput source{};
-    const auto* reason = [&]() -> const char* {
+    const TransferQuiesceGuard quiesce;
+    StableInput                source{};
+    const auto*                reason = [&]() -> const char* {
         // Hold the management slot during TLS setup. The common writer acquires its own
         // slot after this scope and rechecks admission before the first flash write.
         const ManagementGuard guard(true);
