@@ -87,6 +87,7 @@ const unsigned* expected_stable_close{};
 #endif
 unsigned begins{}, writes{}, ends{}, aborts{}, selections{}, confirmations{}, rollbacks{},
     restarts{}, stops{};
+unsigned               delay_calls{}, release_management_after_delays{};
 size_t                 fake_free_internal = 128000, fake_largest_internal = 64000;
 size_t                 fake_recovered_free = 128000, fake_recovered_largest = 64000;
 unsigned               heap_query_count{}, fake_dip_at_query{}, fake_heap_recover_at_query{};
@@ -258,6 +259,11 @@ void refresh_ulp() {
 void refresh_ulp() {}
 #endif
 void vTaskDelay(TickType_t delay) {
+    ++delay_calls;
+    if (release_management_after_delays && delay_calls >= release_management_after_delays) {
+        release_management_after_delays = 0;
+        ota::end_management();
+    }
     clock_ms += delay;
     refresh_ulp();
 }
@@ -360,6 +366,7 @@ void reset(bool preserve_ticket = false) {
     bus_during = timeout_during = lose_at_end = write_fail = begin_fail = end_fail = boot_fail =
         confirm_fail = timer_fail = check_lock = false;
     begins = writes = ends = aborts = selections = confirmations = rollbacks = restarts = stops = 0;
+    delay_calls = release_management_after_delays = 0;
     fake_free_internal = fake_recovered_free = 128000;
     fake_largest_internal = fake_recovered_largest = 64000;
     heap_query_count = fake_dip_at_query = fake_heap_recover_at_query = 0;
@@ -760,8 +767,17 @@ int main() {
     assert(upload() == ESP_FAIL && http_status == 400 && begins == 0);
     reset();
     assert(ota::try_management());
-    assert(upload() == ESP_FAIL && http_status == 409 && begins == 0);
+    assert(upload() == ESP_FAIL && http_status == 409 && begins == 0 && delay_calls == 25);
     ota::end_management();
+    reset();
+    assert(ota::try_management());
+    release_management_after_delays = 3;
+    assert(upload() == ESP_OK && http_status == 202 && begins == 1 &&
+           release_management_after_delays == 0);
+    reset();
+    ota::activity.store(3);
+    assert(upload() == ESP_FAIL && http_status == 409 && begins == 0 && delay_calls == 0);
+    ota::activity.store(0);
     for (unsigned fault = 0; fault < 6; ++fault) {
         reset();
         begin_fail     = fault == 0;

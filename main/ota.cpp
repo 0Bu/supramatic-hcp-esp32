@@ -239,7 +239,7 @@ bool valid_slot(const esp_partition_t* slot) {
 bool safe_slots(const esp_partition_t* running, const esp_partition_t* next) {
     return valid_slot(running) && valid_slot(next) && !same_slot(running, next);
 }
-const char* admission_block() {
+const char* admission_block(bool allow_transient_management = false) {
 #ifdef SUPRAMATIC_HCP_ULP
     uint8_t target[32]{};
     if (ulp_update::cancelled_target(target)) return "boot_selection_recovery_required";
@@ -248,7 +248,8 @@ const char* admission_block() {
     if (!boot_ok.load() || pending.load() || !native_confirmed(running) ||
         !same_slot(running, esp_ota_get_boot_partition()))
         return "boot_not_confirmed";
-    if (busy() || activity.load()) return "update_busy";
+    if (busy() || (allow_transient_management ? activity.load() >= 2 : activity.load() != 0))
+        return "update_busy";
     if (!version(esp_app_get_description()->version).valid) return "development_channel_required";
     if (!safe_slots(running, esp_ota_get_next_update_partition(running)))
         return "inactive_slot_unavailable";
@@ -1073,14 +1074,18 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
     if (length < 8192 || length > slot_bytes) return {413, "Application does not fit OTA slot"};
     if (legacy && !bench_quiet(read_hcp_observation()))
         return {409, "Legacy bench client requires disconnected HCP; reload the UI"};
-    if (const auto* blocked = admission_block())
+    if (const auto* blocked = admission_block(true))
         return {same(blocked, "update_health") ? 503 : 409, blocked};
     const auto* running = esp_ota_get_running_partition();
     const auto* next    = esp_ota_get_next_update_partition(nullptr);
     if (!safe_slots(running, next) || next->size < length)
         return {409, "inactive_slot_unavailable"};
-    unsigned idle = 0;
-    if (!activity.compare_exchange_strong(idle, 2)) return {409, "Management or update busy"};
+    for (unsigned attempt = 0;; ++attempt) {
+        unsigned idle = 0;
+        if (activity.compare_exchange_strong(idle, 2)) break;
+        if (idle != 1 || attempt >= 25) return {409, "Management or update busy"};
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
     // The acknowledgement retires a poll already in flight on the other core. Checking busy()
     // once before processing a poll cannot establish this ordering with flash writes.
     if (!acquire_update_inhibit()) {
