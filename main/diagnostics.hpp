@@ -13,7 +13,6 @@ struct RpcId;
 }
 namespace supramatic::diagnostics {
 void     initialize(); // called after HCP startup, before optional network services
-int      send_report(httpd_req* request);
 int      send_mcp_report(httpd_req* request, const mcp::RpcId& id);
 void     sample_owner_stack();
 uint32_t owner_stack_free();

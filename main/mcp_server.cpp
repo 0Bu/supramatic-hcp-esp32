@@ -143,10 +143,10 @@ esp_err_t handle_post(httpd_req_t* req) {
                               build_tool_result_envelope(resp, sizeof(resp), parsed.id, text, !ok));
         }
         if (parsed.tool->kind == ToolKind::GetOtaStatus) {
-            static char text[1536];
+            static char text[2048];
             const int   count = ota::build_status_json(text, sizeof(text));
             const bool  ok    = count > 0 && static_cast<size_t>(count) < sizeof(text);
-            static char resp[kRpcIdJsonBytes + 2048];
+            static char resp[kRpcIdJsonBytes + 2560];
             return send_built(req, resp,
                               build_tool_result_envelope(
                                   resp, sizeof(resp), parsed.id,

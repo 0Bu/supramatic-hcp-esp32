@@ -11,6 +11,7 @@
 #endif
 #endif
 #include "diagnostics.hpp"
+#include "board_profile.hpp"
 #include "monitoring.hpp"
 #include "hcp_bus_esp32.hpp"
 #include "esp_app_desc.h"
@@ -607,13 +608,19 @@ int build_status_json(char* body, size_t cap) {
     report   = current_attempt;
     previous = previous_attempt;
     portEXIT_CRITICAL(&mux);
+    const auto* app     = esp_app_get_description();
     const auto* running = esp_ota_get_running_partition();
     const auto* boot    = esp_ota_get_boot_partition();
     const char* blocked = admission_block();
     const auto  pause   = read_hcp_observation().transport.pause;
     const char* channel =
-        version(esp_app_get_description()->version).channel == ReleaseChannel::Stable ? "stable"
-                                                                                      : "dev";
+        version(app->version).channel == ReleaseChannel::Stable ? "stable" : "dev";
+    char           running_elf[65]{};
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < 32; ++i) {
+        running_elf[2 * i]     = hex[app->app_elf_sha256[i] >> 4];
+        running_elf[2 * i + 1] = hex[app->app_elf_sha256[i] & 15];
+    }
 #ifdef SUPRAMATIC_HCP_ULP
     char      continuation[320]{};
     const int n = ulp_update::status_json(continuation, sizeof(continuation));
@@ -621,8 +628,10 @@ int build_status_json(char* body, size_t cap) {
 #endif
     return std::snprintf(
         body, cap,
-        "{\"phase\":\"%s\",\"busy\":%s,\"pending_verify\":%s,\"received\":%u,\"total\":%u,\"slot\":"
-        "\"%s\",\"boot_slot\":\"%s\",\"boot_confirmed\":%s,\"channel\":\"%s\",\"bench_only\":"
+        "{\"phase\":\"%s\",\"busy\":%s,\"pending_verify\":%s,\"received\":%u,\"total\":%u,"
+        "\"version\":\"%.31s\",\"board\":\"%s\",\"elf_sha256\":\"%s\","
+        "\"slot\":\"%s\",\"boot_slot\":\"%s\",\"boot_confirmed\":%s,\"channel\":\"%s\",\"bench_"
+        "only\":"
         "false,"
         "\"development_ota\":%s,\"update_blocked\":\"%s\","
 #ifdef SUPRAMATIC_HCP_ULP
@@ -638,8 +647,9 @@ int build_status_json(char* body, size_t cap) {
         "\"previous_attempt\":{\"valid\":%s,\"stage\":%u,\"uptime_ms\":%u,\"issues\":%u,"
         "\"last_issues\":%u,\"longest_healthy_ms\":%u,\"sdk_error\":%d}}",
         phase_name(phase.load()), busy() ? "true" : "false", pending.load() ? "true" : "false",
-        static_cast<unsigned>(received.load()), static_cast<unsigned>(total.load()),
-        running ? running->label : "unknown", boot ? boot->label : "unknown",
+        static_cast<unsigned>(received.load()), static_cast<unsigned>(total.load()), app->version,
+        board::name, running_elf, running ? running->label : "unknown",
+        boot ? boot->label : "unknown",
         boot_ok.load() && !pending.load() && same_slot(running, boot) ? "true" : "false", channel,
         blocked ? "false" : "true", blocked ? blocked : "",
 #ifdef SUPRAMATIC_HCP_ULP
@@ -668,7 +678,7 @@ int build_status_json(char* body, size_t cap) {
 }
 
 int send_status(httpd_req_t* req) {
-    char      body[1792]{};
+    char      body[2048]{};
     const int count = build_status_json(body, sizeof(body));
     if (count < 0 || static_cast<size_t>(count) >= sizeof(body))
         return respond(req, 503, "OTA status exceeds buffer");

@@ -227,23 +227,6 @@ static void collect_system_info(SystemInfo& system) {
     system.owner_age_ms    = static_cast<uint32_t>(system.uptime_ms) - owner_stamp;
 }
 
-int send_report(httpd_req* request) {
-    const auto observation = read_hcp_observation();
-    SystemInfo system{};
-    collect_system_info(system);
-    httpd_resp_set_type(request, "application/json");
-    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(request, "X-Content-Type-Options", "nosniff");
-    JsonWriter writer(
-        [](void* context, const char* data, size_t bytes) {
-            return !monitoring::http_expired() &&
-                   httpd_resp_send_chunk(static_cast<httpd_req_t*>(context), data, bytes) == ESP_OK;
-        },
-        request);
-    if (!write_report(writer, system, observation, crash, ram_log)) return ESP_FAIL;
-    return monitoring::http_expired() ? ESP_FAIL : httpd_resp_send_chunk(request, nullptr, 0);
-}
-
 int send_mcp_report(httpd_req* request, const mcp::RpcId& id) {
     const auto observation = read_hcp_observation();
     SystemInfo system{};

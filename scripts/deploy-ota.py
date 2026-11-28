@@ -111,6 +111,33 @@ class Device:
         headers = {**headers, 'Origin': self.origin, 'X-Setup-Token': token}
         return self.request(route, payload, headers, timeout)
 
+    def diagnostics(self):
+        payload = json.dumps({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': {'name': 'get_diagnostics', 'arguments': {}},
+        }).encode()
+        http, envelope = self.post(
+            '/mcp', {'Content-Type': 'application/json', 'Accept': 'application/json'}, payload)
+        if http != 200:
+            raise DeploymentError(f'/mcp: HTTP {http}')
+        if (not isinstance(envelope, dict) or envelope.get('jsonrpc') != '2.0' or
+                envelope.get('id') != 1 or 'error' in envelope):
+            raise DeploymentError('/mcp: invalid JSON-RPC diagnostics response')
+        result = envelope.get('result')
+        if not isinstance(result, dict) or result.get('isError') is not False:
+            raise DeploymentError('/mcp: diagnostics tool returned an error')
+        content = result.get('content')
+        if (not isinstance(content, list) or len(content) != 1 or
+                not isinstance(content[0], dict) or content[0].get('type') != 'text' or
+                not isinstance(content[0].get('text'), str)):
+            raise DeploymentError('/mcp: invalid diagnostics tool content')
+        try:
+            return json.loads(content[0]['text'])
+        except json.JSONDecodeError as exc:
+            raise DeploymentError('/mcp: invalid diagnostics JSON payload') from exc
+
 
 def wait_for(read, satisfied, seconds, failure):
     until = time.monotonic() + seconds
@@ -210,15 +237,20 @@ def observe_result(device, source, bundle, ticket):
 
     status = wait_for(lambda: device.get('/ota/status'), observed, 155,
                       'Receiver did not confirm this attempt; no automatic retry')
-    diag = device.get('/diagnostics')
-    if (diag['version'] == target['version'] and diag['elf_sha256'] == target['elf_sha256'] and
+    running_version = status.get('version')
+    running_elf = status.get('elf_sha256')
+    if not running_version or not running_elf:
+        diag = device.diagnostics()
+        running_version = running_version or diag['version']
+        running_elf = running_elf or diag['elf_sha256']
+    if (running_version == target['version'] and running_elf == target['elf_sha256'] and
             status['slot'] != source['slot'] and status['phase'] == 'confirmed' and
             status.get('boot_confirmed', True)):
         return 'confirmed'
     if (status.get('hcp_guard', {}).get('retryable') and status['development_ota'] and
-            diag['elf_sha256'] == source['elf_sha256'] and status['slot'] == source['slot']):
+            running_elf == source['elf_sha256'] and status['slot'] == source['slot']):
         return 'retryable'
-    raise DeploymentError(f'Update not confirmed. Running {diag["version"]} on {status["slot"]}; '
+    raise DeploymentError(f'Update not confirmed. Running {running_version} on {status["slot"]}; '
                           f'{status.get("update_blocked") or status["phase"]}')
 
 
@@ -256,7 +288,7 @@ def main():
     try:
         bundle = Bundle.load(args.bundle)
         device = Device(args.device)
-        diag = device.get('/diagnostics')
+        diag = device.diagnostics()
         status = device.get('/ota/status')
         if diag['board'] != bundle.manifest['board']:
             raise DeploymentError('Running board differs from the signed target')

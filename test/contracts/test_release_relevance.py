@@ -170,8 +170,7 @@ class PagesBaselineTests(unittest.TestCase):
 
     def test_latest_blob_must_match_the_highest_retained_release_at_the_exact_tip(self):
         archive, tree, blob = "1" * 40, "2" * 40, "3" * 40
-        metadata = dict(version="0.7.61", git_commit="4" * 40,
-                        ota_zip_sha256="5" * 64, source_tar_gz_sha256="6" * 64)
+        metadata = dict(version="0.7.61", git_commit="4" * 40, ota_zip_sha256="5" * 64)
         raw = json.dumps(metadata).encode()
         entry = {"mode": "100644", "type": "blob", "sha": blob}
         latest = {"path": "latest.json", **entry}
@@ -198,6 +197,11 @@ class PagesBaselineTests(unittest.TestCase):
             listing["tree"].append({"path": "versions/0.7.62/release.json", **entry})
             with self.assertRaisesRegex(ValueError, "latest retained version"):
                 guard.archived_release("owner/project", archive)
+            listing["tree"].pop()
+            legacy_raw = json.dumps({**metadata, "source_tar_gz_sha256": "6" * 64}).encode()
+            objects[f"blobs/{blob}"] = {"sha": blob, "encoding": "base64", "size": len(legacy_raw),
+                                        "content": base64.b64encode(legacy_raw).decode()}
+            self.assertEqual(guard.archived_release("owner/project", archive)["version"], "0.7.61")
             listing["truncated"] = True
             with self.assertRaisesRegex(ValueError, "complete Pages archive tree"):
                 guard.archived_release("owner/project", archive)

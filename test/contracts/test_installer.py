@@ -162,7 +162,8 @@ class InstallerAssemblyTests(unittest.TestCase):
             page = (site / "index.html").read_text()
             self.assertIn('data-install-mode="public"', page)
             self.assertIn('href="./LICENSE"', page)
-            self.assertIn('href="../source.tar.gz"', page)
+            self.assertNotIn('href="../source.tar.gz"', page)
+            self.assertNotIn('installer-source', page)
             self.assertNotIn('href="../ota.zip"', page)
             self.assertEqual([path.name for path in release.iterdir()], ["installer"])
 

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Validate exact release files and their byte identities before publishing Pages."""
 import argparse
-import gzip
 import hashlib
 import io
 import json
@@ -38,8 +37,9 @@ INSTALLER_FILES = {
     "LICENSE", "manifest.json", "artifacts.json", INSTALLER["APP"],
     *INSTALLER["PARTS"].values(), *INSTALLER["STATIC_ASSETS"],
 }
-RELEASE_FILES = {"ota.zip", "source.tar.gz", "release.json"}
+RELEASE_FILES = {"ota.zip", "release.json"}
 RELEASE_FILES.update(f"installer/{name}" for name in INSTALLER_FILES)
+LEGACY_RELEASE_FILES = {"source.tar.gz"}
 RELEASE_DIRS = {
     str(parent) for name in RELEASE_FILES for parent in PurePosixPath(name).parents
     if parent != PurePosixPath(".")
@@ -76,7 +76,7 @@ def render_installer_index(html, version):
     controller = b"  const controller = attachWebInstaller({\n"
     if html.count(head) != 1 or html.count(controller) != 1:
         raise ValueError("Unexpected public installer page structure")
-    # Keep the archived installer and its assets together, including the exact source link.
+    # Keep the archived installer and its assets together.
     base = f'<base href="versions/{version}/installer/">\n'.encode("ascii")
     # Older archived installers resolve manifestPath against location.href, so pass an absolute URL.
     manifest = b'    manifestPath: new URL("manifest.json", document.baseURI).href,\n'
@@ -85,14 +85,16 @@ def render_installer_index(html, version):
 
 def release_info(data, *, legacy=False):
     info = json.loads(data)
-    if not isinstance(info, dict) or set(info) != {
-        "version", "git_commit", "ota_zip_sha256", "source_tar_gz_sha256",
-    }:
+    required = {"version", "git_commit", "ota_zip_sha256"}
+    allowed = required | ({"source_tar_gz_sha256"} if legacy else set())
+    if not isinstance(info, dict) or not required.issubset(info) or not set(info).issubset(allowed):
         raise ValueError("Invalid release metadata")
     if not legacy or info["version"] != BOOTSTRAP_VERSION:
         public_version(info["version"])
-    for field, expression in (("git_commit", GIT_COMMIT), ("ota_zip_sha256", HASH),
-                              ("source_tar_gz_sha256", HASH)):
+    checks = [("git_commit", GIT_COMMIT), ("ota_zip_sha256", HASH)]
+    if "source_tar_gz_sha256" in info:
+        checks.append(("source_tar_gz_sha256", HASH))
+    for field, expression in checks:
         if not isinstance(info[field], str) or not expression.fullmatch(info[field]):
             raise ValueError("Invalid release metadata")
     return info
@@ -116,18 +118,13 @@ def read_ota_zip(data, version):
         return {entry.filename: archive.read(entry) for entry in entries}
 
 
-def validate_source_checkout(source, info, checkout):
+def validate_source_checkout(info, checkout):
     command = ["git", "--no-replace-objects", "-C", str(checkout)]
     commit = info["git_commit"]
     if subprocess.run([*command, "merge-base", "--is-ancestor", commit, "HEAD"]).returncode:
-        raise ValueError("Published source is not an ancestor of the checked-out main revision")
+        raise ValueError("Published commit is not an ancestor of the checked-out main revision")
     if subprocess.check_output([*command, "show", f"{commit}:version.txt"]).decode().strip() != info["version"]:
         raise ValueError("Published version differs from the checked-out source history")
-    prefix = f"supramatic-hcp-esp32-{info['version']}/"
-    expected = subprocess.check_output([*command, "archive", "--format=tar", f"--prefix={prefix}", commit])
-    with gzip.GzipFile(fileobj=io.BytesIO(source)) as archive:
-        if archive.read(len(expected) + 1) != expected:
-            raise ValueError("Published source bytes differ from the checked-out source history")
 
 
 def validate_release(read_file, version, *, legacy=False, source_checkout=None):
@@ -135,20 +132,10 @@ def validate_release(read_file, version, *, legacy=False, source_checkout=None):
     if info["version"] != version:
         raise ValueError("Release metadata differs from the archive path")
     ota_zip = read_file("ota.zip")
-    source = read_file("source.tar.gz")
     if hashlib.sha256(ota_zip).hexdigest() != info["ota_zip_sha256"]:
         raise ValueError("OTA ZIP digest differs from release metadata")
-    if hashlib.sha256(source).hexdigest() != info["source_tar_gz_sha256"]:
-        raise ValueError("Source archive digest differs from release metadata")
-    with gzip.GzipFile(fileobj=io.BytesIO(source)) as archive:
-        header = archive.read(1024)
-    revision = subprocess.check_output(
-        ["git", "get-tar-commit-id"], input=header, stderr=subprocess.DEVNULL
-    ).strip().decode("ascii")
-    if revision != info["git_commit"]:
-        raise ValueError("Source archive does not match the release revision")
     if source_checkout is not None:
-        validate_source_checkout(source, info, source_checkout)
+        validate_source_checkout(info, source_checkout)
 
     package = read_ota_zip(ota_zip, version)
     if version != BOOTSTRAP_VERSION:
@@ -221,7 +208,10 @@ def validate_tree(repository, tree, *, before_prune=False, source_checkout=None)
         _, version, filename = parts
         if not before_prune or version != BOOTSTRAP_VERSION:
             public_version(version)
-        if filename not in release_files(version) and filename not in RETIRED_ESPTOOL_FILES:
+        allowed_files = release_files(version)
+        if before_prune:
+            allowed_files = allowed_files | LEGACY_RELEASE_FILES | RETIRED_ESPTOOL_FILES
+        if filename not in allowed_files:
             raise ValueError("Unexpected path in OTA Pages archive")
         releases.setdefault(version, {})[filename] = oid
     if not releases or site_files.keys() != SITE_FILES:
@@ -232,7 +222,11 @@ def validate_tree(repository, tree, *, before_prune=False, source_checkout=None)
         if "installer/index.html" not in files:
             raise ValueError("Incomplete OTA Pages archive")
         installer_release = installer_esptool_version(git("cat-file", "blob", files["installer/index.html"]))
-        if files.keys() != release_files(version, installer_release):
+        expected_files = release_files(version, installer_release)
+        if before_prune:
+            if not expected_files.issubset(files) or not set(files).issubset(expected_files | LEGACY_RELEASE_FILES):
+                raise ValueError("Incomplete or unexpected OTA Pages archive assets")
+        elif files.keys() != expected_files:
             raise ValueError("Incomplete or unexpected OTA Pages archive assets")
 
     latest = max(releases, key=lambda version: parse_version(version)[0])
@@ -271,7 +265,7 @@ def main():
         parser.error("rendering the installer requires a Pages directory")
     try:
         if args.write_installer_index:
-            version = release_info((args.directory / "latest.json").read_bytes())["version"]
+            version = release_info((args.directory / "latest.json").read_bytes(), legacy=True)["version"]
             html = (args.directory / "versions" / version / "installer/index.html").read_bytes()
             (args.directory / "index.html").write_bytes(render_installer_index(html, version))
         elif args.tree is None:

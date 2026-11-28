@@ -44,7 +44,7 @@ def symbolize(report, elf: Path, addr2line: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("report", type=Path, help="saved GET /diagnostics JSON")
+    parser.add_argument("report", type=Path, help="saved MCP get_diagnostics JSON")
     parser.add_argument("elf", type=Path, help="ELF whose SHA-256 matches the stored crash")
     parser.add_argument("--addr2line", default="xtensa-esp32s3-elf-addr2line", help="path to the ESP32-S3 SDK tool")
     args = parser.parse_args()

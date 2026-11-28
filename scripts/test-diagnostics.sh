@@ -31,7 +31,11 @@ expected_build = dict(valid=('matching', full_hash), fractional=('matching', ful
                       running_digest_unset=('unknown', full_hash), bad_digest=('unknown', ''),
                       unterminated_digest=('unknown', ''), zero_digest=('unknown', ''))
 for name in [*expected_status, *expected_build]:
-    data=json.loads((root/f'{name}.json').read_text())
+    envelope = json.loads((root/f'{name}.json').read_text())
+    assert envelope['jsonrpc'] == '2.0' and envelope['id'] == 42
+    assert envelope['result']['isError'] is False
+    data = json.loads(envelope['result']['content'][0]['text'])
+    assert 'history' not in ((data.get('monitoring') or {}).get('heap') or {})
     crash = data['crash']
     assert crash['status']==expected_status.get(name, 'valid'), (name,data)
     assert (crash['build_match'], crash['elf_sha256']) == expected_build.get(name, ('unknown', ''))
