@@ -90,10 +90,11 @@ namespace hap_backend {
 struct Fault {
     bool load() { return backend.storage != ESP_OK; }
 } storage_fault;
-bool      ready() { return backend.hapReady(); }
-unsigned  paired() { return backend.paired; }
-esp_err_t unpair() { return backend.unpairChecked(); }
-esp_err_t set_code(const char* code) { return backend.setPairingCodeChecked(code); }
+bool        ready() { return backend.hapReady(); }
+unsigned    paired() { return backend.paired; }
+const char* serial() { return "AABBCCDDEEFF"; }
+esp_err_t   unpair() { return backend.unpairChecked(); }
+esp_err_t   set_code(const char* code) { return backend.setPairingCodeChecked(code); }
 } // namespace hap_backend
 struct HapQR {
     const char* get(uint32_t, const char*, int) { return "X-HM://0023ISYWYABCD"; }
@@ -246,6 +247,9 @@ int  main() {
     view.network.probe                                = supramatic::network::Probe::Unavailable;
     view.network.recovery = supramatic::network::Reason::AssociationTimeout;
     view.paired = view.free_internal = view.largest_internal = UINT32_MAX;
+    view.homekit_confirmed                                   = true;
+    std::strcpy(view.homekit_serial, "AABBCCDDEEFF");
+    view.matter_fabrics = UINT32_MAX;
     std::memset(view.hostname, 'h', sizeof(view.hostname) - 1);
     std::memset(app_description.version, 'v', sizeof(app_description.version) - 1);
     std::strcpy(view.ip, "255.255.255.255");
@@ -280,6 +284,9 @@ int  main() {
     assert(response.find("\"ssid\":null") != std::string::npos);
     view.connected          = false;
     view.network.associated = false;
+    view.homekit_confirmed  = false;
+    view.homekit_serial[0]  = 0;
+    view.matter_fabrics     = 0;
     view.door_name          = {};
     view.door_receipt       = {};
     assert(send_status(&req, view) == ESP_OK);

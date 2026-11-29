@@ -34,6 +34,12 @@ from pathlib import Path
 import json,sys
 records=[json.loads(line.removeprefix('STATUS_JSON ')) for line in Path(sys.argv[1]).read_text().splitlines() if line.startswith('STATUS_JSON ')]
 assert len(records)==2
+assert records[0]['homekit_authenticated'] is True
+assert records[0]['homekit_serial'] == 'AABBCCDDEEFF'
+assert records[0]['matter_fabrics'] == 4294967295
+assert records[1]['homekit_authenticated'] is False
+assert records[1]['homekit_serial'] == ''
+assert records[1]['matter_fabrics'] == 0
 assert records[0]['network']['rssi']==-48
 assert records[0]['network']['ssid']=='Garage "<Lab>"\\ é'
 assert records[0]['network']['standard']=='Wi-Fi 4'

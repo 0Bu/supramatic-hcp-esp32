@@ -50,6 +50,7 @@ namespace supramatic::matter_setup {
 bool              running = true, wifi_provisioned = false;
 std::atomic<bool> initial_fabric_state_known{true}, commissioned{}, credentials_dirty{},
     ble_memory_released{}, last_fabric_removed{}, commissioning_window_open{};
+std::atomic<unsigned> fabrics{};
 #include "matter_callbacks.inc"
 } // namespace supramatic::matter_setup
 int main() {
@@ -59,21 +60,24 @@ int main() {
     chip::DeviceLayer::ChipDeviceEvent event{DeviceEventType::kCommissioningComplete};
     assert(!http_start_ready());
     event_cb(&event, 0);
-    assert(commissioned && credentials_dirty && !http_start_ready());
+    assert(commissioned && credentials_dirty && fabrics.load() == 1 && !http_start_ready());
     event.Type = DeviceEventType::kBLEDeinitialized;
     event_cb(&event, 0);
     assert(http_start_ready());
     assert(std::strcmp(diagnostics::last_memory_stage, "matter_ble_released") == 0);
-    event.Type = DeviceEventType::kSecureSessionEstablished;
+    chip::Server::GetInstance().table.remaining = 2;
+    event.Type                                  = DeviceEventType::kSecureSessionEstablished;
     event_cb(&event, 0);
     assert(std::strcmp(diagnostics::last_memory_stage, "matter_session_open") == 0);
-    assert(commissioned && http_start_ready());
-    event.Type = DeviceEventType::kFabricRemoved;
+    assert(commissioned && fabrics.load() == 2 && http_start_ready());
+    chip::Server::GetInstance().table.remaining = 1;
+    event.Type                                  = DeviceEventType::kFabricRemoved;
     event_cb(&event, 0);
-    assert(commissioned && !last_fabric_removed); // Another fabric still owns the accessory.
+    assert(commissioned && fabrics.load() == 1 &&
+           !last_fabric_removed); // Another fabric still owns the accessory.
     chip::Server::GetInstance().table.remaining = 0;
     event_cb(&event, 0);
-    assert(!commissioned && last_fabric_removed && !credentials_dirty);
+    assert(!commissioned && fabrics.load() == 0 && last_fabric_removed && !credentials_dirty);
     assert(!http_start_ready());
     wifi_provisioned           = true;
     initial_fabric_state_known = false;

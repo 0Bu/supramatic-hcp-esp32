@@ -85,9 +85,10 @@ int  nvs_flash_erase_partition(const char*) {
 }
 
 namespace supramatic::matter_setup {
-bool              running = true;
-std::atomic<bool> fault{}, commissioned{}, commissioning_window_open{};
-void              update_pairing_codes() { commissioning_window_open.store(true); }
+bool                  running = true;
+std::atomic<bool>     fault{}, commissioned{}, commissioning_window_open{};
+std::atomic<unsigned> fabrics{};
+void                  update_pairing_codes() { commissioning_window_open.store(true); }
 #include "fabric_methods.inc"
 } // namespace supramatic::matter_setup
 
@@ -97,11 +98,12 @@ namespace {
 void reset() {
     auto& server = chip::Server::GetInstance();
     server.table.entries.clear();
-    server.table.deletes    = 0;
-    server.table.failing    = false;
-    server.window.closed    = 0;
-    server.window.open      = true;
-    commissioned            = true;
+    server.table.deletes = 0;
+    server.table.failing = false;
+    server.window.closed = 0;
+    server.window.open   = true;
+    commissioned         = true;
+    fabrics.store(0);
     server.window.fail_open = false;
     restarts                = 0;
     nvs_erases              = 0;
@@ -110,6 +112,7 @@ void reset() {
 void add_fabrics(unsigned count) {
     auto& table = chip::Server::GetInstance().table;
     for (unsigned i = 1; i <= count; ++i) table.entries.push_back(chip::FabricInfo{i});
+    fabrics.store(count);
 }
 
 void test_removes_every_fabric_once() {
@@ -117,6 +120,7 @@ void test_removes_every_fabric_once() {
     add_fabrics(3);
     assert(chip::Server::GetInstance().table.FabricCount() == 3);
     assert(unpair());
+    assert(fabrics.load() == 0);
     assert(chip::Server::GetInstance().table.FabricCount() == 0);
     assert(chip::Server::GetInstance().table.deletes == 3); // one delete per fabric, no retries
     assert(chip::Server::GetInstance().window.closed == 1);

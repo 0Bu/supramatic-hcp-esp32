@@ -55,6 +55,7 @@ std::atomic<const char*> fault_reason{"none"};
 std::atomic<uint32_t>    fault_code{};
 std::atomic<bool>        light_report_queued{}, code_report_queued{};
 std::atomic<bool>        commissioned{}, credentials_dirty{}, initial_fabric_state_known{};
+std::atomic<unsigned>    fabrics{};
 std::atomic<bool>        ble_memory_released{}, last_fabric_removed{};
 std::atomic<bool>        network_repair_pending{}, commissioning_window_open{};
 char                     cached_qr[128]{}, cached_manual[32]{};
@@ -496,6 +497,9 @@ void report_closure(intptr_t) {
 void event_cb(const chip::DeviceLayer::ChipDeviceEvent* event, intptr_t) {
     using namespace chip::DeviceLayer;
     if (event->Type == DeviceEventType::kCommissioningComplete) {
+        const unsigned count =
+            static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount());
+        fabrics.store(count ? count : 1U);
         commissioned.store(true);
         commissioning_window_open.store(false);
         credentials_dirty.store(true);
@@ -506,18 +510,21 @@ void event_cb(const chip::DeviceLayer::ChipDeviceEvent* event, intptr_t) {
         diagnostics::trace_memory("matter_ble_released");
         std::printf("MATTER_EVENT ble_memory_released\n");
     } else if (event->Type == DeviceEventType::kSecureSessionEstablished) {
+        fabrics.store(
+            static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount()));
         diagnostics::trace_memory("matter_session_open");
     } else if (event->Type == DeviceEventType::kFabricRemoved) {
-        const bool empty = chip::Server::GetInstance().GetFabricTable().FabricCount() == 0;
+        const unsigned remaining =
+            static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount());
+        fabrics.store(remaining);
+        const bool empty = remaining == 0;
         commissioned.store(!empty);
         if (empty) {
             commissioning_window_open.store(false);
             credentials_dirty.store(false);
             last_fabric_removed.store(true);
         }
-        std::printf(
-            "MATTER_EVENT fabric_removed remaining=%u\n",
-            static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount()));
+        std::printf("MATTER_EVENT fabric_removed remaining=%u\n", remaining);
     } else if (event->Type == DeviceEventType::kFailSafeTimerExpired) {
         std::printf("MATTER_EVENT commissioning_expired; retry while setup window is open\n");
     }
@@ -712,8 +719,11 @@ bool start(bool wifi_configured, bool paired) {
             if (fault) return;
             std::printf("MATTER_LIGHT endpoint=%u type=0x0100\n", light_endpoint_id);
             std::printf("MATTER_DOOR endpoint=%u type=0x0230\n", closure_endpoint_id);
-            const auto mode = static_cast<Mode>(context);
-            if (chip::Server::GetInstance().GetFabricTable().FabricCount() != 0) {
+            const auto     mode = static_cast<Mode>(context);
+            const unsigned count =
+                static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount());
+            fabrics.store(count);
+            if (count != 0) {
                 commissioned.store(true);
                 credentials_dirty.store(true);
             } else if (mode == Mode::Commissioning)
@@ -832,6 +842,7 @@ bool erase() {
         auto& platform = chip::DeviceLayer::PlatformMgr();
         if (!platform.TryLockChipStack()) return false;
         const bool removed = remove_fabrics();
+        if (removed) fabrics.store(0);
         platform.UnlockChipStack();
         if (!removed) return false;
     }
@@ -851,7 +862,8 @@ bool erase() {
     if (result != ESP_OK) return false;
     return true;
 }
-bool is_commissioned() { return commissioned.load(); }
+bool     is_commissioned() { return commissioned.load(); }
+unsigned fabric_count() { return fabrics.load(); }
 // Owner/HTTP task only: reads the CHIP-task-maintained flag. Never queries CHIP here.
 bool        is_commissioning_open() { return running && commissioning_window_open.load(); }
 const char* state() {
@@ -883,7 +895,13 @@ bool unpair() {
     chip::Server::GetInstance().GetCommissioningWindowManager().CloseCommissioningWindow();
     const bool removed = remove_fabrics();
     commissioning_window_open.store(false);
-    if (removed) commissioned.store(false);
+    if (removed) {
+        fabrics.store(0);
+        commissioned.store(false);
+    } else {
+        fabrics.store(
+            static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount()));
+    }
     platform.UnlockChipStack();
     return removed;
 }

@@ -28,6 +28,7 @@ struct Slot {
 };
 Slot                  slots[service_count];
 std::atomic<bool>     started{}, online{}, storage_ok{}, limited{}, recovering{}, monitor_failed{};
+std::atomic<bool>     io_quiesced{}, io_quiesce_exhausted{};
 std::atomic<uint32_t> faults{}, stack_warnings{}, restart_count{}, reset_cause{}, recovery_stage{};
 std::atomic<uint32_t> free_heap{}, largest_heap{}, heap_minimum{}, heap_critical_ms{};
 std::atomic<int32_t>  heap_change{};
@@ -59,10 +60,26 @@ bool save(const RestartLedger& next) {
 }
 void io_task(void*) {
     uint32_t             next_probe{}, next_stack{};
+    bool                 was_quiesced{};
     ota::OtaQuiesceState quiesce{};
     for (;;) {
-        const auto now = now_ms();
-        if (!ota::ota_quiesce_step(quiesce, ota::transfer_active())) {
+        const auto now             = now_ms();
+        const bool transfer_active = ota::transfer_active();
+        const bool quiesced        = ota::ota_quiesce_step(quiesce, transfer_active);
+        io_quiesced.store(quiesced, std::memory_order_release);
+        io_quiesce_exhausted.store(ota::ota_quiesce_exhausted(quiesce, transfer_active),
+                                   std::memory_order_release);
+        if (!quiesced) {
+            if (was_quiesced) {
+                for (auto service : {Service::Hap, Service::Matter}) {
+                    auto& slot = slots[static_cast<size_t>(service)];
+                    if (!slot.expected.load(std::memory_order_acquire)) continue;
+                    slot.at.store(now, std::memory_order_release);
+                    if (const auto handle = slot.native.load())
+                        (void)esp_task_wdt_reset_user(handle);
+                }
+                next_probe = now;
+            }
             if (elapsed(now, next_probe) < 0x80000000U) {
                 next_probe = now + 5000;
                 // These calls may depend on lwIP/CHIP. They never run on the supervisor.
@@ -78,6 +95,7 @@ void io_task(void*) {
                 syslog::poll(online.load(), now);
             }
         }
+        was_quiesced      = quiesced;
         const bool sample = elapsed(now, next_stack) < 0x80000000U;
         if (sample) next_stack = now + 1000;
         beat(Service::Io, sample);
@@ -89,7 +107,7 @@ void supervisor_task(void*) {
     HeapTrend  trend;
     Continuity unhealthy, healthy;
     uint32_t   next_trend{}, next_log{}, previous_faults{}, previous_sample = now_ms();
-    bool       boot_heap_low{};
+    bool       boot_heap_low{}, was_quiesced{};
     for (;;) {
         const auto uptime = static_cast<uint64_t>(esp_timer_get_time()) / 1000;
         const auto now    = static_cast<uint32_t>(uptime);
@@ -113,6 +131,21 @@ void supervisor_task(void*) {
                 ram(line);
             }
         }
+        const bool transfer_quiesced =
+            io_quiesced.load(std::memory_order_acquire) ||
+            (ota::transfer_active() && !io_quiesce_exhausted.load(std::memory_order_acquire));
+        if (transfer_quiesced || was_quiesced) {
+            // io_task suspends HAP and Matter probes during OTA/scratch-flash transfers.
+            // Keep their probe timestamps and native WDT handles current while quiesced
+            // (and for one supervisor cycle on exit) without fabricating completions.
+            for (auto service : {Service::Hap, Service::Matter}) {
+                auto& slot = slots[static_cast<size_t>(service)];
+                if (!slot.expected.load(std::memory_order_acquire)) continue;
+                slot.at.store(now, std::memory_order_release);
+                if (const auto handle = slot.native.load()) (void)esp_task_wdt_reset_user(handle);
+            }
+        }
+        was_quiesced = transfer_quiesced;
         uint32_t mask{}, stacks{};
         for (size_t i = 0; i < service_count; ++i) {
             const auto& slot = slots[i];

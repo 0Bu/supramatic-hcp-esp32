@@ -21,6 +21,7 @@ const char* state();
 const char* error_reason();
 uint32_t    error_code();
 bool        is_commissioned();
+unsigned    fabric_count();
 bool        is_commissioning_open();
 bool        unpair();
 bool        open_commissioning();
@@ -39,6 +40,7 @@ inline const char* state() { return "disabled"; }
 inline const char* error_reason() { return "none"; }
 inline uint32_t    error_code() { return 0; }
 inline bool        is_commissioned() { return false; }
+inline unsigned    fabric_count() { return 0; }
 inline bool        is_commissioning_open() { return false; }
 inline bool        unpair() { return false; }
 inline bool        open_commissioning() { return false; }

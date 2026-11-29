@@ -7,6 +7,7 @@ extern std::atomic<bool> storage_fault;
 bool                     ready();
 void                     probe(); // Independent bounded callback completion probe.
 unsigned                 paired();
+const char*              serial();
 esp_err_t                configure(const char* code, const char* setup_id);
 esp_err_t                set_code(const char* code);
 esp_err_t                unpair();

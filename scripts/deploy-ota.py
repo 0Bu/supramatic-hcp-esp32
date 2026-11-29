@@ -197,6 +197,10 @@ def qualify(device):
         wait_for(lambda: device.get('/debug/ulp'),
                  lambda d: d['nonce'] == ticket and d['software_reset_observed'],
                  85, 'Same-image restart was not proven')
+        ota = wait_for(lambda: device.get('/ota/status'), settled, 35,
+                       'OTA admission did not stabilize after restart')
+        if ota.get('development_ota') and not ota['busy']:
+            return
 
     def flash_proven(report):
         if report['nonce'] != ticket:

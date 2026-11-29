@@ -501,19 +501,103 @@ test('an invalid or rejected garage card name keeps the last saved name', async 
 
 test('paired: no code is requested, a shown code leaves the page, and unpairing is offered', async () => {
   let paired = 0;
-  const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...status, paired_controllers: paired }) : fallback(path));
+  const ui = loadUi((path, options, fallback) => path === '/status' ? ok({
+    ...status, paired_controllers: paired, homekit_authenticated: true, homekit_serial: 'AABBCCDDEEFF'
+  }) : fallback(path));
   await settle();
+  assert.doesNotMatch(ui.html, /\(Closure\)|\(Apple Home\)/);
   assert.equal(ui.element('code').textContent, '111-22-333');
+  assert.equal(ui.element('qrLink').getAttribute('href'), 'X-HM://0023ISYWYABCD');
   paired = 1; ui.calls.length = 0;
   await ui.poll();
   assert.deepEqual(pairingPaths(ui), ['/status', '/session']);
   assert.equal(ui.element('pairing').hidden, true);
+  assert.equal(ui.element('qrLink').getAttribute('href'), null);
   assert.equal(ui.element('code').textContent, '—');
   assert.equal(ui.element('qr').innerHTML, '');
   assert.equal(ui.element('newCode').disabled, true);
-  assert.equal(ui.element('homekitDetail').textContent, 'Gekoppelt · 1 Controller');
+  assert.equal(ui.element('homekitDetail').hidden, true);
+  assert.equal(ui.element('homekitInfo').hidden, false);
+  assert.equal(ui.element('homekitUnpairHint').hidden, false);
+  assert.equal(ui.element('homekitStatus').textContent, 'Gekoppelt');
+  assert.equal(ui.element('homekitControllers').textContent, '1');
+  assert.equal(ui.element('homekitDrive').textContent, 'Verbunden · Geschlossen');
+  assert.equal(ui.element('homekitAuthRow').hidden, false);
+  assert.equal(ui.element('homekitAuth').textContent, 'Aktiv (authentifiziert)');
+  assert.equal(ui.element('homekitSerialRow').hidden, false);
+  assert.equal(ui.element('homekitSerial').textContent, 'AABBCCDDEEFF');
   assert.equal(ui.element('paired').hidden, false);
+  assert.equal(ui.element('homekitClose').disabled, false);
   assert.equal(ui.element('unpair').disabled, false);
+});
+
+test('paired popups omit absent optional fields, show pending HomeKit read, and close without mutating', async () => {
+  let auth = false;
+  const ui = loadUi((path, options, fallback) => path === '/status'
+    ? ok({ ...status, paired_controllers: 2, matter: 'active', ...(auth === undefined ? {} : { homekit_authenticated: auth }) })
+    : fallback(path));
+  await settle();
+  assert.equal(ui.element('homekitAuthRow').hidden, false);
+  assert.equal(ui.element('homekitAuth').textContent, 'Wartet auf Abruf');
+  assert.equal(ui.element('homekitSerialRow').hidden, true);
+  assert.equal(ui.element('matterFabricsRow').hidden, true);
+
+  await ui.fire('settingHomekit:click');
+  assert.equal(ui.element('settingsDialog').open, true);
+  await ui.fire('homekitClose:click');
+  assert.equal(ui.element('settingsDialog').open, false);
+
+  await ui.fire('settingMatter:click');
+  assert.equal(ui.element('settingsDialog').open, true);
+  await ui.fire('matterClose:click');
+  assert.equal(ui.element('settingsDialog').open, false);
+
+  auth = undefined;
+  await ui.poll();
+  assert.equal(ui.element('homekitAuthRow').hidden, true);
+  assert.equal(ui.posts().length, 0);
+});
+
+test('QR and Matter closed popups offer copy and close actions cleanly', async () => {
+  const copied = [];
+  let matter = 'commissioning';
+  const matterPairing = { code: '3497-283-9124', payload: 'MT:Y.K9042C00KA0648G00' };
+  const ui = loadUi((path, options, fallback) => {
+    if (path === '/matter/pairing') return ok(matterPairing);
+    if (path === '/status') {
+      return ok({
+        ...status,
+        matter,
+        matter_window_open: matter === 'commissioning'
+      });
+    }
+    return fallback(path);
+  }, { qrcode, navigator: { clipboard: { writeText: async value => { copied.push(value); } } } });
+  await settle();
+
+  await ui.fire('settingHomekit:click');
+  assert.equal(ui.element('qrLink').getAttribute('href'), 'X-HM://0023ISYWYABCD');
+  await ui.fire('homekitCopyCode:click');
+  assert.deepEqual(copied, ['111-22-333']);
+  assert.equal(ui.element('statusToast').textContent, 'Setup-Code kopiert.');
+  await ui.fire('homekitQrClose:click');
+  assert.equal(ui.element('settingsDialog').open, false);
+
+  await ui.fire('settingMatter:click');
+  assert.equal(ui.element('matterQrLink').getAttribute('href'), 'MT:Y.K9042C00KA0648G00');
+  await ui.fire('matterCopyCode:click');
+  assert.deepEqual(copied, ['111-22-333', '3497-283-9124']);
+  await ui.fire('matterQrClose:click');
+  assert.equal(ui.element('settingsDialog').open, false);
+
+  matter = 'closed';
+  await ui.poll();
+  assert.equal(ui.element('matterQrLink').getAttribute('href'), null);
+  await ui.fire('settingMatter:click');
+  assert.equal(ui.element('matterClosed').hidden, false);
+  await ui.fire('matterClosedClose:click');
+  assert.equal(ui.element('settingsDialog').open, false);
+  assert.equal(ui.posts().length, 0);
 });
 
 test('the HomeKit button unpairs directly once and shows the code', async () => {
@@ -697,15 +781,25 @@ test('OTA panel is not exposed in the home web UI', async () => {
 
 test('Matter: commissioned shows active state and allows unpairing via MUNPAIR', async () => {
  let matter = 'active';
+ let fabrics = 2;
  const ui = loadUi((path, options, fallback) => {
-  if (options.method === 'POST') { matter = 'closed'; return ok({ ok: true }); }
-  return path === '/status' ? ok({ ...status, matter }) : fallback(path);
+  if (options.method === 'POST') { matter = 'closed'; fabrics = 0; return ok({ ok: true }); }
+  return path === '/status' ? ok({ ...status, matter, matter_fabrics: fabrics }) : fallback(path);
  });
  await settle();
  assert.equal(ui.element('matter').textContent, 'Verbunden');
+ assert.equal(ui.element('matterDetail').hidden, true);
+ assert.equal(ui.element('matterInfo').hidden, false);
+ assert.equal(ui.element('matterUnpairHint').hidden, false);
+ assert.equal(ui.element('matterStatus').textContent, 'Verbunden');
+ assert.equal(ui.element('matterEndpoint1').textContent, 'Antriebslicht · Aus');
+ assert.equal(ui.element('matterEndpoint2').textContent, 'Garagentor · Geschlossen');
+ assert.equal(ui.element('matterFabricsRow').hidden, false);
+ assert.equal(ui.element('matterFabrics').textContent, '2 gekoppelt');
  assert.equal(ui.element('matterPaired').hidden, false);
  assert.equal(ui.element('matterPairing').hidden, true);
  assert.equal(ui.element('matterClosed').hidden, true);
+ assert.equal(ui.element('matterClose').disabled, false);
  assert.equal(ui.element('matterUnpair').disabled, false);
  assert.equal(ui.element('matterOpen').disabled, true);
 
@@ -717,6 +811,8 @@ test('Matter: commissioned shows active state and allows unpairing via MUNPAIR',
  assert.equal(posts[0].options.body.get('confirm'), 'MUNPAIR');
  assert.equal(posts[0].options.body.get('token'), tokenA);
  assert.equal(ui.element('statusToast').textContent, '');
+ assert.equal(ui.element('matterInfo').hidden, true);
+ assert.equal(ui.element('matterUnpairHint').hidden, true);
  assert.equal(ui.element('matterPaired').hidden, true);
  assert.equal(ui.element('matterClosed').hidden, false);
 });
