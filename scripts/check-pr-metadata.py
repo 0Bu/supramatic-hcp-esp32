@@ -31,14 +31,80 @@ def check(event: dict, live: dict) -> None:
         raise ValueError("oversized PR body")
 
 
-MAINTENANCE_ACTIONS = {
-    b".github/workflows/renovate.yml": b"renovatebot/github-action",
-    b".github/workflows/build.yml": b"actions/setup-node",
+MAINTENANCE_TARGETS = {
+    b".github/workflows/renovate.yml": (
+        b"100644",
+        frozenset({b"renovatebot/github-action"}),
+    ),
+    b".github/workflows/build.yml": (
+        b"100644",
+        frozenset({b"actions/setup-node", b"node"}),
+    ),
+    b"scripts/test-home-browser.sh": (
+        b"100755",
+        frozenset({b"playwright", b"mcr.microsoft.com/playwright"}),
+    ),
 }
 
 
+def _normalize_maintenance_file(path: bytes, content: bytes) -> bytes:
+    """Redact only allowlisted non-firmware pin changes for diff comparison."""
+    if path == b".github/workflows/renovate.yml":
+        pin = re.compile(
+            rb"(?m)^([ \t]*-?[ \t]*uses:[ \t]*renovatebot/github-action@)[0-9a-f]{40}"
+            rb"([ \t]+#[ \t]+)v[0-9]+\.[0-9]+\.[0-9]+[ \t]*$"
+        )
+        normalized, count = pin.subn(rb"\1<revision>\2v<major>.<minor>.<patch>", content)
+        if count != 1:
+            raise ValueError("Renovate maintenance requires one commit-pinned action")
+        return normalized
+
+    if path == b".github/workflows/build.yml":
+        pin = re.compile(
+            rb"(?m)^([ \t]*-?[ \t]*uses:[ \t]*actions/setup-node@)[0-9a-f]{40}"
+            rb"([ \t]+#[ \t]+)v[0-9]+\.[0-9]+\.[0-9]+[ \t]*$"
+        )
+        node_pin = re.compile(
+            rb"(?m)^([ \t]*node-version:[ \t]*)(?:'[0-9]+(?:\.[0-9]+){0,2}'"
+            rb"|\"[0-9]+(?:\.[0-9]+){0,2}\"|[0-9]+(?:\.[0-9]+){0,2})[ \t]*$"
+        )
+        _, marker, host = content.partition(b"\n  mechanical_gates:\n")
+        host, next_job, _ = host.partition(b"\n  compile_esp32s3:\n")
+        if not (marker and next_job and pin.search(host) and node_pin.search(host)):
+            raise ValueError("Renovate Node setup and runtime must remain in the host-test job")
+        normalized, pin_count = pin.subn(rb"\1<revision>\2v<major>.<minor>.<patch>", content)
+        normalized, node_count = node_pin.subn(rb"\1<version>", normalized)
+        if pin_count != 1 or node_count != 1:
+            raise ValueError("Renovate maintenance requires one Node setup action and version pin")
+        return normalized
+
+    if path == b"scripts/test-home-browser.sh":
+        version_check = re.compile(rb"(\.version !== \")([0-9]+\.[0-9]+\.[0-9]+)(\")")
+        npm_hint = re.compile(rb"(\bplaywright@)([0-9]+\.[0-9]+\.[0-9]+)\b")
+        docker_image = re.compile(
+            rb"(?m)^(image='mcr\.microsoft\.com/playwright:v)([0-9]+\.[0-9]+\.[0-9]+)"
+            rb"(-noble@sha256:)[0-9a-f]{64}('[ \t]*)$"
+        )
+        versions = set()
+        for pattern in (version_check, npm_hint, docker_image):
+            matches = list(pattern.finditer(content))
+            if len(matches) != 1:
+                raise ValueError("Renovate Playwright maintenance requires exact runtime pins")
+            versions.add(matches[0].group(2))
+        if len(versions) != 1:
+            raise ValueError("Renovate Playwright maintenance must keep Docker and npm versions aligned")
+        normalized, c1 = version_check.subn(rb"\1<version>\3", content)
+        normalized, c2 = npm_hint.subn(rb"\1<version>", normalized)
+        normalized, c3 = docker_image.subn(rb"\1<version>\3<digest>\4", normalized)
+        if (c1, c2, c3) != (1, 1, 1):
+            raise ValueError("Renovate Playwright maintenance requires exact runtime pins")
+        return normalized
+
+    raise ValueError("Unsupported Renovate maintenance path")
+
+
 def check_renovate_maintenance(live: dict) -> None:
-    """Accept only a same-major action pin change on an automerge branch."""
+    """Accept only allowlisted non-firmware pin changes on an automerge branch."""
     if not live["head"].get("ref", "").startswith("renovate/maintenance-"):
         return
     base, head = (live[side]["sha"] for side in ("base", "head"))
@@ -47,32 +113,20 @@ def check_renovate_maintenance(live: dict) -> None:
         return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
 
     changes = git("diff", "--raw", "-z", "--no-ext-diff", "--no-renames", base, head, "--").split(b"\0")
-    if len(changes) != 3 or changes[1] not in MAINTENANCE_ACTIONS:
-        raise ValueError("Renovate maintenance must change exactly one allowlisted workflow")
+    if len(changes) != 3 or changes[1] not in MAINTENANCE_TARGETS:
+        raise ValueError("Renovate maintenance must change exactly one allowlisted file")
     metadata, path, _ = changes
+    expected_mode, _ = MAINTENANCE_TARGETS[path]
     fields = metadata.split()
-    if fields[:2] != [b":100644", b"100644"] or fields[-1:] != [b"M"]:
-        raise ValueError("Renovate maintenance must preserve the workflow file mode")
+    if fields[:2] != [b":" + expected_mode, expected_mode] or fields[-1:] != [b"M"]:
+        raise ValueError("Renovate maintenance must preserve the file mode")
 
-    action = MAINTENANCE_ACTIONS[path]
-    pin = re.compile(
-        rb"(?m)^([ \t]*-?[ \t]*uses:[ \t]*" + re.escape(action)
-        + rb"@)[0-9a-f]{40}([ \t]+#[ \t]+v[0-9]+)\.[0-9]+\.[0-9]+[ \t]*$"
-    )
-    normalized = []
-    for revision in (base, head):
-        workflow = git("show", f"{revision}:{path.decode('ascii')}")
-        if action == b"actions/setup-node":
-            _, marker, host = workflow.partition(b"\n  mechanical_gates:\n")
-            host, next_job, _ = host.partition(b"\n  compile_esp32s3:\n")
-            if not (marker and next_job and pin.search(host)):
-                raise ValueError("Renovate Node setup must remain in the host-test job")
-        content, count = pin.subn(rb"\1<revision>\2.<minor>.<patch>", workflow)
-        if count != 1:
-            raise ValueError("Renovate maintenance requires one commit-pinned action")
-        normalized.append(content)
+    normalized = [
+        _normalize_maintenance_file(path, git("show", f"{revision}:{path.decode('ascii')}"))
+        for revision in (base, head)
+    ]
     if normalized[0] != normalized[1]:
-        raise ValueError("Renovate maintenance changed more than the same-major action pin")
+        raise ValueError("Renovate maintenance changed more than the allowed dependency pins")
 
 
 def main() -> None:

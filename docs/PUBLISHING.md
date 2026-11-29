@@ -43,7 +43,12 @@ physically before writing.
 ## Dependency updates
 
 Renovate uses `RENOVATE_TOKEN`. The main ruleset requires the `build` and
-`gates` checks and has no bypass actor. Only same-major updates to the Renovate and
-host-test Node setup action pins can auto-merge. SDK, vendored runtime and
-other dependency updates need a manual merge. A Renovate merge runs normal
-CI. Signed firmware packaging and publication are separate manual actions.
+`gates` checks and has no bypass actor. Non-firmware maintenance updates can
+auto-merge (including major versions) once the scoped PR policy and required
+checks pass: the Renovate action pin in `.github/workflows/renovate.yml`, the
+host-test `actions/setup-node` action pin and Node runtime in
+`.github/workflows/build.yml`, and aligned Playwright Docker/npm pins in
+`scripts/test-home-browser.sh`. Firmware SDK, vendored or embedded runtime, and
+publication workflow updates still require a manual merge. A Renovate merge runs
+normal CI. Signed firmware packaging and publication are separate manual
+actions.

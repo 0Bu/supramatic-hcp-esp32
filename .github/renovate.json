@@ -91,7 +91,7 @@
       "matchManagers": ["github-actions"],
       "matchFileNames": [".github/workflows/renovate.yml"],
       "matchDepNames": ["renovatebot/github-action"],
-      "matchUpdateTypes": ["digest", "patch", "minor"],
+      "matchUpdateTypes": ["digest", "patch", "minor", "major"],
       "additionalBranchPrefix": "maintenance-",
       "automerge": true
     },
@@ -100,7 +100,16 @@
       "matchManagers": ["github-actions"],
       "matchFileNames": [".github/workflows/build.yml"],
       "matchDepNames": ["actions/setup-node"],
-      "matchUpdateTypes": ["digest", "patch", "minor"],
+      "matchUpdateTypes": ["digest", "patch", "minor", "major"],
+      "additionalBranchPrefix": "maintenance-",
+      "automerge": true
+    },
+    {
+      "description": "Allow Node runtime maintenance in the host-test job after the required GitHub checks.",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": [".github/workflows/build.yml"],
+      "matchDepNames": ["node"],
+      "matchUpdateTypes": ["digest", "patch", "minor", "major"],
       "additionalBranchPrefix": "maintenance-",
       "automerge": true
     },
@@ -113,9 +122,16 @@
       "prBodyNotes": ["Re-vendor the upstream bytes and license notices, update all references and hashes, and verify the Installer and embedded firmware as applicable."]
     },
     {
+      "description": "Allow aligned Playwright browser-test runtime maintenance after the required GitHub checks.",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["scripts/test-home-browser.sh"],
       "matchDepNames": ["playwright", "mcr.microsoft.com/playwright"],
+      "matchUpdateTypes": ["digest", "patch", "minor", "major"],
       "groupName": "Playwright browser test runtime",
-      "prBodyNotes": ["Keep the Docker image and npm runtime versions aligned; run scripts/test-home-browser.sh before merging."]
+      "minimumReleaseAge": "3 days",
+      "additionalBranchPrefix": "maintenance-",
+      "automerge": true,
+      "prBodyNotes": ["Docker image and npm runtime versions must stay aligned; enforced by the PR policy gate before auto-merge."]
     }
   ]
 }
