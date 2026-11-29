@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Matter commissions station Wi-Fi and remains active as the drive-lamp accessory.
+// Matter commissions station Wi-Fi and remains active with direct OnOff Light
+// (EP 1) and Matter 1.5 Closure GarageDoor (EP 2) endpoints.
 #include "matter_setup.hpp"
 #include "monitoring.hpp"
 #include "matter_store.hpp"
@@ -9,8 +10,8 @@
 #include "hcp_bus_esp32.hpp"
 #include "diagnostics.hpp"
 #include "status_led.hpp"
+#include "logic/matter_closure_mapping.hpp"
 #include "esp_log.h"
-#include "esp_mac.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -22,7 +23,10 @@
 #include "nvs_flash.h"
 #include <esp_matter.h>
 #include <esp_matter_providers.h>
+#include <clusters/closure_control/integration.h>
 #include <data_model_provider/esp_matter_data_model_provider.h>
+#include <app/clusters/closure-control-server/ClosureControlCluster.h>
+#include <app/clusters/closure-control-server/ClosureControlClusterDelegate.h>
 #include <app/server/Server.h>
 #include <app/AttributeAccessInterface.h>
 #include <app/AttributeAccessInterfaceRegistry.h>
@@ -216,7 +220,7 @@ bool create_light(esp_matter::node_t* node) {
     esp_matter::endpoint::on_off_light::config_t light_config{};
     light_config.on_off.on_off = false;
     light_endpoint             = esp_matter::endpoint::on_off_light::create(
-        node, &light_config, esp_matter::ENDPOINT_FLAG_BRIDGE, nullptr);
+        node, &light_config, esp_matter::ENDPOINT_FLAG_NONE, nullptr);
     if (!light_endpoint) return false;
     light_endpoint_id = esp_matter::endpoint::get_id(light_endpoint);
     auto* onoff       = esp_matter::cluster::get(light_endpoint, chip::app::Clusters::OnOff::Id);
@@ -228,42 +232,13 @@ bool create_light(esp_matter::node_t* node) {
             return false;
         esp_matter::command::set_user_callback(command, light_command_cb);
     }
-    // Create the lamp first to retain its existing endpoint/OnOff paths and ACLs.
-    // Static composition avoids dynamic endpoint allocation or a new NVS schema.
-    esp_matter::endpoint::bridged_node::config_t bridged{};
-    bridged.bridged_device_basic_information.reachable = false;
-    uint8_t mac[6]{};
-    if (esp_efuse_mac_get_default(mac) != ESP_OK) return false;
-    std::snprintf(bridged.bridged_device_basic_information.unique_id,
-                  sizeof(bridged.bridged_device_basic_information.unique_id),
-                  "hcp-lamp-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4],
-                  mac[5]);
-    if (esp_matter::endpoint::bridged_node::add(light_endpoint, &bridged) != ESP_OK) return false;
-    esp_matter::endpoint::aggregator::config_t aggregator{};
-    auto*                                      parent = esp_matter::endpoint::aggregator::create(
-        node, &aggregator, esp_matter::ENDPOINT_FLAG_NONE, nullptr);
-    return parent && esp_matter::endpoint::set_parent_endpoint(light_endpoint, parent) == ESP_OK &&
-           chip::app::AttributeAccessInterfaceRegistry::Instance().Register(&light_read_access);
+    return chip::app::AttributeAccessInterfaceRegistry::Instance().Register(&light_read_access);
 }
 
-bool report_light_value(uint32_t cluster_id, uint32_t attribute_id, bool target) {
-    auto* cluster = esp_matter::cluster::get(light_endpoint, cluster_id);
-    auto* attr    = cluster ? esp_matter::attribute::get(cluster, attribute_id) : nullptr;
-    esp_matter_attr_val_t value = esp_matter_invalid(nullptr);
-    if (!attr || esp_matter::attribute::get_val(attr, &value) != ESP_OK) return false;
-    if (value.val.b == target) return true;
-    value = esp_matter_bool(target);
-    return esp_matter::attribute::report(light_endpoint_id, cluster_id, attribute_id, &value) ==
-           ESP_OK;
-}
 void report_light_reachable(bool reachable) {
     using namespace chip::app::Clusters;
     const bool was_reachable = light_reachable;
-    // Reads fail closed even if updating the availability attribute fails.
-    if (!reachable) light_reachable = false;
-    if (report_light_value(BridgedDeviceBasicInformation::Id,
-                           BridgedDeviceBasicInformation::Attributes::Reachable::Id, reachable))
-        light_reachable = reachable;
+    light_reachable          = reachable;
     if (light_reachable != was_reachable) {
         // An OnOff subscription may have received Failure while HCP was unavailable.
         // Refresh that path even if the cached boolean still matches the lamp.
@@ -347,6 +322,176 @@ esp_err_t attribute_cb(esp_matter::attribute::callback_type_t type, uint16_t end
     return ESP_OK;
 }
 // --- MATTER LIGHT ADAPTER END ---
+
+uint16_t                     closure_endpoint_id{};
+esp_matter::endpoint_t*      closure_endpoint{};
+matter_closure::ClosureState last_closure_state{};
+bool                         closure_state_published{};
+constexpr uint8_t            kNamespaceClosure = 0x44;
+constexpr uint8_t            kTagGarageDoor    = 0x05;
+
+chip::app::Clusters::ClosureControl::ClosureControlCluster* closure_cluster() {
+    auto* server = esp_matter::data_model::provider::get_instance().registry().Get(
+        chip::app::ConcreteClusterPath(closure_endpoint_id,
+                                       chip::app::Clusters::ClosureControl::Id));
+    return static_cast<chip::app::Clusters::ClosureControl::ClosureControlCluster*>(server);
+}
+
+chip::app::Clusters::ClosureControl::CurrentPositionEnum
+to_chip_position(matter_closure::Position position) {
+    using chip::app::Clusters::ClosureControl::CurrentPositionEnum;
+    switch (position) {
+    case matter_closure::Position::FullyClosed:
+        return CurrentPositionEnum::kFullyClosed;
+    case matter_closure::Position::FullyOpened:
+        return CurrentPositionEnum::kFullyOpened;
+    default:
+        return CurrentPositionEnum::kPartiallyOpened;
+    }
+}
+
+chip::app::Clusters::ClosureControl::MainStateEnum
+to_chip_main_state(matter_closure::MainState state) {
+    using chip::app::Clusters::ClosureControl::MainStateEnum;
+    switch (state) {
+    case matter_closure::MainState::Stopped:
+        return MainStateEnum::kStopped;
+    case matter_closure::MainState::Moving:
+        return MainStateEnum::kMoving;
+    case matter_closure::MainState::WaitingForMotion:
+        return MainStateEnum::kWaitingForMotion;
+    case matter_closure::MainState::Error:
+        return MainStateEnum::kError;
+    }
+    return MainStateEnum::kError;
+}
+
+class ClosureDelegate final
+    : public chip::app::Clusters::ClosureControl::ClosureControlClusterDelegate {
+public:
+    chip::Protocols::InteractionModel::Status HandleStopCommand() override {
+        using chip::Protocols::InteractionModel::Status;
+        const auto action = matter_closure::evaluate_stop(
+            read_hcp_observation(), static_cast<uint64_t>(esp_timer_get_time()), fault.load(),
+            ota::busy());
+        if (action != matter_closure::CommandAction::AcceptStop) {
+            diagnostics::print("MATTER_DOOR command=stop accepted=0 reason=unavailable\n");
+            return Status::InvalidInState;
+        }
+        uint32_t   revision{};
+        const bool accepted = submit_door_command(DoorCommand::Stop, &revision);
+        diagnostics::print("MATTER_DOOR command=stop accepted=%u revision=%u\n", accepted ? 1U : 0U,
+                           static_cast<unsigned>(revision));
+        return accepted ? Status::Success : Status::InvalidInState;
+    }
+
+    chip::Protocols::InteractionModel::Status HandleMoveToCommand(
+        const chip::Optional<chip::app::Clusters::ClosureControl::TargetPositionEnum>& position,
+        const chip::Optional<bool>&                                                    latch,
+        const chip::Optional<chip::app::Clusters::Globals::ThreeLevelAutoEnum>& speed) override {
+        using chip::Protocols::InteractionModel::Status;
+        const uint8_t target_value =
+            position.HasValue() ? static_cast<uint8_t>(position.Value()) : 0U;
+        const auto action = matter_closure::evaluate_move_to(
+            position.HasValue(), target_value, latch.HasValue(), speed.HasValue(),
+            read_hcp_observation(), static_cast<uint64_t>(esp_timer_get_time()), fault.load(),
+            ota::busy());
+        switch (action) {
+        case matter_closure::CommandAction::AcceptOpen:
+        case matter_closure::CommandAction::AcceptClose: {
+            const bool open = (action == matter_closure::CommandAction::AcceptOpen);
+            uint32_t   revision{};
+            const bool accepted = submit_door_target(open, &revision);
+            diagnostics::print("MATTER_DOOR command=%s accepted=%u revision=%u\n",
+                               open ? "open" : "close", accepted ? 1U : 0U,
+                               static_cast<unsigned>(revision));
+            return accepted ? Status::Success : Status::InvalidInState;
+        }
+        case matter_closure::CommandAction::RejectInvalidCommand:
+            return Status::InvalidCommand;
+        case matter_closure::CommandAction::RejectConstraintError:
+            return Status::ConstraintError;
+        default:
+            diagnostics::print("MATTER_DOOR command=move_to target=%u accepted=0\n",
+                               static_cast<unsigned>(target_value));
+            return Status::InvalidInState;
+        }
+    }
+
+    chip::Protocols::InteractionModel::Status HandleCalibrateCommand() override {
+        return chip::Protocols::InteractionModel::Status::UnsupportedCommand;
+    }
+
+    bool IsReadyToMove() override {
+        return matter_closure::map_state(read_hcp_observation(),
+                                         static_cast<uint64_t>(esp_timer_get_time()), fault.load(),
+                                         ota::busy())
+            .ready_to_move;
+    }
+
+    chip::ElapsedS GetCalibrationCountdownTime() override { return 0; }
+    chip::ElapsedS GetMovingCountdownTime() override { return 0; }
+    chip::ElapsedS GetWaitingForMotionCountdownTime() override { return 0; }
+} closure_delegate;
+
+bool create_closure(esp_matter::node_t* node) {
+    esp_matter::endpoint::closure::config_t closure_config{};
+    closure_config.closure_control.feature_flags =
+        esp_matter::cluster::closure_control::feature::positioning::get_id();
+    closure_endpoint = esp_matter::endpoint::closure::create(
+        node, &closure_config, esp_matter::ENDPOINT_FLAG_NONE, nullptr);
+    if (!closure_endpoint) return false;
+    closure_endpoint_id = esp_matter::endpoint::get_id(closure_endpoint);
+    // esp-matter v1.6 registers the code-driven delegate via MatterClosureControlSetDelegate.
+    chip::app::Clusters::ClosureControl::MatterClosureControlSetDelegate(closure_endpoint_id,
+                                                                         closure_delegate);
+    auto* descriptor =
+        esp_matter::cluster::get(closure_endpoint, chip::app::Clusters::Descriptor::Id);
+    if (!descriptor) return false;
+    return esp_matter::cluster::descriptor::feature::tag_list::add(descriptor) == ESP_OK;
+}
+
+void report_closure(intptr_t) {
+    if (!closure_endpoint || closure_endpoint_id == 0) return;
+    const auto next = matter_closure::map_state(read_hcp_observation(),
+                                                static_cast<uint64_t>(esp_timer_get_time()),
+                                                fault.load(), ota::busy());
+    if (closure_state_published && next == last_closure_state) return;
+
+    auto* cluster = closure_cluster();
+    if (!cluster) return;
+
+    using namespace chip::app::Clusters::ClosureControl;
+    chip::app::DataModel::Nullable<GenericOverallCurrentState> current_state;
+    if (next.current_valid) {
+        GenericOverallCurrentState value{};
+        value.position =
+            chip::MakeOptional(chip::app::DataModel::MakeNullable(to_chip_position(next.position)));
+        value.secureState = chip::app::DataModel::MakeNullable(next.secure_state);
+        current_state.SetNonNull(value);
+    }
+
+    chip::app::DataModel::Nullable<GenericOverallTargetState> target_state;
+    if (next.target != matter_closure::Target::None) {
+        GenericOverallTargetState value{};
+        const auto                mapped_target = next.target == matter_closure::Target::Open
+                                                      ? TargetPositionEnum::kMoveToFullyOpen
+                                                      : TargetPositionEnum::kMoveToFullyClosed;
+        value.position = chip::MakeOptional(chip::app::DataModel::MakeNullable(mapped_target));
+        target_state.SetNonNull(value);
+    }
+
+    if (cluster->SetOverallCurrentState(current_state) == CHIP_NO_ERROR &&
+        cluster->SetOverallTargetState(target_state) == CHIP_NO_ERROR &&
+        cluster->SetMainState(to_chip_main_state(next.main_state)) == CHIP_NO_ERROR) {
+        last_closure_state      = next;
+        closure_state_published = true;
+        diagnostics::print("MATTER_DOOR state=%u pos=%u target=%u ready=%u\n",
+                           static_cast<unsigned>(next.main_state),
+                           static_cast<unsigned>(next.position), static_cast<unsigned>(next.target),
+                           next.ready_to_move ? 1U : 0U);
+    }
+}
 
 void event_cb(const chip::DeviceLayer::ChipDeviceEvent* event, intptr_t) {
     using namespace chip::DeviceLayer;
@@ -527,7 +672,7 @@ bool start(bool wifi_configured, bool paired) {
     static ProductInfo product_info;
     esp_matter::set_custom_device_instance_info_provider(&product_info);
     esp_matter::node::config_t node_config;
-    std::strcpy(node_config.root_node.basic_information.node_label, "Antriebsbeleuchtung");
+    std::strcpy(node_config.root_node.basic_information.node_label, "supramatic-hcp-esp32");
     auto* node = esp_matter::node::create(&node_config, attribute_cb, identify_cb);
     if (!node) {
         record_fault("node_create");
@@ -543,17 +688,30 @@ bool start(bool wifi_configured, bool paired) {
         record_fault("light_create");
         return false;
     }
+    if (!create_closure(node)) {
+        record_fault("closure_create");
+        return false;
+    }
     running = true; // suppress project reconnects before Matter starts its network worker
     const auto started = esp_matter::start(event_cb);
     if (started != ESP_OK) {
         record_fault("stack_start", started);
         return false;
     }
+    chip::app::DataModel::Provider::SemanticTag garage_tag{};
+    garage_tag.namespaceID = kNamespaceClosure;
+    garage_tag.tag         = kTagGarageDoor;
+    if (esp_matter::endpoint::set_semantic_tags(closure_endpoint, &garage_tag, 1) != ESP_OK) {
+        record_fault("closure_tags");
+        return false;
+    }
     const CHIP_ERROR scheduled = chip::DeviceLayer::PlatformMgr().ScheduleWork(
         [](intptr_t context) {
             report_light(0);
+            report_closure(0);
             if (fault) return;
             std::printf("MATTER_LIGHT endpoint=%u type=0x0100\n", light_endpoint_id);
+            std::printf("MATTER_DOOR endpoint=%u type=0x0230\n", closure_endpoint_id);
             const auto mode = static_cast<Mode>(context);
             if (chip::Server::GetInstance().GetFabricTable().FabricCount() != 0) {
                 commissioned.store(true);
@@ -657,6 +815,7 @@ void poll(bool storage_ok) {
         if (!light_report_queued.exchange(true)) {
             const auto result = chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) {
                 report_light(0);
+                report_closure(0);
                 light_report_queued.store(false);
             });
             if (result != CHIP_NO_ERROR) {

@@ -4,9 +4,10 @@
    [Web Flasher](BUILD.md). **Clean flash** erases device configuration.
    **Flash** preserves NVS after verifying the installed project and partition layout.
 2. Scan the device-specific Matter QR to commission Wi-Fi over BLE and add
-   the lamp. This is the only Wi-Fi provisioning route.
-3. Scan the native HomeKit QR to add the door. The code remains available
-   while unpaired. Matter stays commissioned for the lamp.
+   the permanent Matter endpoints (direct `OnOff Light` on EP 1 and
+   `Closure` / `GarageDoor` on EP 2). This is the only Wi-Fi provisioning route.
+3. Scan the native HomeKit QR to add the Apple Home door fallback. The code
+   remains available while unpaired. Matter stays commissioned.
 
 Open `http://supramatic-hcp-esp32.local/` or the station IP. Settings manages
 HomeKit pairing, code rotation and Syslog. After the last Matter fabric is

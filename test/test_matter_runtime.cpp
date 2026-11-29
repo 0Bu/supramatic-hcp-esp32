@@ -63,7 +63,7 @@ std::atomic<bool>        commissioned{}, last_fabric_removed{}, commissioning_wi
 char                     cached_qr[128]{}, cached_manual[32]{};
 std::atomic_flag         pairing_lock = ATOMIC_FLAG_INIT;
 unsigned                 code_generations{};
-unsigned                 light_reports{}, code_reports{};
+unsigned                 light_reports{}, closure_reports{}, code_reports{};
 // Must never be reached from get_pairing_codes: code generation belongs to the CHIP task.
 void      update_pairing_codes() { ++code_generations; }
 uint64_t  now_ms() { return clock_ms; }
@@ -77,6 +77,7 @@ esp_err_t save_config(const Config& value) {
 void network_diagnostics() {}
 void print_codes(intptr_t) { ++code_reports; }
 void report_light(intptr_t) { ++light_reports; }
+void report_closure(intptr_t) { ++closure_reports; }
 #include "handoff_methods.inc"
 void reset() {
     config          = {};
@@ -89,7 +90,7 @@ void reset() {
     fault_reason.store("none");
     fault_code.store(0);
     light_report_queued = code_report_queued = false;
-    light_reports = code_reports = 0;
+    light_reports = closure_reports = code_reports = 0;
     fault_logs.clear();
     next_light_report = next_code_report = 0;
     commissioned                         = true;

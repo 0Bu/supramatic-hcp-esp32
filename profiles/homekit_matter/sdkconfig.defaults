@@ -1,6 +1,6 @@
 # Native HAP stays on the same pinned IDF and managed dependency versions.
 CONFIG_SUPRAMATIC_MATTER_SETUP=y
-# The pinned SDK counts root, lamp and aggregator as dynamic endpoints. Its
+# The pinned SDK counts root, lamp and closure as dynamic endpoints. Its
 # default 16 also reserves unused per-endpoint cluster state in internal RAM.
 CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT=3
 # The SDK multiplies this by (endpoint slots - root). Keep the previous
