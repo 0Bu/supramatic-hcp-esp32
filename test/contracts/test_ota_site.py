@@ -1,4 +1,3 @@
-import gzip
 import hashlib
 import importlib.util
 import json
@@ -82,7 +81,6 @@ class OtaSiteTests(unittest.TestCase):
         git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Source fixture")
         cls.commit = git(repo, "rev-parse", "HEAD").decode().strip()
-        cls.source = git(repo, "archive", "--format=tar.gz", f"--prefix=supramatic-hcp-esp32-{STABLE}/", "HEAD")
 
     def signed_package(self, version):
         data = bytearray(8192)
@@ -108,8 +106,11 @@ class OtaSiteTests(unittest.TestCase):
         )
         return {"ota-artifact.json": index, "ota-artifact.sig": signature, manifest["file"]: bytes(data)}
 
-    def release(self, directory, version, esptool_version=checker.ESPTOOL_JS_VERSION):
-        create_files(directory, checker.release_files(version, esptool_version))
+    def release(self, directory, version, esptool_version=checker.ESPTOOL_JS_VERSION, *, legacy=False):
+        files = checker.release_files(version, esptool_version)
+        if legacy:
+            files = files | checker.LEGACY_RELEASE_FILES
+        create_files(directory, files)
         (directory / "installer/index.html").write_text(installer_html(esptool_version))
         package = self.signed_package(version)
         with zipfile.ZipFile(directory / "ota.zip", "w") as archive:
@@ -118,12 +119,14 @@ class OtaSiteTests(unittest.TestCase):
                 if version != BOOTSTRAP:
                     (directory / name).write_bytes(data)
         (directory / "installer" / checker.INSTALLER["APP"]).write_bytes(package[checker.app_filename(version)])
-        (directory / "source.tar.gz").write_bytes(self.source)
-        (directory / "release.json").write_text(json.dumps({
+        info = {
             "version": version, "git_commit": self.commit,
             "ota_zip_sha256": sha((directory / "ota.zip").read_bytes()),
-            "source_tar_gz_sha256": sha(self.source),
-        }))
+        }
+        if legacy:
+            (directory / "source.tar.gz").write_bytes(b"legacy-source")
+            info["source_tar_gz_sha256"] = sha((directory / "source.tar.gz").read_bytes())
+        (directory / "release.json").write_text(json.dumps(info))
         return package
 
     def test_payload_requires_stable_version_and_exact_inventory(self):
@@ -148,11 +151,15 @@ class OtaSiteTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected path"):
                 checker.validate_payload(root)
 
-    def test_stable_public_files_match_signed_zip_installer_and_source_revision(self):
+    def test_stable_public_files_match_signed_zip_and_installer(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             package = self.release(root, STABLE)
             checker.validate_payload(root)
+            (root / "source.tar.gz").write_bytes(b"unexpected")
+            with self.assertRaisesRegex(ValueError, "Unexpected path"):
+                checker.validate_payload(root)
+            (root / "source.tar.gz").unlink()
             index = root / "installer/index.html"
             index.write_text(installer_html("0.7.0"))
             with self.assertRaisesRegex(ValueError, "must import the current esptool-js bundle"):
@@ -170,8 +177,8 @@ class OtaSiteTests(unittest.TestCase):
             installer.write_bytes(package[app.name])
             metadata = root / "release.json"
             info = json.loads(metadata.read_text())
-            metadata.write_text(json.dumps({**info, "git_commit": "a" * 40}))
-            with self.assertRaisesRegex(ValueError, "Source archive does not match"):
+            metadata.write_text(json.dumps({**info, "source_tar_gz_sha256": "0" * 64}))
+            with self.assertRaisesRegex(ValueError, "Invalid release metadata"):
                 checker.validate_payload(root)
             metadata.write_text(json.dumps(info))
             package["ota-artifact.sig"] = bytes(384)
@@ -195,7 +202,7 @@ class OtaSiteTests(unittest.TestCase):
             git(root, "config", "core.filemode", "true")
             create_files(root, checker.SITE_FILES)
             bootstrap = root / "versions" / BOOTSTRAP
-            self.release(bootstrap, BOOTSTRAP, "0.7.0")
+            self.release(bootstrap, BOOTSTRAP, "0.7.0", legacy=True)
             latest = root / "latest.json"
             latest.write_bytes((bootstrap / "release.json").read_bytes())
             pointer = root / "stable.json"
@@ -251,6 +258,9 @@ class OtaSiteTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exactly one stable release"):
                 validate()
             self.assertEqual(validate(before_prune=True)["version"], STABLE)
+            (stable / "source.tar.gz").write_bytes(b"legacy")
+            with self.assertRaisesRegex(ValueError, "Unexpected path"):
+                validate()
 
     def test_public_root_renders_the_installer_with_versioned_assets(self):
         html = (ROOT / "installer/index.html").read_bytes()
@@ -262,14 +272,14 @@ class OtaSiteTests(unittest.TestCase):
         base = urljoin(project, re.search(rb'<base href="([^"]+)">', public)[1].decode())
         self.assertEqual(urljoin(base, "manifest.json"), project + f"versions/{STABLE}/installer/manifest.json")
         self.assertEqual(urljoin(base, "./garage-icon.svg"), project + f"versions/{STABLE}/installer/garage-icon.svg")
-        self.assertEqual(urljoin(base, "../source.tar.gz"), project + f"versions/{STABLE}/source.tar.gz")
 
-    def test_source_provenance_checks_the_full_archived_bytes(self):
+    def test_source_provenance_checks_commit_ancestry_and_version(self):
         info = {"version": STABLE, "git_commit": self.commit}
-        checker.validate_source_checkout(self.source, info, self.source_repo)
-        other_source = gzip.compress(gzip.decompress(self.source) + b"extra data")
-        with self.assertRaisesRegex(ValueError, "Published source bytes differ"):
-            checker.validate_source_checkout(other_source, info, self.source_repo)
+        checker.validate_source_checkout(info, self.source_repo)
+        with self.assertRaisesRegex(ValueError, "Published version differs"):
+            checker.validate_source_checkout({"version": "0.7.60", "git_commit": self.commit}, self.source_repo)
+        with self.assertRaisesRegex(ValueError, "not an ancestor"):
+            checker.validate_source_checkout({"version": STABLE, "git_commit": "a" * 40}, self.source_repo)
 
 
 if __name__ == "__main__":

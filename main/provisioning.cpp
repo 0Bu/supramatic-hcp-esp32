@@ -719,7 +719,6 @@ esp_err_t handle(httpd_req_t* req) {
             if (std::strcmp(req->uri, "/debug/ulp/flash") == 0)
                 return ota::send_ulp_flash_status(req);
 #endif
-            if (std::strcmp(req->uri, "/diagnostics") == 0) return diagnostics::send_report(req);
             if (std::strcmp(req->uri, "/mcp") == 0) return mcp::handle_get(req);
             if (std::strcmp(req->uri, "/syslog") == 0) {
                 syslog::Snapshot report;
@@ -1060,7 +1059,7 @@ bool start_http_server() {
         return false;
     }
     for (const char* uri : {"/", "/status", "/session", "/pairing", "/matter/pairing",
-                            "/diagnostics", "/ota/status", "/syslog", "/mcp"
+                            "/ota/status", "/syslog", "/mcp"
 #ifdef SUPRAMATIC_STABLE_OTA
                             ,
                             "/ota/stable/status"

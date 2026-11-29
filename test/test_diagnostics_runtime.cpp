@@ -193,8 +193,11 @@ int main(int argc, char** argv) {
     sdk_log("E (100) homekit: safe error %d\n", 42);
     sample_owner_stack();
     now_us += 700'000;
-    httpd_req_t request;
-    const auto  result = send_report(&request);
+    httpd_req_t            request;
+    supramatic::mcp::RpcId mcp_id{};
+    mcp_id.kind       = supramatic::mcp::RpcIdKind::Number;
+    mcp_id.number     = 42;
+    const auto result = send_mcp_report(&request, mcp_id);
     if (scenario == "send_error")
         assert(result == ESP_FAIL && chunks == 1 && ends == 0);
     else {
@@ -203,21 +206,10 @@ int main(int argc, char** argv) {
                headers["X-Content-Type-Options"] == "nosniff");
         assert(response.find("must-not-appear") == std::string::npos);
         assert(response.find("safe error 42") != std::string::npos);
+        assert(response.find("{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"content\":[{\"type\":"
+                             "\"text\",\"text\":\"{\\\"schema\\\":1") != std::string::npos);
+        assert(response.find("\"}],\"isError\":false}}") != std::string::npos);
         std::ofstream(argv[2]) << response;
-        if (scenario == "valid") {
-            response.clear();
-            chunks = 0;
-            ends   = 0;
-            supramatic::mcp::RpcId mcp_id{};
-            mcp_id.kind        = supramatic::mcp::RpcIdKind::Number;
-            mcp_id.number      = 42;
-            const auto mcp_res = send_mcp_report(&request, mcp_id);
-            assert(mcp_res == ESP_OK && ends == 1);
-            assert(
-                response.find("{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"content\":[{\"type\":"
-                              "\"text\",\"text\":\"{\\\"schema\\\":1") != std::string::npos);
-            assert(response.find("\"}],\"isError\":false}}") != std::string::npos);
-        }
     }
     assert(checks == expected_checks); // no repeated flash scan on HTTP polls
     std::printf("Production diagnostics: %s passed\n", argv[1]);

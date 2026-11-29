@@ -129,10 +129,12 @@ def archived_release(repository, head):
     if len(raw) != stored["size"]:
         raise ValueError("Incorrect Pages latest.json size")
     metadata = parse_json(raw)
-    if (set(metadata) != {"version", "git_commit", "ota_zip_sha256", "source_tar_gz_sha256"}
+    required = {"version", "git_commit", "ota_zip_sha256"}
+    allowed = required | {"source_tar_gz_sha256"}
+    digest_fields = [field for field in ("ota_zip_sha256", "source_tar_gz_sha256") if field in metadata]
+    if (not required.issubset(metadata) or not set(metadata).issubset(allowed)
             or not COMMIT.fullmatch(metadata["git_commit"])
-            or not all(DIGEST.fullmatch(metadata[field])
-                       for field in ("ota_zip_sha256", "source_tar_gz_sha256"))):
+            or not all(DIGEST.fullmatch(metadata[field]) for field in digest_fields)):
         raise ValueError("Invalid Pages latest.json release identity")
     version = metadata["version"]
     latest_version = version_key(version)

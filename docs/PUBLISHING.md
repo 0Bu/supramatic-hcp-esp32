@@ -24,14 +24,14 @@ signing key. [Device acceptance](VALIDATION.md) is a separate check.
 For a new release, run `ota-release` after the GitHub build for `main` passes.
 The workflow skips packaging when firmware inputs match the last public release.
 The default run verifies the key and bundle privately. Set `publish` to
-publish the Web Installer, signed OTA ZIP and matching source archive.
+publish the Web Installer and signed OTA ZIP.
 `OTA_SIGNING_KEY` must contain the RSA key matching the project trust anchor.
 Only a newer stable version can be published. The device reads `stable.json`
 and verifies the signed index and application under its version path.
 
 Before public distribution, resolve the linked
 [Espressif HAP license](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) in the
-AGPL combination and confirm the source offer for the device Web UI.
+AGPL combination.
 Private signing verification is available with `publish` left off.
 
 Pages serves only the current stable release under `versions/<version>/`.

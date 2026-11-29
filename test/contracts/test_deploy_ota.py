@@ -42,11 +42,11 @@ class ClientFlow(unittest.TestCase):
                 body = ota.Bundle({"version": offered, "board": "atoms3_lite_a131",
                                    "elf_sha256": "2" * 64}, payload)
                 receiver = Mock()
-                receiver.get.side_effect = [
-                    {"version": current, "board": "atoms3_lite_a131", "elf_sha256": "1" * 64,
-                     "hcp": {"transport": {"ulp": {"code_sha": body.resident_code_sha256}}}},
-                    {"slot": "ota_0", "development_ota": True},
-                ]
+                receiver.diagnostics.return_value = {
+                    "version": current, "board": "atoms3_lite_a131", "elf_sha256": "1" * 64,
+                    "hcp": {"transport": {"ulp": {"code_sha": body.resident_code_sha256}}},
+                }
+                receiver.get.return_value = {"slot": "ota_0", "development_ota": True}
                 args = ["deploy-ota.py", "http://192.0.2.1", "fixture", "--check"]
                 with patch.object(sys, "argv", args), patch.object(ota.Bundle, "load", return_value=body), \
                         patch.object(ota, "Device", return_value=receiver):
@@ -81,10 +81,11 @@ class ClientFlow(unittest.TestCase):
             def do_GET(self):
                 routes = {
                     '/session': {'token': token},
-                    '/diagnostics': current,
                     '/debug/ulp': restart,
                     '/debug/ulp/flash': flash,
                     '/ota/status': {'slot': current['slot'], 'busy': False,
+                                    'version': current['version'], 'elf_sha256': current['elf_sha256'],
+                                    'board': 'atoms3_lite_a131',
                                     'pending_verify': False, 'boot_confirmed': True,
                                     'phase': phase, 'update_blocked': failure,
                                     'development_ota': not failure, 'hcp_guard': guard},
@@ -95,6 +96,22 @@ class ClientFlow(unittest.TestCase):
                 nonlocal current, guard, failure, phase
                 if self.headers.get('X-Setup-Token') != token:
                     self.reply(403, {'message': 'unauthorized'})
+                    return
+                if self.path == '/mcp':
+                    length = int(self.headers.get('Content-Length', '0'))
+                    req = json.loads(self.rfile.read(length))
+                    self.reply(200, {
+                        'jsonrpc': '2.0',
+                        'id': req['id'],
+                        'result': {
+                            'content': [{'type': 'text', 'text': json.dumps({
+                                **current,
+                                'board': 'atoms3_lite_a131',
+                                'hcp': {'transport': {'ulp': {'code_sha': ''}}, 'counters': {'crc_errors': 0}},
+                            })}],
+                            'isError': False,
+                        },
+                    })
                     return
                 ticket = int(self.headers['X-ULP-Nonce'], 16)
                 if self.path == '/debug/ulp/restart':
@@ -144,17 +161,17 @@ class ClientFlow(unittest.TestCase):
                 ota.deploy(device, first_bundle, origin)
                 self.assertEqual(len(transfers), 2)
                 self.assertNotEqual(transfers[0][0], transfers[1][0])
-                self.assertEqual(device.get('/diagnostics'), second)
+                self.assertEqual(device.get('/ota/status')['elf_sha256'], second['elf_sha256'])
                 with self.assertRaisesRegex(ota.DeploymentError, 'ulp_previous_attempt_failed'):
                     ota.deploy(device, final_bundle, second)
                 self.assertEqual(len(transfers), 3)
-                self.assertEqual(device.get('/diagnostics'), second)
+                self.assertEqual(device.get('/ota/status')['elf_sha256'], second['elf_sha256'])
                 with patch.object(ota.time, 'sleep', side_effect=AssertionError('state not observed')):
                     ota.deploy(device, final_bundle, second)
                 self.assertEqual([operation for operation, _ in qualification],
                                  ['RESTART', 'FLASH', 'RECOVER'])
                 self.assertEqual(len({ticket for _, ticket in qualification}), 3)
-                self.assertEqual(device.get('/diagnostics'), third)
+                self.assertEqual(device.get('/ota/status')['elf_sha256'], third['elf_sha256'])
                 self.assertEqual([p for _, p in transfers],
                                  [b'first image', b'first image', b'second image', b'second image'])
             finally:

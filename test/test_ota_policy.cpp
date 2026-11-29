@@ -212,7 +212,8 @@ int main() {
     assert(http_route_exempt_from_heap_shedding("/ota/stable/install", true));
     assert(http_route_exempt_from_heap_shedding("/ota/recover", true));
     assert(!http_route_exempt_from_heap_shedding("/status", false));
-    assert(!http_route_exempt_from_heap_shedding("/diagnostics", false));
+    assert(!http_route_exempt_from_heap_shedding("/mcp", true));
+    assert(!http_route_exempt_from_heap_shedding("/syslog", false));
     assert(!http_route_exempt_from_heap_shedding("/motion", true));
 
     assert(http_route_allowed_during_transfer("/ota/status", false));

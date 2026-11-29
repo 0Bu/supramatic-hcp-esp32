@@ -42,7 +42,7 @@ During upload, reboot and probation the HCP owner processes neutral replies
 with motion inhibited. Signature verification precedes boot selection. The
 pending app needs 30 seconds of continuous health inside a 60-second probation
 window. Failed probation rolls back. Confirm `pending_verify: false` and compare
-the running ELF SHA from `/diagnostics` with the signed artifact.
+the running ELF SHA from `/ota/status` with the signed artifact.
 
 To protect scarce contiguous internal SRAM on ESP32-S3 during dual-stack
 Matter + native HAP operation:

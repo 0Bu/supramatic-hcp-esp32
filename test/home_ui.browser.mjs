@@ -6,13 +6,6 @@ const {chromium,webkit}=await import(process.env.SUPRAMATIC_PLAYWRIGHT_MODULE||'
 const html=await fs.readFile(new URL('../main/www/ui.html',import.meta.url),'utf8');
 const installer=new URL('../installer/',import.meta.url);
 const output=new URL('../.cache/ui-followup/',import.meta.url);
-const diagnosisReport={
- schema:1,version:'0.7.57-dev',board:'atoms3_lite_a131',elf_sha256:'a'.repeat(64),reset_reason:'power_on',
- hcp:{connected:true,contact_age_ms:30,last_transfer:{prefix:'private-frame'}},
- heap:{free_internal:80000,largest_internal:32000},crash:{status:'valid',build_match:'matching'},
- monitoring:{heap:{history:{bucket_seconds:300,first_bucket:0,samples:[[80000,32000],null,[70000,31000]]}}},
- log:{entries:[{text:'private diagnostic value'}]}
-};
 
 async function checkBottomFeedback(page,text,dialogId){
  await page.waitForFunction(expected=>{
@@ -44,15 +37,11 @@ async function checkBottomFeedback(page,text,dialogId){
 
 async function checkBrowserLanguages(browser,engine){
  const messages={
-  en:{door:'Open garage door',title:'Garage door',light:'Light',lightOff:'Off',wifi:'Wi-Fi',diagnosis:'Diagnostics',
-   bus:'Fresh bus contact',ready:'Ready',report:'Support report',save:'Save',
-   ipv4:'Enter a valid IPv4 address.',busy:'Device is busy. Try again.',
-   refreshFailed:'Could not refresh diagnostics. Showing the last report.',
+  en:{door:'Open garage door',title:'Garage door',light:'Light',lightOff:'Off',wifi:'Wi-Fi',
+   save:'Save',ipv4:'Enter a valid IPv4 address.',busy:'Device is busy. Try again.',
    offline:'Cannot reach device',connection:'Connection lost. Checking again.'},
-  de:{door:'Garagentor öffnen',title:'Garagentor',light:'Licht',lightOff:'Aus',wifi:'WLAN',diagnosis:'Diagnose',
-   bus:'Frischer Buskontakt',ready:'Bereit',report:'Supportbericht',save:'Speichern',
-   ipv4:'Gültige IPv4-Adresse eingeben.',busy:'Gerät ist beschäftigt. Erneut versuchen.',
-   refreshFailed:'Diagnose konnte nicht aktualisiert werden. Sichtbar ist der letzte Bericht.',
+  de:{door:'Garagentor öffnen',title:'Garagentor',light:'Licht',lightOff:'Aus',wifi:'WLAN',
+   save:'Speichern',ipv4:'Gültige IPv4-Adresse eingeben.',busy:'Gerät ist beschäftigt. Erneut versuchen.',
    offline:'Nicht erreichbar',connection:'Verbindung verloren. Sie wird erneut geprüft.'}
  };
  for(const {locale,languages,language,checkDetails} of [
@@ -68,7 +57,7 @@ async function checkBrowserLanguages(browser,engine){
     Object.defineProperty(navigator,'languages',{get:()=>values});
    },languages);
    const errors=[],posts=[],unexpected=[];
-   let offline=false,diagnosticsUnavailable=false;
+   let offline=false;
    page.on('pageerror',error=>errors.push(error.message));
    await page.route('**/*',route=>{
     const request=route.request(),url=new URL(request.url());
@@ -88,8 +77,6 @@ async function checkBrowserLanguages(browser,engine){
     }
     if(path==='/session')return route.fulfill({json:{token:'a'.repeat(32)}});
     if(path==='/syslog')return route.fulfill({json:{server:'192.0.2.8',port:514,state:'sending'}});
-    if(path==='/diagnostics')return diagnosticsUnavailable
-     ?route.fulfill({status:503,json:{}}):route.fulfill({json:diagnosisReport});
     unexpected.push(path);return route.abort();
    });
    await page.goto('http://supramatic.test/');
@@ -101,26 +88,11 @@ async function checkBrowserLanguages(browser,engine){
    await page.getByRole('button',{name:expected.light,exact:true}).waitFor();
    await page.getByRole('button',{name:expected.wifi,exact:true}).waitFor();
    assert.equal(await page.locator('#lightState').textContent(),expected.lightOff);
-   const diagnosis=page.locator('footer.device-meta #settingDiagnosis');
-   await diagnosis.waitFor();
-   assert.equal((await diagnosis.textContent()).trim(),'supramatic-hcp-esp32');
+   const deviceName=page.locator('main > footer.device-meta #deviceName');
+   await deviceName.waitFor();
+   assert.equal((await deviceName.textContent()).trim(),'supramatic-hcp-esp32');
+   assert.equal(await page.locator('#settingDiagnosis, #diagnosisPanel, #firmwareSource').count(),0);
    if(checkDetails){
-    await diagnosis.click();
-    assert.equal(await page.locator('#popupTitle').innerText(),expected.diagnosis);
-    await page.waitForFunction(value=>document.getElementById('diagnosisHcp').textContent===value,expected.bus);
-    assert.equal(await page.locator('#diagnosisHomeKit').textContent(),expected.ready);
-    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-    await page.locator('#supportDetails summary').click();
-    const report=await page.locator('#supportPreview').inputValue();
-    assert.ok(report.includes(expected.report));
-    assert.match(report,/Firmware: 0\.7\.57-dev/);
-    assert.match(report,/Build \(ELF SHA-256\): a{64}/);
-    assert.doesNotMatch(report,/private|Garage <Lab>|192\.0\.2\.7/);
-    diagnosticsUnavailable=true;
-    await page.locator('#diagnosisReload').click();
-    await checkBottomFeedback(page,expected.refreshFailed,'settingsDialog');
-    assert.equal(await page.locator('#supportPreview').inputValue(),report);
-    await page.keyboard.press('Escape');
     await page.getByRole('button',{name:'Syslog',exact:true}).click();
     const target=page.locator('#syslogTarget');
     const save=page.getByRole('button',{name:expected.save,exact:true});
@@ -206,10 +178,10 @@ async function checkFirmwareDialog(browser,engine){
      paired_controllers:1,stable_ota:true,version,bus_seen:true,ip:'192.0.2.7',
      door:{state:'closed',position_200:0,light:false,error:false,age_ms:50}});
     if(path==='/session')return fulfill({token});
-    if(path==='/ota/status')return fulfill({slot,boot_slot:slot,busy:received!==null,pending_verify:false,
+    if(path==='/ota/status')return fulfill({version,elf_sha256:confirmed?release.elf:'f'.repeat(64),
+     slot,boot_slot:slot,busy:received!==null,pending_verify:false,
      boot_confirmed:true,phase:received!==null?'receiving':confirmed?'confirmed':'ready',
      hcp_guard:{nonce},received,total:release.bytes,update_blocked:''});
-    if(path==='/diagnostics')return fulfill({version,elf_sha256:confirmed?release.elf:'f'.repeat(64)});
     if(path===feed+'/status'){
      if(reconciling)await pendingReconciliation.promise;
      const reports=[{state:'idle'},{state:'current'},{state:'error',reason:checkReason}];
@@ -324,11 +296,11 @@ async function checkFirmwareDialog(browser,engine){
 }
 
 async function checkCardLayout(page,versionControl,version,{ip='192.0.2.7',wrap=false}={}){
- const footer=page.locator('#doorCard > footer.device-meta');
+ const footer=page.locator('main > footer.device-meta');
  await footer.locator(versionControl).waitFor();
- assert.equal(await page.locator('body > header, .product-icon').count(),0);
- assert.equal(await page.locator('#settingDiagnosis').count(),1);
- assert.equal((await footer.locator('#settingDiagnosis').textContent()).trim(),'supramatic-hcp-esp32');
+ assert.equal(await page.locator('body > header, .product-icon, #doorCard footer.device-meta, #settingDiagnosis, #diagnosisPanel, #firmwareSource').count(),0);
+ assert.equal(await page.locator('#deviceName').count(),1);
+ assert.equal((await footer.locator('#deviceName').textContent()).trim(),'supramatic-hcp-esp32');
  assert.equal(await footer.locator('#deviceIp').innerText(),ip);
  assert.ok((await footer.innerText()).replace(/\s+/g,'').includes(`·${ip}·${version}`));
  assert.equal((await footer.locator(versionControl).textContent()).trim(),version);
@@ -339,7 +311,7 @@ async function checkCardLayout(page,versionControl,version,{ip='192.0.2.7',wrap=
   const art=rect('#doorArt'),title=rect('#settingName');
   const center=card.left+card.width/2;
   const lines=[];
-  for(const selector of ['#settingDiagnosis','#deviceIpGroup','#deviceVersionGroup']){
+  for(const selector of ['#deviceName','#deviceIpGroup','#deviceVersionGroup']){
    const {top,bottom,left,right}=rect(selector),middle=(top+bottom)/2;
    const line=lines.find(line=>Math.abs(line.middle-middle)<1);
    if(line){line.left=Math.min(line.left,left);line.right=Math.max(line.right,right);}
@@ -357,9 +329,9 @@ async function checkCardLayout(page,versionControl,version,{ip='192.0.2.7',wrap=
    border:getComputedStyle(element('#doorCard')).borderTopStyle,
    scrollWidth:document.documentElement.scrollWidth};
  });
- assert.ok(positions.metaBottom<positions.cardBottom&&positions.cardBottom-positions.metaBottom<=20,
-  'metadata must sit just inside the bottom of the card');
- assert.ok(positions.metaTop>=positions.controlsBottom-1,'metadata must not overlap the art or tools');
+ assert.ok(positions.metaTop>=positions.cardBottom-1&&positions.metaTop-positions.cardBottom<=24,
+  'metadata must sit just below the card');
+ assert.ok(positions.cardBottom>=positions.controlsBottom-1,'card must contain the art and tools');
  assert.ok(positions.titleCenterDelta<=1&&positions.titleTop>=positions.cardTop&&positions.titleBottom<=positions.artTop+1,
   'the name must sit centered on the card above the drawing');
  assert.ok(Math.max(positions.titleRight,positions.artRight)<=positions.railLeft+1,'the title and art must clear the tool rail');
@@ -369,8 +341,6 @@ async function checkCardLayout(page,versionControl,version,{ip='192.0.2.7',wrap=
  if(wrap)assert.ok(positions.titleLines>1,'a wide custom name must wrap above the art');
  assert.equal(positions.border,'none');
  assert.ok(positions.scrollWidth<=page.viewportSize().width);
- assert.equal(await page.locator('#diagnosisPanel #firmwareSource').count(),1);
- assert.equal(await page.locator('#firmwareSource').isVisible(),false);
 }
 
 function focusStyle(control){
@@ -489,7 +459,7 @@ function readPalette(page,selectors){
    scheme:style('html').colorScheme,background:style(background).backgroundColor,
    foreground:style('body').color,muted:style(muted).color,
    gradient:style(card).backgroundImage,line,
-   primary:colors(primary),secondary:colors(secondary),log:colors(log)
+   primary:colors(primary),secondary:colors(secondary),...(log?{log:colors(log)}:{})
   };
  },selectors);
 }
@@ -544,7 +514,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     if(url.pathname==='/status'){
      if(offline)return route.abort();
      return route.fulfill({json:{connected:true,pending:false,storage_error:false,hap_ready:true,
-      paired_controllers:checkStablePolls?0:2,ip:'192.0.2.7',version:diagnosisReport.version,uptime_ms:3723000+3000*statusReads++,
+      paired_controllers:checkStablePolls?0:2,ip:'192.0.2.7',version:'0.7.57-dev',uptime_ms:3723000+3000*statusReads++,
       hcp_ready:true,bus_seen:true,matter:checkStablePolls?'commissioning':'active',matter_window_open:checkStablePolls,
       network:{ssid:'Garage <Lab>',standard:'Wi-Fi 4',rssi:-63},
       operation:'idle',board:'atoms3_lite_a131',door_name:doorName,door}});
@@ -557,14 +527,13 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     if(url.pathname==='/pairing')return route.fulfill({json:{paired:0,code:'111-22-333',payload:'X-HM://0023ISYWYABCD'}});
     if(url.pathname==='/matter/pairing')return route.fulfill({json:{code:'3497-283-9124',payload:'MT:Y.K9042C00KA0648G00'}});
     if(url.pathname==='/syslog')return route.fulfill({json:{server:'192.0.2.8',port:514,state:'sending',sent:5,dropped:0}});
-    if(url.pathname==='/diagnostics')return route.fulfill({json:diagnosisReport});
     unexpected.push(url.pathname);return route.abort();
    });
    await page.goto('http://supramatic.test/');
    const art=page.locator('#doorArt');
    await art.waitFor({state:'visible'});
    await page.waitForFunction(()=>!document.getElementById('doorArt').disabled);
-   await checkCardLayout(page,'#version',diagnosisReport.version);
+   await checkCardLayout(page,'#version','0.7.57-dev');
    assert.equal((await page.locator('#doorCard h2#doorTitle #settingName').textContent()).trim(),'Garagentor');
    assert.equal(await art.getAttribute('aria-label'),'Garagentor öffnen');
    assert.equal(await page.locator('#lightState').textContent(),'Aus');
@@ -575,36 +544,8 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    await page.screenshot({path:new URL(`${engine}-${width}-${scheme}-home.png`,output).pathname,fullPage:true});
    await page.locator('#settingWifi').click();
    assert.equal(await page.locator('#settingsDialog').isVisible(),false);
-   const diagnosis=page.locator('#settingDiagnosis');
-   await diagnosis.click();
-   await page.waitForFunction(()=>document.getElementById('diagnosisHcp').textContent.includes('Frischer Buskontakt'));
-   const firmwareSource=page.locator('#diagnosisPanel #firmwareSource');
-   await firmwareSource.waitFor();
-   assert.match(await firmwareSource.getAttribute('href'),/\/versions\/0\.7\.57-dev\/source\.tar\.gz$/);
-   assert.equal(await page.locator('#diagnosisHomeKit').textContent(),'Bereit');
-   assert.match(await page.locator('#diagnosisHeapHistory').textContent(),/2\/3/);
-   assert.equal(await page.locator('#diagnosisHeapGraph').isVisible(),true);
-   assert.equal(await page.locator('#diagnosisHeapGraph').evaluate(canvas=>{
-    const graph=canvas.getContext('2d');
-    const hasMark=x=>graph.getImageData(x,0,2,canvas.height).data.some((value,index)=>index%4===3&&value!==0);
-    return hasMark(71)&&!hasMark(215)&&hasMark(359);
-   }),true,'a missing heap bucket must leave a visible gap');
-   await page.locator('#supportDetails summary').click();
-   for(const selector of ['#settingsDialog','#supportPreview']){
-    assert.equal(await page.locator(selector).evaluate(e=>getComputedStyle(e).borderTopStyle),'none');
-   }
-   const preview=await page.locator('#supportPreview').inputValue();
-   assert.match(preview,/0\.7\.57-dev/);
-   assert.match(preview,/Build \(ELF SHA-256\): a{64}/);
-   assert.doesNotMatch(preview,/private|192\.0\.2\.7|Garage <Lab>|X-HM|MT:/);
-   const downloading=page.waitForEvent('download');
-   await page.locator('#supportDownload').click();
-   assert.equal(await fs.readFile(await (await downloading).path(),'utf8'),preview);
-   await page.screenshot({path:new URL(`${engine}-${width}-${scheme}-diagnosis.png`,output).pathname,fullPage:true});
-   await page.keyboard.press('Escape');
-   assert.equal(await diagnosis.evaluate(e=>e===document.activeElement),true);
-   assert.equal(posts.length,0,'diagnostics never writes to the device');
    if(checkStablePolls){
+    await page.locator('#settingName').focus();
     await page.waitForFunction(()=>document.getElementById('statusToast')?.dataset.visible!=='true');
     await page.evaluate(()=>{
      window.idleWrites=[];
@@ -629,7 +570,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
       sameCodes:window.savedCodes.every((code,index)=>code&&code===document.querySelectorAll('#qr svg, #matterQr svg')[index])
      };
     });
-    assert.deepEqual(idle,{writes:[],focus:'settingDiagnosis',sameCodes:true},'unchanged polls must preserve controls, focus and QR nodes');
+    assert.deepEqual(idle,{writes:[],focus:'settingName',sameCodes:true},'unchanged polls must preserve controls, focus and QR nodes');
     console.log(`${engine}: two delayed polling cycles preserved the idle DOM and focus`);
     await checkDoorRename(page,posts);
    }
@@ -738,10 +679,9 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     const footerLinks=flasher.locator('.installer-footer a:visible');
     assert.deepEqual(await footerLinks.allTextContents(),['AGPL-3.0']);
     await flasher.goto('http://flasher.test/'+publicPrefix);
-    await flasher.getByRole('link',{name:'Source code',exact:true}).waitFor();
-    assert.deepEqual(await footerLinks.allTextContents(),['AGPL-3.0','Source code']);
+    assert.deepEqual(await footerLinks.allTextContents(),['AGPL-3.0']);
     assert.equal(await footerLinks.nth(0).getAttribute('href'),'./LICENSE');
-    assert.equal(await footerLinks.nth(1).evaluate(link=>link.href),'http://flasher.test/versions/0.7.60/source.tar.gz');
+    assert.equal(await flasher.locator('#installer-source').count(),0);
     await checkInstallerLogo(flasher);
     await flasher.setViewportSize({width:320,height});
     await checkInstallerLogo(flasher);
@@ -762,13 +702,15 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     assert.equal(await flasher.locator('#setup-homekit-qr').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(255, 255, 255)');
     assert.equal(await flasher.evaluate(()=>matchMedia('(prefers-color-scheme: dark)').matches),scheme==='dark');
     const devicePalette=await readPalette(page,{
-     background:'html',card:'.door-card',muted:'.device-meta',primary:'#syslogSave',secondary:'#syslogCancel',log:'#supportPreview'
+     background:'html',card:'.door-card',muted:'.device-meta',primary:'#syslogSave',secondary:'#syslogCancel'
     });
     const installerPalette=await readPalette(flasher,{
      background:'body',card:'.installer-card',muted:'.installer-version',primary:'#connect-button',secondary:'#reset-button',
      log:'#serial-monitor-output'
     });
     assert.equal(installerPalette.scheme,'dark');
+    assert.deepEqual(installerPalette.log,[devicePalette.background,devicePalette.foreground]);
+    delete installerPalette.log;
     assert.deepEqual(installerPalette,devicePalette);
     const deviceStatus=await page.evaluate(()=>{
      const sample=document.createElement('span');

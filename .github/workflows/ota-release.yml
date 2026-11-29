@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the signed installer, OTA bundle and matching source
+        description: Publish the signed installer and OTA bundle
         type: boolean
         default: false
       redeploy_current:

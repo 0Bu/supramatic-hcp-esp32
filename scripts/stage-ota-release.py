@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the public OTA download and corresponding source from a verified build."""
+"""Stage the public OTA download from a verified build."""
 import argparse
 import hashlib
 import importlib.util
@@ -77,22 +77,10 @@ def stage(bundle_dir, output):
         for name in (*OTA_INDEX_FILES, app_name):
             (snapshot / name).replace(staged / name)
 
-        source_archive = staged / "source.tar.gz"
-        subprocess.run(
-            [
-                "git", "archive", "--format=tar.gz",
-                f"--prefix=supramatic-hcp-esp32-{version}/",
-                f"--output={source_archive}", head,
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-
         info = {
             "version": version,
             "git_commit": head,
             "ota_zip_sha256": sha256(ota_zip),
-            "source_tar_gz_sha256": sha256(source_archive),
         }
         (staged / "release.json").write_text(json.dumps(info, indent=2) + "\n")
 

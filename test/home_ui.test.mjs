@@ -49,8 +49,6 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
     door:{...status.door,state:moving||(moveOnInstall&&checks>0)?'opening':'closed'}});
   if(path==='/session')return ok({token:
     (otherSession==='before'&&checks>0||otherSession==='after'&&restart)?'5'.repeat(32):restart?tokenB:tokenA});
-  if(path==='/diagnostics')return ok({version,elf_sha256:
-    lostBeforeAdmission&&!sourceReconciled?'6'.repeat(64):updated&&!badElf?stableOffer.elf:runningElf});
   if(path===stableFeed+'/check'&&post){
    checks++;
    if(holdInitialCheck&&checks===1)return new Promise(resolve=>{releaseCheck=()=>resolve(accepted());});
@@ -66,6 +64,7 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
    const received=receiving?(finalReads===2?stableOffer.bytes:stableOffer.bytes/2):0;
    if(install)finalReads++;
    return ok({busy:!!install&&!final,pending_verify:!!install&&!final&&!receiving,boot_confirmed:!install||final,
+     version,elf_sha256:lostBeforeAdmission&&!sourceReconciled?'6'.repeat(64):updated&&!badElf?stableOffer.elf:runningElf,
      slot,boot_slot:slot,phase:updated?'confirmed':receiving?'receiving':install&&!final?'probation':'ready',
      received,total:receiving?stableOffer.bytes:0,
      hcp_guard:{nonce:stale?install+1:install,state:install?4:0,retryable:false},
@@ -380,128 +379,6 @@ test('a Syslog persistence failure preserves the draft and exposes the failure',
   assert.equal(ui.element('syslogTarget').value,'192.0.2.9:514');
 });
 
-test('diagnosis is on demand and copy and download share only the typed preview',async()=>{
-  const copied=[];
-  const witness='private-garage-witness';
-  const sample={
-    schema:1,version:'0.7.57-dev',board:'atoms3_lite_a131',uptime_ms:3_723_000,
-    elf_sha256:witness,reset_reason:'task_watchdog',
-    heap:{free_internal:42048,minimum_internal:21504,largest_internal:32768,secret:witness},
-    hcp:{connected:true,contact_age_ms:42,door_state:'moving_to_half',
-      counters:{status_polls:7,crc_errors:0,malformed_frames:2,unknown:witness},
-      last_broadcast:{registers:[65535]},transport:{first_error:{hex:witness}}},
-    crash:{status:'valid',build_match:'foreign',task:witness,backtrace:[3221226469]},
-    monitoring:{limited:false,heap:{history:{bucket_seconds:300,first_bucket:0,
-      samples:[[42048,32768],null,[21504,8192]]}}},
-    log:{entries:[{text:witness}]},ip:'192.0.2.253',token:tokenB
-  };
-  const ui=loadUi((path,options,fallback)=>path==='/diagnostics'?ok(sample):
-    path==='/status'?ok({...status,network:{ssid:witness,reconnects:3,lease_losses:0}}):fallback(path),
-    {qrcode,navigator:{clipboard:{writeText:async value=>copied.push(value)}}});
-  await settle();
-  assert.ok(!ui.paths().includes('/diagnostics'));
-  await ui.fire('settingDiagnosis:click');
-  assert.equal(ui.element('settingsDialog').open,true);
-  assert.equal(ui.element('diagnosisPanel').hidden,false);
-  assert.equal(ui.element('diagnosisHcp').textContent,'Frischer Buskontakt');
-  assert.equal(ui.element('diagnosisWifi').textContent,'Verbunden');
-  assert.match(ui.element('diagnosisHeapHistory').textContent,/21\.504 B frei · 8\.192 B größter Block · Minima aus 2\/3/);
-  assert.match(ui.element('diagnosisHeapHistory').textContent,/Intervallstarts nach 0–10 min Laufzeit/);
-  assert.match(ui.element('diagnosisCrash').textContent,/andere Firmware/);
-  assert.equal(ui.element('diagnosisCrashHint').hidden,false);
-  await ui.poll();
-  assert.equal(ui.paths().filter(path=>path==='/diagnostics').length,1);
-  assert.equal(ui.posts().length,0);
-
-  const value=ui.element('supportPreview').value;
-  assert.match(value,/Firmware: 0\.7\.57-dev/);
-  assert.match(value,/HCP-CRC-Fehler: 0/);
-  assert.match(value,/WLAN-Neuverbindungen: 3/);
-  for(const secret of [witness,status.ip,tokenA,tokenB,'192.0.2.253','moving_to_half','65535','3221226469',pairing.code,pairing.payload]){
-    assert.ok(!value.includes(secret));
-  }
-  assert.equal(decodeURIComponent(ui.element('supportDownload').getAttribute('href').split(',')[1]),value);
-  await ui.fire('supportCopy:click');
-  assert.deepEqual(copied,[value]);
-  assert.match(ui.element('statusToast').textContent,/kopiert/);
-  await ui.fire('diagnosisClose:click');
-  assert.equal(ui.element('settingsDialog').open,false);
-  await ui.fire('settingHomekit:click');
-  assert.equal(ui.element('diagnosisPanel').hidden,true);
-  assert.equal(ui.element('homekitPanel').hidden,false);
-});
-
-test('diagnosis never mixes a new boot report with an earlier boot status',async()=>{
-  let session=tokenA,network={reconnects:23,lease_losses:5},finishReport;
-  const ui=loadUi((path,options,fallback)=>{
-    if(path==='/status')return ok({...status,network});
-    if(path==='/session')return ok({token:session});
-    if(path==='/diagnostics')return new Promise(resolve=>{finishReport=resolve;});
-    return fallback(path);
-  });
-  await settle();
-  await ui.fire('settingDiagnosis:click');
-  session=tokenB;
-  network={reconnects:1,lease_losses:0};
-  const report={schema:1,version:'0.7.57-dev',uptime_ms:120,reset_reason:'software'};
-  finishReport(ok(report));
-  await settle();
-  const preview=ui.element('supportPreview');
-  assert.match(preview.value,/Firmware: 0\.7\.57-dev/);
-  assert.match(preview.value,/WLAN-Neuverbindungen: Nicht verfügbar/);
-  assert.match(preview.value,/WLAN-Verluste der IP-Adresse: Nicht verfügbar/);
-  assert.doesNotMatch(preview.value,/WLAN-Neuverbindungen: 23/);
-
-  await ui.poll();
-  await ui.fire('diagnosisReload:click');
-  finishReport(ok(report));
-  await settle();
-  assert.match(preview.value,/WLAN-Neuverbindungen: 1/);
-  assert.equal(ui.posts().length,0);
-});
-
-test('older or malformed diagnostics keep missing fields explicit and offline refresh preserves the preview',async()=>{
-  let offline=false;
-  const ui=loadUi((path,options,fallback)=>path==='/diagnostics'?
-    (offline?rejected(503,'private-error-detail'):ok({
-      schema:1,version:'0.7.57-dev\nprivate-field',board:'private-field',reset_reason:'__proto__',
-      crash:{status:'valid',task:'private-field'},
-      hcp:{connected:'true',contact_age_ms:1.5,counters:{crc_errors:'private-field'}},
-      heap:{free_internal:-1},
-      monitoring:{heap:{history:{bucket_seconds:300,first_bucket:0,samples:Array(289).fill(null)}}}
-    })):fallback(path));
-  await settle();
-  await ui.fire('settingDiagnosis:click');
-  const preview=ui.element('supportPreview'),value=preview.value;
-  assert.match(value,/Firmware: Nicht verfügbar/);
-  assert.match(value,/HCP-Bus: Nicht verfügbar/);
-  assert.match(value,/Interner Heap: Nicht verfügbar/);
-  assert.match(value,/Heap-Verlauf dieses Starts: Nicht verfügbar/);
-  assert.match(value,/Firmwareabgleich des Dumps: Nicht verfügbar/);
-  assert.doesNotMatch(value,/private-field|__proto__/);
-  offline=true;
-  await ui.fire('diagnosisReload:click');
-  assert.match(ui.element('statusToast').textContent,/Sichtbar ist der letzte Bericht/);
-  assert.equal(preview.value,value);
-  await ui.fire('supportCopy:click');
-  assert.match(ui.element('statusToast').textContent,/Bericht markiert/);
-  await ui.expire(3000);
-  assert.match(ui.element('statusToast').textContent,/Sichtbar ist der letzte Bericht/);
-  await ui.fire('diagnosisClose:click');
-  assert.equal(ui.element('statusToast').getAttribute('data-visible'),null);
-});
-
-test('failed initial diagnostics leaves a preview with explicit unavailable evidence',async()=>{
-  const ui=loadUi((path,options,fallback)=>path==='/diagnostics'?rejected(503,'private-error-detail'):fallback(path));
-  await settle();
-  await ui.fire('settingDiagnosis:click');
-  assert.equal(ui.element('diagnosisReload').disabled,false);
-  assert.equal(ui.element('supportDetails').hidden,false);
-  assert.match(ui.element('statusToast').textContent,/konnte nicht abgerufen werden/);
-  assert.match(ui.element('supportPreview').value,/Gerätediagnose: Nicht verfügbar/);
-  assert.doesNotMatch(ui.element('supportPreview').value,/private-error-detail/);
-});
-
 test('unpaired: the code is shown and fetched with the home-network session token', async () => {
   const ui = loadUi();
   assert.equal(ui.element('pairing').hidden, true);
@@ -527,15 +404,16 @@ test('status is rendered for everyone', async () => {
   assert.doesNotMatch(ui.html,/id="(?:settingBus|busPanel|uptime)"/);
 });
 
-test('the card footer follows the current address and diagnostics links the exact release source', async () => {
+test('the footer sits below the card with non-interactive device name, IP and version', async () => {
   let next = status;
   const ui = loadUi((path, options, fallback) => path === '/status' ? ok({ ...next }) : fallback(path));
   await settle();
-  assert.doesNotMatch(ui.html, /<header>|class="product-icon"|class="support-tools"/);
+  assert.doesNotMatch(ui.html, /<header>|class="product-icon"|class="support-tools"|id="(?:settingDiagnosis|diagnosisPanel|firmwareSource)"|\/diagnostics/);
   const card = ui.html.match(/<section id="doorCard"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
-  assert.match(card, /<footer class="device-meta">\s*<button id="settingDiagnosis"[^>]*>supramatic-hcp-esp32<\/button>/);
+  assert.doesNotMatch(card, /<footer class="device-meta">/);
+  assert.match(ui.html, /<\/section>\s*<footer class="device-meta">\s*<span id="deviceName">supramatic-hcp-esp32<\/span>/);
+  assert.equal(ui.element('deviceName').hidden, false);
   assert.equal(ui.element('deviceIp').textContent, status.ip);
-  assert.equal(ui.element('firmwareSource').hidden, true);
   for (const [patch, shown] of [
     [{ ip: '192.0.2.19', version: '0.7.55-dev' }, '192.0.2.19'],
     [{ connected: false }, ''],
@@ -547,14 +425,7 @@ test('the card footer follows the current address and diagnostics links the exac
     assert.equal(ui.element('deviceIp').textContent, shown);
     assert.equal(ui.element('deviceIpGroup').hidden, !shown);
     assert.equal(ui.element('version').textContent, '0.7.55-dev');
-    assert.equal(ui.element('firmwareSource').getAttribute('href'),
-      'https://0bu.github.io/supramatic-hcp-esp32/versions/0.7.55-dev/source.tar.gz');
-    assert.equal(ui.element('firmwareSource').hidden, false);
   }
-  next = { ...status, version: '../latest' };
-  await ui.poll();
-  assert.equal(ui.element('firmwareSource').getAttribute('href'), null);
-  assert.equal(ui.element('firmwareSource').hidden, true);
 });
 
 test('the card preserves saved names and localizes the empty and legacy defaults', async () => {
@@ -769,14 +640,19 @@ test('no QR code for a malformed payload or without the library; the digits stay
 });
 
 
-test('normal dashboard polling never collects a support snapshot', async()=>{
+test('normal dashboard polling and stable OTA never call diagnostics', async()=>{
  const ui=loadUi();
  await settle();
- assert.equal(ui.element('diagnosisPanel').hidden,true);
- assert.equal(ui.element('supportPreview').value,'');
  assert.ok(!ui.paths().includes('/diagnostics'));
  await ui.poll();
  assert.ok(!ui.paths().includes('/diagnostics'));
+ const stable=stableUi({prepared:true});
+ await settle();
+ await stable.fire('firmwareUpdate:click');
+ await settleFirmware(stable);
+ await stable.fire('firmwareInstall:click');
+ await settleFirmware(stable);
+ assert.ok(!stable.paths().includes('/diagnostics'));
 });
 
 test('WLAN exposes the IP and a valid mDNS name in its tooltip without a popup',async()=>{

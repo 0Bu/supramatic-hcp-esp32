@@ -50,6 +50,12 @@ def server(responder):
             calls.append((self.command, self.path))
             responder(self)
 
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length > 0 else b""
+            calls.append((self.command, self.path, dict(self.headers), body))
+            responder(self)
+
         def log_message(self, *_args):
             pass
 
@@ -144,11 +150,37 @@ class BenchRecorderTests(unittest.TestCase):
                 RECORDER.device_url(value)
         self.assertEqual(RECORDER.device_url("http://device.local/"), "http://device.local")
 
-    def test_actual_http_is_get_diagnostics_and_ignores_proxy_settings(self):
-        with server(lambda handler: respond_json(handler, sample())) as (url, calls):
+    def test_actual_http_uses_mcp_diagnostics_and_ignores_proxy_settings(self):
+        token = "f" * 32
+
+        def responder(handler):
+            if handler.command == "GET" and handler.path == "/session":
+                respond_json(handler, {"token": token})
+                return
+            if handler.command == "POST" and handler.path == "/mcp":
+                respond_json(handler, {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"content": [{"type": "text", "text": json.dumps(sample())}], "isError": False},
+                })
+                return
+            handler.send_response(404)
+            handler.end_headers()
+
+        with server(responder) as (url, calls):
             with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:1", "no_proxy": ""}):
                 result = RECORDER.fetch_report(url, 2)
-            self.assertEqual(calls, [("GET", "/diagnostics")])
+            self.assertEqual(calls[0], ("GET", "/session"))
+            method, path, headers, body = calls[1]
+            self.assertEqual((method, path), ("POST", "/mcp"))
+            self.assertEqual(headers.get("X-Setup-Token"), token)
+            self.assertEqual(headers.get("Origin"), url)
+            self.assertEqual(json.loads(body), {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "get_diagnostics", "arguments": {}},
+            })
             self.assertEqual(result["elf_sha256"], ELF)
 
     def test_redirect_is_not_followed(self):
@@ -160,10 +192,15 @@ class BenchRecorderTests(unittest.TestCase):
         with server(redirect) as (url, calls):
             with self.assertRaises(HTTPError):
                 RECORDER.fetch_report(url, 2)
-            self.assertEqual(calls, [("GET", "/diagnostics")])
+            self.assertEqual(calls, [("GET", "/session")])
 
     def test_oversize_and_wrong_content_type_are_rejected(self):
+        token = "f" * 32
+
         def respond(handler):
+            if handler.command == "GET" and handler.path == "/session":
+                respond_json(handler, {"token": token})
+                return
             handler.send_response(200)
             handler.send_header("Content-Type", "application/json")
             handler.end_headers()
@@ -171,7 +208,11 @@ class BenchRecorderTests(unittest.TestCase):
 
         with server(respond) as (url, _calls), self.assertRaises(ValueError):
             RECORDER.fetch_report(url, 2)
+
         def html(handler):
+            if handler.command == "GET" and handler.path == "/session":
+                respond_json(handler, {"token": token})
+                return
             handler.send_response(200)
             handler.send_header("Content-Type", "text/html")
             handler.end_headers()

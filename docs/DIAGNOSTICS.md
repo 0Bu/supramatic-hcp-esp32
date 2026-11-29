@@ -3,25 +3,21 @@
 | Interface | Data |
 | --- | --- |
 | `GET /status` | UI and observed drive state. Owner snapshots expire after 500 ms. |
-| `GET /diagnostics` | HCP, network, storage, uptime, heap and watchdog. |
-| `GET /ota/status` | Admission, progress, slot and probation. |
+| `GET /ota/status` | Admission, progress, slot, version, board, running ELF SHA and probation. |
 | `GET /debug/ulp*` | Retained owner, timing and qualification on ULP builds. |
 | `POST /mcp` | Read-only JSON-RPC with `X-Setup-Token`. |
 
 MCP tools are `get_diagnostics`, `get_door_state`, `get_syslog_status`
-and `get_ota_status`. Send one request per POST.
-
-The LAN dashboard previews a support report with an explicit field list.
-It omits pairing data, network identifiers, raw logs and door activity.
+and `get_ota_status`. Send one request per POST. Diagnostics are accessed via
+`POST /mcp` (`get_diagnostics`) and UDP Syslog.
 
 A LAN door request returns `door_revision`. Its current `command_receipt`
 reports staged intent and observed fresh HCP feedback for that revision.
 Another controller may have caused the observed state.
 
 `crash.build_match` assigns a stored crash to the running ELF when its full
-digest matches. Use `scripts/symbolize-crash.py` with the saved diagnostics
-and that exact ELF in the pinned SDK. `monitoring.heap.history` stores
-five-minute heap minima for the current boot.
+digest matches. Use `scripts/symbolize-crash.py` with the saved `get_diagnostics`
+report and that exact ELF in the pinned SDK.
 
 Settings accepts a UDP Syslog IPv4 address and port. Use bounded, redacted
 traces for startup, HCP and command diagnostics. `MEMORY_STAGE` shows boot

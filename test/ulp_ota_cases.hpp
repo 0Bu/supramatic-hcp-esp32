@@ -85,10 +85,12 @@ for (const bool abort_fails : {false, true}) {
 reset();
 source_proof();
 assert(upload() == ESP_OK && http_status == 202 && selections == 0 && pause_requests == 0);
-char status[1792]{};
+char status[2048]{};
 int  count = ota::build_status_json(status, sizeof(status));
 assert(count > 0 && static_cast<size_t>(count) < sizeof(status));
-assert(std::strstr(status, "\"kind\":\"retained_ulp\"") &&
+assert(std::strstr(status, "\"version\":") &&
+       std::strstr(status, "\"board\":\"atoms3_lite_a131\"") &&
+       std::strstr(status, "\"elf_sha256\":") && std::strstr(status, "\"kind\":\"retained_ulp\"") &&
        std::strstr(status, "\"required\":false") && !hcp_pause_valid());
 ++observation.transport.ulp.rx_timing_errors;
 clock_ms += 1600;
@@ -496,7 +498,7 @@ auto maximal       = ulp_update::snapshot();
 maximal.state      = ulp::continuation::Empty;
 maximal.nonce = maximal.cookie = maximal.root_nonce = maximal.gap = maximal.scans = UINT32_MAX;
 ulp_update::publish(maximal);
-char      maximal_status[1536]{};
+char      maximal_status[2048]{};
 const int maximal_bytes = ota::build_status_json(maximal_status, sizeof(maximal_status));
 assert(maximal_bytes > 0 && static_cast<size_t>(maximal_bytes) < sizeof(maximal_status));
 std::printf("ULP OTA maximal status: %d bytes, MCP/HTTP bounds passed\n", maximal_bytes);

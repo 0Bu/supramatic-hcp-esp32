@@ -48,7 +48,7 @@ release="$work/versions/$version"
 
 if [[ "$version" == "$current" ]]; then
     if [[ "$redeploy" == false ]]; then
-        # A retry keeps the original signed bytes and source for the same revision.
+        # A retry keeps the original signed bytes for the same revision.
         [[ "$(jq -er '.git_commit' "$release/release.json")" == "$GITHUB_SHA" ]]
     fi
 else

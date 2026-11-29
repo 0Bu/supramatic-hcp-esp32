@@ -97,30 +97,74 @@ def device_url(value: str) -> str:
     return parse.urlunsplit(("http", parsed.netloc, "", "", ""))
 
 
-def fetch_report(url: str, timeout: float) -> dict:
-    # Ignore host proxy settings and reject redirects. This function only issues GET /diagnostics.
-    opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
-    req = request.Request(url + "/diagnostics", method="GET", headers={"Accept": "application/json"})
-    deadline = time.monotonic() + timeout
+def read_bounded_json(opener, req: request.Request, deadline: float, label: str) -> object:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(f"{label} deadline")
     try:
-        response = opener.open(req, timeout=timeout)
+        response = opener.open(req, timeout=remaining)
     except error.HTTPError as exc:
         exc.close()
         raise
     with response:
         if response.status != 200 or response.headers.get_content_type() != "application/json":
-            raise ValueError("unexpected diagnostics response")
+            raise ValueError(f"unexpected {label} response")
         body = bytearray()
         while True:
             if time.monotonic() >= deadline:
-                raise TimeoutError("diagnostics deadline")
+                raise TimeoutError(f"{label} deadline")
             chunk = response.read1(min(4096, 65537 - len(body)))
             if not chunk:
                 break
             body.extend(chunk)
             if len(body) > 65536:
-                raise ValueError("diagnostics response too large")
-    return select_report(json.loads(body))
+                raise ValueError(f"{label} response too large")
+    return json.loads(body)
+
+
+def fetch_report(url: str, timeout: float) -> dict:
+    # Ignore host proxy settings and reject redirects. Only GET /session and POST /mcp are used.
+    opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+    deadline = time.monotonic() + timeout
+    session = read_bounded_json(
+        opener,
+        request.Request(url + "/session", method="GET", headers={"Accept": "application/json"}),
+        deadline,
+        "session",
+    )
+    if not isinstance(session, dict) or not isinstance(session.get("token"), str) or \
+       not re.fullmatch(r"[0-9a-f]{32}", session["token"]):
+        raise ValueError("invalid session token")
+    payload = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "get_diagnostics", "arguments": {}},
+    }).encode("utf-8")
+    req = request.Request(
+        url + "/mcp",
+        data=payload,
+        method="POST",
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Origin": url,
+            "X-Setup-Token": session["token"],
+        },
+    )
+    envelope = read_bounded_json(opener, req, deadline, "diagnostics")
+    if not isinstance(envelope, dict) or envelope.get("jsonrpc") != "2.0" or \
+       envelope.get("id") != 1 or "error" in envelope:
+        raise ValueError("invalid MCP diagnostics envelope")
+    result = envelope.get("result")
+    if not isinstance(result, dict) or result.get("isError") is not False:
+        raise ValueError("MCP diagnostics tool error")
+    content = result.get("content")
+    if not isinstance(content, list) or len(content) != 1 or \
+       not isinstance(content[0], dict) or content[0].get("type") != "text" or \
+       not isinstance(content[0].get("text"), str):
+        raise ValueError("invalid MCP diagnostics content")
+    return select_report(json.loads(content[0]["text"]))
 
 
 class Observations:
