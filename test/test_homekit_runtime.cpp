@@ -169,6 +169,7 @@ void client_stop_roundtrip();
 int  main() {
     using namespace supramatic;
     assert(initialize_homekit() && hap_backend::ready());
+    assert(std::strcmp(supramatic::hap_backend::serial(), "313233343536") == 0);
     event_cb(HAP_EVENT_CTRL_CONNECTED, nullptr);
     assert(std::strcmp(memory_stage, "hap_session_open") == 0);
     event_cb(HAP_EVENT_CTRL_DISCONNECTED, nullptr);

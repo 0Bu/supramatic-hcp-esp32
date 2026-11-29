@@ -138,11 +138,11 @@ struct View {
     bool               connected{}, pending{}, fault{}, hap_ready{}, responder{}, bus_seen{};
     bool               wifi_saved{}, homekit_confirmed{}, homekit_restored{};
     bool               matter_commissioned{}, matter_window_open{};
-    unsigned           paired{};
+    unsigned           paired{}, matter_fabrics{};
     uint64_t           uptime{};
     uint32_t           free_internal{}, largest_internal{};
     char               lan_token[33]{}, code[9]{}, setup_id[5]{}, ip[16]{};
-    char               hostname[72]{};
+    char               homekit_serial[18]{}, hostname[72]{};
     DoorCardName       door_name;
     const char*        operation    = "idle";
     const char*        matter       = "disabled";
@@ -401,9 +401,10 @@ void publish_view() {
     view.hap_ready = hap_backend::ready();
     view.paired    = hap_backend::paired();
     if (!view.paired) homekit_read_confirmed = homekit_restored = false;
-    view.wifi_saved          = config.active.ssid[0] != 0 && !config.wifi_pending;
-    view.homekit_confirmed   = view.paired != 0 && homekit_read_confirmed;
-    view.homekit_restored    = view.paired != 0 && homekit_restored;
+    view.wifi_saved        = config.active.ssid[0] != 0 && !config.wifi_pending;
+    view.homekit_confirmed = view.paired != 0 && homekit_read_confirmed;
+    view.homekit_restored  = view.paired != 0 && homekit_restored;
+    std::snprintf(view.homekit_serial, sizeof(view.homekit_serial), "%s", hap_backend::serial());
     view.uptime              = now_ms();
     view.operation           = operation;
     view.door_name           = door_name;
@@ -411,6 +412,7 @@ void publish_view() {
     view.matter_fault        = matter_setup::error_reason();
     view.matter_fault_code   = matter_setup::error_code();
     view.matter_commissioned = matter_setup::is_commissioned();
+    view.matter_fabrics      = matter_setup::fabric_count();
     view.matter_window_open  = matter_setup::is_commissioning_open();
     auto       observation   = read_hcp_observation();
     const auto now_us        = static_cast<uint64_t>(esp_timer_get_time());
@@ -588,7 +590,7 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
     const auto now = now_ms();
     if (now < view.uptime || now - view.uptime > lan_session_max_age_ms)
         return error(req, 503, "Device status unavailable");
-    char body[1792]{}, rssi[12]{};
+    char body[2048]{}, rssi[12]{};
     if (view.network.associated && view.network.channel)
         std::snprintf(rssi, sizeof(rssi), "%d", view.network.rssi);
     else
@@ -631,14 +633,15 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
     const int count = std::snprintf(
         body, sizeof(body),
         "{\"connected\":%s,\"pending\":%s,\"storage_error\":%s,\"hap_ready\":%s,"
-        "\"paired_controllers\":%u,\"ip\":\"%s\",\"operation\":\"%s\",\"uptime_ms\":%llu,"
+        "\"paired_controllers\":%u,\"homekit_authenticated\":%s,\"homekit_serial\":\"%.17s\","
+        "\"ip\":\"%s\",\"operation\":\"%s\",\"uptime_ms\":%llu,"
         "\"hcp_ready\":%s,\"bus_seen\":%s,\"heap_internal\":%u,\"largest_internal\":%u,"
         "\"version\":\"%.31s\",\"board\":\"%s\",\"setup_button\":\"%s\",\"hostname\":\"%s\","
 #ifdef SUPRAMATIC_STABLE_OTA
         "\"stable_ota\":true,"
 #endif
         "\"matter\":\"%s\",\"matter_commissioned\":%s,\"matter_window_open\":%s,"
-        "\"matter_fault\":\"%s\",\"matter_fault_code\":%u,"
+        "\"matter_fabrics\":%u,\"matter_fault\":\"%s\",\"matter_fault_code\":%u,"
         "\"door_name\":%s,\"door\":{\"state\":\"%s\",\"position_200\":%s,\"light\":%s,"
         "\"light_pending\":%s,\"light_target\":%s,\"light_revision\":\"%llu\",\"error\":%s,\"age_"
         "ms\":%s,\"command_receipt\":%s},"
@@ -648,15 +651,16 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
         "\"gateway_verified\":%s,\"gateway_probe\":\"%s\",\"probe_uptime_ms\":%llu,"
         "\"recovery_reason\":\"%s\"}}",
         view.connected ? "true" : "false", view.pending ? "true" : "false",
-        view.fault ? "true" : "false", view.hap_ready ? "true" : "false", view.paired, view.ip,
-        view.operation, static_cast<unsigned long long>(view.uptime),
-        view.responder ? "true" : "false", view.bus_seen ? "true" : "false",
-        static_cast<unsigned>(view.free_internal), static_cast<unsigned>(view.largest_internal),
-        esp_app_get_description()->version, board::name, board::setup_button, view.hostname,
-        view.matter, view.matter_commissioned ? "true" : "false",
-        view.matter_window_open ? "true" : "false", view.matter_fault,
-        static_cast<unsigned>(view.matter_fault_code), name_json, view.door_state, door_pos,
-        door_light, view.door_light_control.pending ? "true" : "false",
+        view.fault ? "true" : "false", view.hap_ready ? "true" : "false", view.paired,
+        view.homekit_confirmed ? "true" : "false", view.homekit_serial, view.ip, view.operation,
+        static_cast<unsigned long long>(view.uptime), view.responder ? "true" : "false",
+        view.bus_seen ? "true" : "false", static_cast<unsigned>(view.free_internal),
+        static_cast<unsigned>(view.largest_internal), esp_app_get_description()->version,
+        board::name, board::setup_button, view.hostname, view.matter,
+        view.matter_commissioned ? "true" : "false", view.matter_window_open ? "true" : "false",
+        view.matter_fabrics, view.matter_fault, static_cast<unsigned>(view.matter_fault_code),
+        name_json, view.door_state, door_pos, door_light,
+        view.door_light_control.pending ? "true" : "false",
         view.door_light_control.pending ? (view.door_light_control.target ? "true" : "false")
                                         : "null",
         static_cast<unsigned long long>(view.door_light_control.revision),

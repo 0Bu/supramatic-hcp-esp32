@@ -28,6 +28,34 @@ class ClientFlow(unittest.TestCase):
         self.assertEqual(receiver.get.call_args_list, [call('/ota/status')] * 4)
         receiver.post.assert_not_called()
 
+    def test_qualify_skips_scratch_flash_when_restart_enables_ota(self):
+        receiver = Mock()
+        blocked = {'busy': False, 'pending_verify': False, 'development_ota': False,
+                   'update_blocked': 'ulp_previous_attempt_failed'}
+        ready = {'busy': False, 'pending_verify': False, 'development_ota': True,
+                 'update_blocked': ''}
+        restart_ticket = []
+
+        def post(route, headers=None, **_kwargs):
+            self.assertEqual(route, '/debug/ulp/restart')
+            restart_ticket.append(int(headers['X-ULP-Nonce'], 16))
+            return 202, {'message': 'restart scheduled'}
+
+        def get(route):
+            if route == '/ota/status':
+                return ready if restart_ticket else blocked
+            if route == '/debug/ulp':
+                return ({'nonce': restart_ticket[0], 'software_reset_observed': True}
+                        if restart_ticket else
+                        {'nonce': 0, 'software_reset_observed': False})
+            raise AssertionError(f'unexpected GET {route}')
+
+        receiver.get.side_effect = get
+        receiver.post.side_effect = post
+        ota.qualify(receiver)
+        receiver.post.assert_called_once()
+        self.assertEqual(receiver.post.call_args[0][0], '/debug/ulp/restart')
+
     def test_check_accepts_only_newer_and_forward_channel_updates(self):
         payload = bytes(range(256)) * 2
         cases = (

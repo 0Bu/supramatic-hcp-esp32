@@ -157,11 +157,37 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 .pairing-code { display:grid; justify-items:center; gap:10px; text-align:center; }
 .qr svg { display:block; width:144px; height:144px; border-radius:8px; }
 #code,#matterCode { color:var(--fg); font:600 1rem ui-monospace,monospace; }
+.qr-link { display:inline-block; border-radius:10px; padding:2px; text-decoration:none; color:inherit; }
+.qr-link[href] { cursor:pointer; }
+.qr-link[href]:hover { opacity:.92; }
+.qr-link:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.status-list {
+ margin:0; display:grid;
+ border-top:1px solid var(--line);
+}
+.status-row {
+ display:flex; align-items:baseline; justify-content:space-between; gap:12px;
+ padding:9px 0; border-bottom:1px solid var(--line); font-size:.9rem;
+}
+.status-row dt { color:var(--muted); flex:none; }
+.status-row dd {
+ margin:0; color:var(--fg); text-align:right; font-weight:500; overflow-wrap:anywhere;
+}
+.status-row .mono { font-family:ui-monospace,monospace; letter-spacing:.02em; }
+.status-dot { display:inline-flex; align-items:center; justify-content:flex-end; gap:7px; }
+.status-dot::before {
+ content:""; width:8px; height:8px; flex:none; border-radius:50%; background:var(--muted);
+}
+.status-dot[data-state="ok"]::before { background:var(--green); }
+.status-dot[data-state="warn"]::before { background:var(--amber); }
+.dialog-hint { color:var(--muted); font-size:.82rem; line-height:1.45; }
 @media (forced-colors:active) {
  :where(button,input):focus-visible {
   --focus-fill:Highlight; --focus-text:HighlightText; forced-color-adjust:none;
  }
  .tool:focus-visible .tool-icon,.tool:focus-visible .signal,#doorLight:focus-visible .tool-icon { color:var(--focus-text); }
+ .status-dot::before { border:1px solid currentColor; }
+ .qr-link:focus-visible { outline-color:Highlight; }
 }
 @media (prefers-reduced-motion:reduce) {
  *,*::before,*::after { transition:none!important; animation:none!important; }
@@ -238,20 +264,68 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
   </div>
   <div id="homekitPanel" class="dialog-body" hidden>
    <p id="homekitDetail">—</p>
-   <div id="pairing" class="pairing-code" hidden>
-    <div id="qr" class="qr" role="img" aria-label="HomeKit QR code" data-i18n-aria-label="homekitQr"></div>
-    <p id="code" aria-label="HomeKit setup code" data-i18n-aria-label="homekitSetupCode">—</p>
+   <dl id="homekitInfo" class="status-list" hidden>
+    <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd id="homekitStatus" class="status-dot" data-state="ok">—</dd></div>
+    <div class="status-row"><dt data-i18n="roleLabel">Role</dt><dd data-i18n="garageDoor">Garage door</dd></div>
+    <div class="status-row"><dt data-i18n="controllersLabel">Controllers</dt><dd id="homekitControllers">—</dd></div>
+    <div class="status-row"><dt data-i18n="driveLabel">Drive</dt><dd id="homekitDrive">—</dd></div>
+    <div id="homekitAuthRow" class="status-row" hidden><dt data-i18n="homekitAuthLabel">HomeKit read</dt><dd id="homekitAuth" class="status-dot">—</dd></div>
+    <div id="homekitSerialRow" class="status-row" hidden><dt data-i18n="serialNumber">Serial number</dt><dd id="homekitSerial" class="mono">—</dd></div>
+   </dl>
+   <div id="pairing" class="dialog-body" hidden>
+    <div class="pairing-code">
+     <a id="qrLink" class="qr-link" aria-label="Open in Home app" data-i18n-aria-label="openHomeApp"><div id="qr" class="qr" role="img" aria-label="HomeKit QR code" data-i18n-aria-label="homekitQr"></div></a>
+     <p id="code" aria-label="HomeKit setup code" data-i18n-aria-label="homekitSetupCode">—</p>
+    </div>
+    <dl class="status-list">
+     <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd class="status-dot" data-state="warn" data-i18n="notPaired">Not paired</dd></div>
+     <div class="status-row"><dt data-i18n="roleLabel">Role</dt><dd data-i18n="garageDoor">Garage door</dd></div>
+    </dl>
+    <p class="dialog-hint" data-i18n="homekitQrHint">Scan in the Home app, tap the QR code, or enter the code manually. No time limit.</p>
+    <div class="dialog-actions">
+     <button id="homekitQrClose" type="button" data-i18n="close">Close</button>
+     <button id="homekitCopyCode" class="primary" type="button" disabled data-i18n="copyCode">Copy code</button>
+    </div>
    </div>
-   <div id="paired" class="dialog-actions" hidden><button id="unpair" class="only-action destructive" type="button" disabled data-i18n="unpair">Unpair</button></div>
+   <p id="homekitUnpairHint" class="dialog-hint" data-i18n="homekitUnpairHint" hidden>Unpairing removes all HomeKit controllers. Wi-Fi and Matter are preserved.</p>
+   <div id="paired" class="dialog-actions" hidden>
+    <button id="homekitClose" type="button" data-i18n="close">Close</button>
+    <button id="unpair" class="destructive" type="button" disabled data-i18n="unpair">Unpair</button>
+   </div>
   </div>
   <div id="matterPanel" class="dialog-body" hidden>
    <p id="matterDetail">—</p>
-   <div id="matterPairing" class="pairing-code" hidden>
-    <div id="matterQr" class="qr" role="img" aria-label="Matter QR code" data-i18n-aria-label="matterQr"></div>
-    <p id="matterCode" aria-label="Matter setup code" data-i18n-aria-label="matterSetupCode">—</p>
+   <dl id="matterInfo" class="status-list" hidden>
+    <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd id="matterStatus" class="status-dot" data-state="ok">—</dd></div>
+    <div class="status-row"><dt data-i18n="endpoint1Label">Endpoint 1</dt><dd id="matterEndpoint1">—</dd></div>
+    <div class="status-row"><dt data-i18n="endpoint2Label">Endpoint 2</dt><dd id="matterEndpoint2">—</dd></div>
+    <div id="matterFabricsRow" class="status-row" hidden><dt>Fabrics</dt><dd id="matterFabrics">—</dd></div>
+    <div class="status-row"><dt data-i18n="wifiSetupLabel">Wi-Fi setup</dt><dd data-i18n="matterWifiValue">Configured via Matter</dd></div>
+   </dl>
+   <div id="matterPairing" class="dialog-body" hidden>
+    <div class="pairing-code">
+     <a id="matterQrLink" class="qr-link" aria-label="Open Matter pairing" data-i18n-aria-label="openMatterApp"><div id="matterQr" class="qr" role="img" aria-label="Matter QR code" data-i18n-aria-label="matterQr"></div></a>
+     <p id="matterCode" aria-label="Matter setup code" data-i18n-aria-label="matterSetupCode">—</p>
+    </div>
+    <dl class="status-list">
+     <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd class="status-dot" data-state="warn" data-i18n="setupInProgress">Setup in progress</dd></div>
+     <div class="status-row"><dt data-i18n="endpointsLabel">Endpoints</dt><dd data-i18n="matterEndpointsValue">Drive light · Garage door</dd></div>
+    </dl>
+    <p class="dialog-hint" data-i18n="matterQrHint">Scan or tap the QR code, or enter the code manually. Window closes after 15 min.</p>
+    <div class="dialog-actions">
+     <button id="matterQrClose" type="button" data-i18n="close">Close</button>
+     <button id="matterCopyCode" class="primary" type="button" disabled data-i18n="copyCode">Copy code</button>
+    </div>
    </div>
-   <div id="matterPaired" class="dialog-actions" hidden><button id="matterUnpair" class="only-action destructive" type="button" disabled data-i18n="unpair">Unpair</button></div>
-   <div id="matterClosed" class="dialog-actions" hidden><button id="matterOpen" class="only-action primary" type="button" disabled data-i18n="connectMatter">Connect Matter</button></div>
+   <p id="matterUnpairHint" class="dialog-hint" data-i18n="matterUnpairHint" hidden>Unpairing removes all Matter fabrics. Wi-Fi and HomeKit are preserved.</p>
+   <div id="matterPaired" class="dialog-actions" hidden>
+    <button id="matterClose" type="button" data-i18n="close">Close</button>
+    <button id="matterUnpair" class="destructive" type="button" disabled data-i18n="unpair">Unpair</button>
+   </div>
+   <div id="matterClosed" class="dialog-actions" hidden>
+    <button id="matterClosedClose" type="button" data-i18n="close">Close</button>
+    <button id="matterOpen" class="primary" type="button" disabled data-i18n="connectMatter">Connect Matter</button>
+   </div>
   </div>
   <div id="syslogPanel" class="dialog-body" hidden>
    <form id="syslogForm" class="dialog-form" novalidate>
@@ -354,6 +428,39 @@ const translations={
  controllerCountOne:["{count} controller", "{count} Controller"],
  controllerCountMany:["{count} controllers", "{count} Controller"],
  driveLightConnected:["Drive light connected", "Antriebsbeleuchtung verbunden"],
+ statusLabel:["Status", "Status"],
+ roleLabel:["Role", "Funktion"],
+ openHomeApp:["Open in Home app", "In Home-App öffnen"],
+ openMatterApp:["Open Matter pairing", "Matter-Einrichtung öffnen"],
+ copyCode:["Copy code", "Code kopieren"],
+ codeCopied:["Setup code copied.", "Setup-Code kopiert."],
+ codeCopyFailed:["Could not copy the setup code.", "Der Setup-Code konnte nicht kopiert werden."],
+ homekitQrHint:["Scan in the Home app, tap the QR code, or enter the code manually. No time limit.", "In der Home-App scannen, QR-Code antippen oder Code eingeben. Kein Zeitlimit."],
+ endpointsLabel:["Endpoints", "Endpunkte"],
+ matterEndpointsValue:["Drive light · Garage door", "Antriebslicht · Garagentor"],
+ matterQrHint:["Scan or tap the QR code, or enter the code manually. Window closes after 15 min.", "QR-Code scannen oder antippen, oder Code eingeben. Fenster schließt nach 15 Min."],
+ controllersLabel:["Controllers", "Controller"],
+ driveLabel:["Drive", "Antrieb"],
+ homekitAuthLabel:["HomeKit read", "HomeKit-Abruf"],
+ homekitAuthActive:["Active (authenticated)", "Aktiv (authentifiziert)"],
+ homekitAuthPending:["Waiting for Home hub", "Wartet auf Abruf"],
+ serialNumber:["Serial number", "Seriennummer"],
+ homekitUnpairHint:["Unpairing removes all HomeKit controllers. Wi-Fi and Matter are preserved.", "Entkoppeln entfernt alle HomeKit-Controller. WLAN und Matter bleiben erhalten."],
+ endpoint1Label:["Endpoint 1", "Endpunkt 1"],
+ endpoint2Label:["Endpoint 2", "Endpunkt 2"],
+ driveLight:["Drive light", "Antriebslicht"],
+ fabricCount:["{count} paired", "{count} gekoppelt"],
+ wifiSetupLabel:["Wi-Fi setup", "WLAN-Setup"],
+ matterWifiValue:["Configured via Matter", "Über Matter eingerichtet"],
+ matterUnpairHint:["Unpairing removes all Matter fabrics. Wi-Fi and HomeKit are preserved.", "Entkoppeln trennt alle Matter-Fabrics. WLAN und HomeKit bleiben erhalten."],
+ doorClosed:["Closed", "Geschlossen"],
+ doorOpening:["Opening", "Öffnet"],
+ doorOpen:["Open", "Offen"],
+ doorClosing:["Closing", "Schließt"],
+ doorStopped:["Stopped", "Gestoppt"],
+ doorHalfOpen:["Partially open", "Teilweise offen"],
+ doorVent:["Ventilation", "Lüftung"],
+ doorMoving:["Moving", "Fährt"],
  invalidStatus:["Invalid device status.", "Ungültiger Status."],
  sessionNotReady:["Session is not ready yet.", "Sitzung noch nicht bereit."],
  invalidHomekitStatus:["Invalid HomeKit status.", "Ungültiger HomeKit-Status."],
@@ -686,10 +793,41 @@ function renderDoor(){
  attribute('doorLight','aria-pressed',knownLight?String(light):'mixed');
  attribute('doorLight','aria-busy',String(knownLight&&(requesting||!!lightDebounce)));
  attribute('doorCard','data-light',knownLight?String(light):null);
- text('lightState',!knownLight?t('unavailable'):typeof lightTarget==='boolean'?
-  (lightTarget?t('turningOn'):t('turningOff')):light?t('on'):t('off'));
+ const lightLabel=!knownLight?t('unavailable'):typeof lightTarget==='boolean'?
+  (lightTarget?t('turningOn'):t('turningOff')):light?t('on'):t('off');
+ text('lightState',lightLabel);
  update('doorLight','disabled',busy||!token||!knownLight||requesting);
  paintDoor(door);
+ renderPopupDetails(door,lightLabel);
+}
+function doorStateLabel(value){
+ const keys={closed:'doorClosed',opening:'doorOpening',open:'doorOpen',closing:'doorClosing',
+  stopped:'doorStopped',half_open:'doorHalfOpen',vent:'doorVent',
+  moving_to_half:'doorMoving',moving_to_vent:'doorMoving'};
+ return Object.hasOwn(keys,value)?t(keys[value]):t('unavailable');
+}
+function renderPopupDetails(door,lightLabel){
+ const controllers=state?.paired_controllers;
+ text('homekitStatus',t('paired'));
+ text('homekitControllers',Number.isInteger(controllers)?numberFormat.format(controllers):'—');
+ text('homekitDrive',door?(door.error?t('driveFault'):t('connected')+' · '+doorStateLabel(door.state)):
+  state?.bus_seen?t('connected'):t('unavailable'));
+ const hasAuth=typeof state?.homekit_authenticated==='boolean';
+ update('homekitAuthRow','hidden',!hasAuth);
+ if(hasAuth){
+  text('homekitAuth',state.homekit_authenticated?t('homekitAuthActive'):t('homekitAuthPending'));
+  attribute('homekitAuth','data-state',state.homekit_authenticated?'ok':null);
+ }
+ const serial=typeof state?.homekit_serial==='string'&&state.homekit_serial?state.homekit_serial:'';
+ update('homekitSerialRow','hidden',!serial);
+ if(serial)text('homekitSerial',serial);
+ text('matterStatus',t('connected'));
+ text('matterEndpoint1',t('driveLight')+' · '+lightLabel);
+ text('matterEndpoint2',t('garageDoor')+' · '+(door?(door.error?t('driveFault'):doorStateLabel(door.state)):t('unavailable')));
+ const fabrics=state?.matter_fabrics;
+ const hasFabrics=Number.isInteger(fabrics)&&fabrics>0;
+ update('matterFabricsRow','hidden',!hasFabrics);
+ if(hasFabrics)text('matterFabrics',t('fabricCount',{count:numberFormat.format(fabrics)}));
 }
 function moveDrag(event){
  const y=event.clientY-drag.y, x=event.clientX-drag.x;
@@ -792,22 +930,54 @@ function showQr(id,payload){
  update(id,'innerHTML',svg);
 }
 function showPairing(){
- update('paired','hidden',!(state?.hap_ready&&!state.storage_error&&state.paired_controllers>0));
+ const isPaired=!!(state?.hap_ready&&!state.storage_error&&state.paired_controllers>0);
+ const payload=typeof pair?.payload==='string'&&/^X-HM:\/\/[0-9A-Z]{13}$/.test(pair.payload)?pair.payload:null;
+ update('homekitInfo','hidden',!isPaired);
+ update('homekitUnpairHint','hidden',!isPaired);
+ update('paired','hidden',!isPaired);
  update('pairing','hidden',!pair);
- update('homekitDetail','hidden',!!pair);
+ update('homekitDetail','hidden',!!pair||isPaired);
  update('newCodeSlot','hidden',activePanel!=='Homekit'||!pair);
+ update('homekitCopyCode','disabled',!pair?.code);
+ attribute('qrLink','href',payload);
  text('code',pair?pair.code:'—');
- showQr('qr',pair?.payload);
+ showQr('qr',payload);
 }
 function showMatter(){
  const active=state?.matter==='active';
  const showCodes=!!(state?.matter==='commissioning'&&state.matter_window_open&&matterPair);
+ const payload=showCodes&&typeof matterPair?.payload==='string'&&/^MT:[0-9A-Z.-]+$/.test(matterPair.payload)?matterPair.payload:null;
+ update('matterInfo','hidden',!active);
+ update('matterUnpairHint','hidden',!active);
  update('matterPaired','hidden',!active);
  update('matterPairing','hidden',!showCodes);
- update('matterDetail','hidden',showCodes);
+ update('matterDetail','hidden',showCodes||active);
  update('matterClosed','hidden',active||showCodes||!['commissioning','closed'].includes(state?.matter));
+ update('matterCopyCode','disabled',!showCodes);
+ attribute('matterQrLink','href',payload);
  text('matterCode',showCodes?matterPair.code:'—');
- showQr('matterQr',showCodes?matterPair.payload:undefined);
+ showQr('matterQr',payload);
+}
+async function copyCode(value){
+ if(!value||value==='—')return;
+ let copied=false;
+ if(navigator.clipboard?.writeText){
+  try{await navigator.clipboard.writeText(value);copied=true;}catch{}
+ }
+ if(!copied&&typeof document.createElement==='function'&&typeof document.execCommand==='function'){
+  const field=document.createElement('textarea');
+  field.value=value;
+  field.setAttribute('readonly','');
+  field.style.position='fixed';
+  field.style.opacity='0';
+  const host=settings.open?settings:document.body;
+  host.append(field);
+  field.select();
+  if(typeof field.setSelectionRange==='function')field.setSelectionRange(0,value.length);
+  try{copied=document.execCommand('copy');}catch{}
+  field.remove();
+ }
+ notify(t(copied?'codeCopied':'codeCopyFailed'));
 }
 // The Home app scans the setup payload as a QR code; the eight digits are for manual entry only.
 // qrcode comes from the module script at the end of this page.
@@ -830,7 +1000,14 @@ function controls(){
  update('syslogCancel','disabled',busy);
  update('syslogSave','disabled',blocked||!syslogConfig||!state.hap_ready||state.pending||state.storage_error);
  update('newCode','disabled',blocked||!pair||state.storage_error);
+ update('homekitQrClose','disabled',busy);
+ update('homekitCopyCode','disabled',!pair?.code);
+ update('homekitClose','disabled',busy);
  update('unpair','disabled',blocked||state.storage_error||!(state.paired_controllers>0));
+ update('matterQrClose','disabled',busy);
+ update('matterCopyCode','disabled',!(state?.matter==='commissioning'&&state.matter_window_open&&matterPair?.code));
+ update('matterClose','disabled',busy);
+ update('matterClosedClose','disabled',busy);
  update('matterUnpair','disabled',blocked||state.matter!=='active');
  update('matterOpen','disabled',blocked||!['commissioning','closed'].includes(state.matter));
  update('firmwareUpdate','disabled',blocked||firmwareRunning||state?.stable_ota!==true);
@@ -1260,6 +1437,13 @@ el('doorNameForm').addEventListener('submit',async event=>{
  if(name===state.door_name||await mutate('/door-name',{name,confirm:'NAME'},cardNameAvailable))
   settings.close();
 });
+el('homekitQrClose').addEventListener('click',()=>{if(!busy)settings.close();});
+el('homekitCopyCode').addEventListener('click',()=>{if(pair?.code)copyCode(pair.code);});
+el('homekitClose').addEventListener('click',()=>{if(!busy)settings.close();});
+el('matterQrClose').addEventListener('click',()=>{if(!busy)settings.close();});
+el('matterCopyCode').addEventListener('click',()=>{if(matterPair?.code)copyCode(matterPair.code);});
+el('matterClose').addEventListener('click',()=>{if(!busy)settings.close();});
+el('matterClosedClose').addEventListener('click',()=>{if(!busy)settings.close();});
 el('syslogCancel').addEventListener('click',()=>{if(!busy)settings.close();});
 settings.addEventListener('close',()=>{
  if(settings.open)return;

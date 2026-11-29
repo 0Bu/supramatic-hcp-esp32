@@ -597,24 +597,36 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    await page.keyboard.press('Tab');
    await checkFilledFocus(focusedSetting,idleSetting);
    if(checkStablePolls){
-    for(const [key,title,qr] of [['Homekit','HomeKit','#qr'],['Matter','Matter','#matterQr']]){
+    const postsBefore=posts.length;
+    for(const [key,title,qr,linkId,expectedPrefix,closeId] of [
+     ['Homekit','HomeKit','#qr','#qrLink','X-HM://','#homekitQrClose'],
+     ['Matter','Matter','#matterQr','#matterQrLink','MT:','#matterQrClose']
+    ]){
      const button=page.locator('#setting'+key);
      await button.click();
      assert.equal(await page.locator('#popupTitle').innerText(),title);
      assert.equal(await page.locator(qr+' svg').isVisible(),true);
-     await page.keyboard.press('Escape');
+     const href=await page.locator(linkId).getAttribute('href');
+     assert.equal(href?.startsWith(expectedPrefix),true);
+     await page.locator(closeId).click();
      assert.equal(await page.locator('#settingsDialog').isVisible(),false);
      assert.equal(await button.evaluate(e=>e===document.activeElement),true);
+     assert.equal(posts.length,postsBefore,'closing QR modal sends no unpair request');
     }
    }else{
-    for(const [key,id] of [['Homekit','#unpair'],['Matter','#matterUnpair']]){
+    const postsBefore=posts.length;
+    for(const [key,infoId,closeId,unpairId] of [
+     ['Homekit','#homekitInfo','#homekitClose','#unpair'],
+     ['Matter','#matterInfo','#matterClose','#matterUnpair']
+    ]){
      const button=page.locator('#setting'+key);
      await button.click();
-     assert.equal(await page.locator(id).isVisible(),true);
-     await page.keyboard.press('Escape');
+     assert.equal(await page.locator(infoId).isVisible(),true);
+     assert.equal(await page.locator(unpairId).isVisible(),true);
+     await page.locator(closeId).click();
      assert.equal(await page.locator('#settingsDialog').isVisible(),false);
      assert.equal(await button.evaluate(e=>e===document.activeElement),true);
-     assert.equal(posts.length,1,'closing the settings sends no unpair request');
+     assert.equal(posts.length,postsBefore,'closing the settings sends no unpair request');
     }
    }
    await page.locator('#settingSyslog').click();

@@ -245,6 +245,23 @@ int main(int argc, char** argv) {
     monitoring::beat(monitoring::Service::Matter, true);
 #endif
     assert(monitoring::probation_ready());
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+    // Transfer quiesce suspends io_task Matter/HAP probes without triggering a supervisor fault
+    // or fabricating completions, and real stalls still trip once quiesce ends.
+    ota_active = true;
+    run(130);
+    assert(!monitoring::inhibited() && resets == 0);
+    assert(status().find("\"fault_mask\":0") != std::string::npos);
+    assert(status().find("\"name\":\"matter\",\"expected\":true,\"completions\":1,") !=
+           std::string::npos);
+    ota_active = false;
+    run(20);
+    assert(monitoring::inhibited());
+    assert(status().find("\"fault_mask\":8") != std::string::npos);
+    monitoring::beat(monitoring::Service::Matter, true);
+    run(2);
+    assert(!monitoring::inhibited());
+#endif
     minimum_stack = 0;
     monitoring::beat(monitoring::Service::Owner, true);
     assert(!monitoring::probation_ready());

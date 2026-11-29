@@ -243,9 +243,10 @@ esp_err_t submit(Management::Kind kind, const char* code = nullptr) {
 }
 } // namespace
 namespace hap_backend {
-bool     ready() { return running.load() && !storage_fault.load(); }
-unsigned paired() { return controllers.load(); }
-void     probe() {
+bool        ready() { return running.load() && !storage_fault.load(); }
+unsigned    paired() { return controllers.load(); }
+const char* serial() { return ::supramatic::serial; }
+void        probe() {
     if (!ready() || probe_pending.exchange(true)) return;
     monitoring::expect(monitoring::Service::Hap);
     const auto result = httpd_queue_work(
