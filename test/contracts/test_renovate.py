@@ -25,16 +25,31 @@ class RenovateConfiguration(unittest.TestCase):
         self.assertEqual(rules[0]["matchPackageNames"], ["*"])
         self.assertIs(rules[0]["automerge"], False)
         allow = {}
+        playwright_rule = None
         for rule in rules:
             if rule.get("automerge") is True:
-                self.assertEqual(rule["matchManagers"], ["github-actions"])
-                self.assertEqual(set(rule["matchUpdateTypes"]), {"digest", "minor", "patch"})
-                self.assertEqual(CONFIG["branchPrefix"] + rule["additionalBranchPrefix"],
-                                 "renovate/maintenance-")
+                self.assertIn(rule["matchManagers"], (["github-actions"], ["custom.regex"]))
+                self.assertEqual(
+                    set(rule["matchUpdateTypes"]),
+                    {"digest", "patch", "minor", "major"},
+                )
+                self.assertEqual(
+                    CONFIG["branchPrefix"] + rule["additionalBranchPrefix"],
+                    "renovate/maintenance-",
+                )
                 path, = rule["matchFileNames"]
-                action, = rule["matchDepNames"]
-                allow[path.encode()] = action.encode()
-        self.assertEqual(allow, POLICY.MAINTENANCE_ACTIONS)
+                deps = {dep.encode() for dep in rule["matchDepNames"]}
+                allow.setdefault(path.encode(), set()).update(deps)
+                if path == "scripts/test-home-browser.sh":
+                    playwright_rule = rule
+        expected = {path: set(deps) for path, (_, deps) in POLICY.MAINTENANCE_TARGETS.items()}
+        self.assertEqual(allow, expected)
+        self.assertIsNotNone(playwright_rule)
+        self.assertEqual(playwright_rule["groupName"], "Playwright browser test runtime")
+        self.assertEqual(playwright_rule["minimumReleaseAge"], "3 days")
+        automerge_deps = {dep for deps in allow.values() for dep in deps}
+        for manual_dep in (b"espressif/esp-matter", b"esptool-js", b"qrcode-generator"):
+            self.assertNotIn(manual_dep, automerge_deps)
 
     def test_custom_managers_extract_the_actual_pins(self):
         expected = {
@@ -92,7 +107,9 @@ class RenovateMaintenanceScope(unittest.TestCase):
             run_git("init", "--quiet")
             workflow = repo / relative
             workflow.parent.mkdir(parents=True)
-            workflow.write_bytes((ROOT / relative).read_bytes())
+            source = ROOT / relative
+            workflow.write_bytes(source.read_bytes())
+            workflow.chmod(source.stat().st_mode & 0o777)
             run_git("add", ".")
             run_git("commit", "--quiet", "-m", "Base")
             base = run_git("rev-parse", "HEAD").decode().strip()
@@ -110,22 +127,86 @@ class RenovateMaintenanceScope(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, failure):
                         POLICY.check_renovate_maintenance(live)
 
-    def bump_pin(self, path):
-        action = POLICY.MAINTENANCE_ACTIONS[path]
-        pattern = re.compile(rb"(" + re.escape(action) + rb"@)[a-f0-9]{40}")
+    def bump_pin(self, path, version=None):
+        actions = {
+            b".github/workflows/renovate.yml": b"renovatebot/github-action",
+            b".github/workflows/build.yml": b"actions/setup-node",
+        }
+        action = actions[path]
 
         def update(_repo, workflow):
             current = workflow.read_bytes()
-            content, count = pattern.subn(rb"\g<1>" + b"1" * 40, current)
+            if version is None:
+                pattern = re.compile(rb"(" + re.escape(action) + rb"@)[a-f0-9]{40}")
+                content, count = pattern.subn(rb"\g<1>" + b"1" * 40, current)
+            else:
+                pattern = re.compile(
+                    rb"(" + re.escape(action)
+                    + rb"@)[a-f0-9]{40}([ \t]+#[ \t]+v)[0-9]+\.[0-9]+\.[0-9]+"
+                )
+                content, count = pattern.subn(
+                    rb"\g<1>" + b"1" * 40 + rb"\g<2>" + version.encode(), current
+                )
             self.assertEqual(count, 1)
             self.assertNotEqual(current, content)
             workflow.write_bytes(content)
         return update
 
-    def test_same_major_maintenance_pin_is_always_exactly_scoped(self):
-        for path in POLICY.MAINTENANCE_ACTIONS:
-            with self.subTest(path=path):
+    def bump_node_version(self, target_version):
+        pattern = re.compile(rb"(?m)^([ \t]*node-version:[ \t]*)'[^']+'")
+
+        def update(_repo, workflow):
+            current = workflow.read_bytes()
+            content, count = pattern.subn(rb"\g<1>'" + target_version.encode() + b"'", current)
+            self.assertEqual(count, 1)
+            self.assertNotEqual(current, content)
+            workflow.write_bytes(content)
+        return update
+
+    def bump_playwright(self, version, digest=b"1" * 64):
+        def update(_repo, workflow):
+            current = workflow.read_bytes()
+            content = re.sub(
+                rb'(\.version !== ")[0-9]+\.[0-9]+\.[0-9]+(")',
+                rb"\g<1>" + version.encode() + rb"\g<2>",
+                current,
+            )
+            content = re.sub(
+                rb"(\bplaywright@)[0-9]+\.[0-9]+\.[0-9]+\b",
+                rb"\g<1>" + version.encode(),
+                content,
+            )
+            content = re.sub(
+                rb"(image='mcr\.microsoft\.com/playwright:v)[0-9]+\.[0-9]+\.[0-9]+(-noble@sha256:)[0-9a-f]{64}(')",
+                rb"\g<1>" + version.encode() + rb"\g<2>" + digest + rb"\g<3>",
+                content,
+            )
+            self.assertNotEqual(current, content)
+            workflow.write_bytes(content)
+        return update
+
+    def test_maintenance_action_pins_allow_same_and_cross_major_bumps(self):
+        for path in (b".github/workflows/renovate.yml", b".github/workflows/build.yml"):
+            with self.subTest(path=path, kind="same-major"):
                 self.run_gate(path, self.bump_pin(path))
+            with self.subTest(path=path, kind="cross-major"):
+                self.run_gate(path, self.bump_pin(path, "99.0.0"))
+
+    def test_node_runtime_bumps_are_allowed_in_host_test_job(self):
+        path = b".github/workflows/build.yml"
+        for version in ("27", "26.1.0"):
+            with self.subTest(version=version):
+                self.run_gate(path, self.bump_node_version(version))
+
+    def test_playwright_aligned_and_digest_only_bumps_are_allowed(self):
+        path = b"scripts/test-home-browser.sh"
+        current_version = re.search(
+            r'playwright@([0-9]+\.[0-9]+\.[0-9]+)',
+            (ROOT / path.decode()).read_text(),
+        )[1]
+        for version in (current_version, "1.66.0", "2.0.0"):
+            with self.subTest(version=version):
+                self.run_gate(path, self.bump_playwright(version))
 
     def test_firmware_changes_never_pass_as_maintenance(self):
         path = b".github/workflows/build.yml"
@@ -138,26 +219,51 @@ class RenovateMaintenanceScope(unittest.TestCase):
         self.run_gate(path, extra_file, "exactly one allowlisted")
         self.run_gate(path, extra_file, branch="renovate/espressif-idf-6.x")
 
-    def test_other_workflow_changes_are_rejected(self):
-        path = b".github/workflows/renovate.yml"
+    def test_other_workflow_and_script_changes_are_rejected(self):
+        renovate_path = b".github/workflows/renovate.yml"
 
         def extra_step(_repo, workflow):
             workflow.write_text(workflow.read_text() + "\n      - run: echo fixture\n")
 
-        self.run_gate(path, extra_step, "more than the same-major")
+        self.run_gate(renovate_path, extra_step, "allowed dependency pins")
 
-        def major(_repo, workflow):
-            workflow.write_text(re.sub(r"# v[0-9]+\.", "# v999.", workflow.read_text(), count=1))
+        def unpinned_tag(_repo, workflow):
+            workflow.write_text(re.sub(r"@[0-9a-f]{40}", "@v48", workflow.read_text(), count=1))
 
-        self.run_gate(path, major, "more than the same-major")
+        self.run_gate(renovate_path, unpinned_tag, "commit-pinned action")
 
         def executable(repo, workflow):
-            self.bump_pin(path)(repo, workflow)
+            self.bump_pin(renovate_path)(repo, workflow)
             workflow.chmod(0o755)
 
-        self.run_gate(path, executable, "preserve the workflow file mode")
+        self.run_gate(renovate_path, executable, "preserve the file mode")
 
-    def test_node_pin_is_only_allowed_in_the_host_test_job(self):
+        browser_path = b"scripts/test-home-browser.sh"
+
+        def drop_executable(repo, workflow):
+            self.bump_playwright("1.66.0")(repo, workflow)
+            workflow.chmod(0o644)
+
+        self.run_gate(browser_path, drop_executable, "preserve the file mode")
+
+        def mismatched_playwright(_repo, workflow):
+            text = workflow.read_text()
+            text = re.sub(
+                r"(mcr\.microsoft\.com/playwright:v)[0-9]+\.[0-9]+\.[0-9]+(-noble@sha256:)[0-9a-f]{64}",
+                r"\g<1>1.66.0\g<2>" + "1" * 64,
+                text,
+            )
+            workflow.write_text(text)
+
+        self.run_gate(browser_path, mismatched_playwright, "versions aligned")
+
+        def alter_docker_flags(repo, workflow):
+            self.bump_playwright("1.66.0")(repo, workflow)
+            workflow.write_text(workflow.read_text().replace("--network none ", ""))
+
+        self.run_gate(browser_path, alter_docker_flags, "allowed dependency pins")
+
+    def test_node_pins_are_only_allowed_in_the_host_test_job(self):
         path = b".github/workflows/build.yml"
 
         def move_node(_repo, workflow):
@@ -169,3 +275,20 @@ class RenovateMaintenanceScope(unittest.TestCase):
             workflow.write_text(text)
 
         self.run_gate(path, move_node, "host-test job")
+
+        def move_node_version(_repo, workflow):
+            text = workflow.read_text()
+            version = re.search(r"(?m)^          node-version: .*$", text)[0]
+            text = text.replace(version + "\n", "", 1)
+            text = text.replace("  compile_esp32s3:\n",
+                                "  compile_esp32s3:\n" + version + "\n", 1)
+            workflow.write_text(text)
+
+        self.run_gate(path, move_node_version, "host-test job")
+
+        def non_version_node(_repo, workflow):
+            text = workflow.read_text()
+            text = re.sub(r"node-version: '[^']+'", "node-version: 'lts/*'", text, count=1)
+            workflow.write_text(text)
+
+        self.run_gate(path, non_version_node, "host-test job")
