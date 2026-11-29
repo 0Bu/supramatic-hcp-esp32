@@ -10,16 +10,6 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Update the immutable ESP-IDF image pin with its tag and digest.",
-      "managerFilePatterns": ["/^esp-idf-toolchain\\.txt$/"],
-      "matchStrings": [
-        "(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
-      ],
-      "datasourceTemplate": "docker",
-      "depNameTemplate": "espressif/idf"
-    },
-    {
-      "customType": "regex",
       "description": "Update the immutable ESP-Matter image pin within the current IDF family.",
       "managerFilePatterns": ["/^esp-matter-toolchain\\.txt$/"],
       "matchStrings": [
@@ -115,8 +105,8 @@
       "automerge": true
     },
     {
-      "matchDepNames": ["espressif/idf", "espressif/esp-matter"],
-      "prBodyNotes": ["Review the paired toolchain pins, checked-in locks and both builds before merging. Retained ULP and OTA contracts must be revalidated."]
+      "matchDepNames": ["espressif/esp-matter"],
+      "prBodyNotes": ["Update the paired esp-idf-toolchain.txt pin, checked-in locks and both builds together before merging. Retained ULP and OTA contracts must be revalidated."]
     },
     {
       "matchDepNames": ["esptool-js", "qrcode-generator"],

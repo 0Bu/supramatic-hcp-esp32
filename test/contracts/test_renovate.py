@@ -38,13 +38,16 @@ class RenovateConfiguration(unittest.TestCase):
 
     def test_custom_managers_extract_the_actual_pins(self):
         expected = {
-            "espressif/idf": ("esp-idf-toolchain.txt", 1),
             "espressif/esp-matter": ("esp-matter-toolchain.txt", 1),
             "esptool-js": ("installer/index.html", 1),
             "qrcode-generator": ("main/www/ui.html", 1),
             "mcr.microsoft.com/playwright": ("scripts/test-home-browser.sh", 1),
             "playwright": ("scripts/test-home-browser.sh", 2),
         }
+        self.assertNotIn(
+            "espressif/idf",
+            {manager["depNameTemplate"] for manager in CONFIG["customManagers"]},
+        )
         for manager in CONFIG["customManagers"]:
             name = manager["depNameTemplate"]
             path, count = expected.pop(name)
