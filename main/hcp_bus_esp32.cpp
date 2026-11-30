@@ -36,7 +36,8 @@ constexpr auto port = static_cast<uart_port_t>(board::uart_number);
 // sole owner. Keep its ordinary 1024-byte safety reserve during those calls.
 constexpr uint32_t task_stack_bytes = 8192;
 #else
-constexpr uint32_t task_stack_bytes = 4096;
+// Keep >=1024 B free stack reserve including closed-loop target/receipt state.
+constexpr uint32_t task_stack_bytes = 5120;
 #endif
 StaticTask_t  task_storage;
 StackType_t   task_stack[task_stack_bytes / sizeof(StackType_t)];
@@ -61,6 +62,7 @@ struct Intent {
     uint64_t    generation{};
     uint32_t    epoch{};
     bool        admission_fault{};
+    uint8_t     target_200{};
 };
 StaticQueue_t     goal_storage, stop_storage;
 uint8_t           goal_buffer[sizeof(Intent)], stop_buffer[sizeof(Intent)];
@@ -96,6 +98,9 @@ struct BusEvent {
 BusEvent              events[8];
 std::atomic<unsigned> event_write{}, event_read{}, event_drops{};
 BusDiagnostics        event_diagnostics{}; // sole worker writes, copied with each snapshot
+GarageObservation     worker_observation{};
+DoorTarget            worker_door_target;
+DoorReceipt           worker_door_receipt;
 void                  bus_event(uint16_t kind, uint16_t value, uint32_t age = 0) {
     const auto write = event_write.load(std::memory_order_relaxed);
     if (write - event_read.load(std::memory_order_acquire) == 8) {
@@ -136,6 +141,8 @@ const char* command_name(DoorCommand command) {
         return "target_open";
     case DoorCommand::CloseTarget:
         return "target_close";
+    case DoorCommand::Position:
+        return "position";
     case DoorCommand::None:
         break;
     }
@@ -147,14 +154,23 @@ unsigned bus_age_ms(const GarageSnapshot& garage, uint64_t now_us) {
                : 0xFFFFFFFFU;
 }
 void report_admission(DoorCommand command, const GarageSnapshot& garage, uint64_t now_us,
-                      bool accepted, const char* reason) {
+                      bool accepted, const char* reason, uint8_t target_200 = 0) {
+    if (command == DoorCommand::Position) {
+        diagnostics::print(
+            "HCP_CMD command=position target_200=%u accepted=%u state=%u age_ms=%u reason=%s\n",
+            static_cast<unsigned>(target_200), accepted ? 1U : 0U,
+            static_cast<unsigned>(garage.state), bus_age_ms(garage, now_us),
+            reason == nullptr ? "ok" : reason);
+        return;
+    }
     diagnostics::print("HCP_CMD command=%s accepted=%u state=%u age_ms=%u reason=%s\n",
                        command_name(command), accepted ? 1U : 0U,
                        static_cast<unsigned>(garage.state), bus_age_ms(garage, now_us),
                        reason == nullptr ? "ok" : reason);
 }
 #else
-void report_admission(DoorCommand, const GarageSnapshot&, uint64_t, bool, const char*) {}
+void report_admission(DoorCommand, const GarageSnapshot&, uint64_t, bool, const char*,
+                      uint8_t = 0) {}
 #endif
 
 bool transmit_drained(TickType_t wait) {
@@ -196,9 +212,9 @@ void bus_worker(void*) {
     (void)xQueueOverwrite(readiness, &ready);
     if (result != ESP_OK) {
 #ifdef SUPRAMATIC_HCP_ULP
-        GarageObservation blocked{};
-        blocked.transport = bus.diagnostics();
-        (void)xQueueOverwrite(snapshots, &blocked);
+        worker_observation           = GarageObservation{};
+        worker_observation.transport = bus.diagnostics();
+        (void)xQueueOverwrite(snapshots, &worker_observation);
         // Leave an unknown retained owner untouched. No automatic retry or reset.
 #else
         // No restart/retry loop; leave TX high. No bus exists yet to preserve.
@@ -207,13 +223,15 @@ void bus_worker(void*) {
         return;
     }
 
-    uint64_t    next_stack_sample{};
-    uint32_t    stack_free_bytes{};
-    bool        last_light_on{};
-    bool        last_light_valid{};
-    uint32_t    active_pause_sequence{};
-    DoorTarget  door_target;
-    DoorReceipt door_receipt;
+    uint64_t next_stack_sample{};
+    uint32_t stack_free_bytes{};
+    bool     last_light_on{};
+    bool     last_light_valid{};
+    uint32_t active_pause_sequence{};
+    worker_door_target  = DoorTarget{};
+    worker_door_receipt = DoorReceipt{};
+    auto& door_target   = worker_door_target;
+    auto& door_receipt  = worker_door_receipt;
 #ifdef SUPRAMATIC_PROFILE_HOMEKIT
     uint32_t          logged_target_revision{};
     DoorTarget::Phase logged_target_phase{};
@@ -275,7 +293,9 @@ void bus_worker(void*) {
 #endif
         auto       command_now = static_cast<uint64_t>(esp_timer_get_time());
         const auto action_word = bus.take_last_action();
+        const bool was_pending = door_target.status().pending;
         door_target.pulse(action_word, command_now);
+        if (action_word && was_pending && !door_target.status().pending) bus.cancel_motion();
         if (action_word && door_target.reason() == DoorTarget::Reason::External &&
             door_receipt.status().command != DoorCommand::Stop)
             door_receipt.finish(DoorReceiptState::Unknown);
@@ -339,9 +359,17 @@ void bus_worker(void*) {
                 }
             } else if (have_intent && command_now < intent.expires &&
                        intent.epoch == admission_epoch.load()) {
-                door_target.request(intent.command == DoorCommand::Open, intent.admission_fault,
-                                    intent.expires - GarageCommands::lifetime_us, intent.expires,
-                                    static_cast<uint32_t>(intent.generation), intent.epoch);
+                if (intent.command == DoorCommand::Position) {
+                    door_target.request_position(
+                        intent.target_200, intent.admission_fault,
+                        intent.expires - GarageCommands::lifetime_us, intent.expires,
+                        static_cast<uint32_t>(intent.generation), intent.epoch);
+                } else {
+                    door_target.request(intent.command == DoorCommand::Open, intent.admission_fault,
+                                        intent.expires - GarageCommands::lifetime_us,
+                                        intent.expires, static_cast<uint32_t>(intent.generation),
+                                        intent.epoch);
+                }
                 door_receipt.limit(door_target.status().expires_us);
             } else if (have_intent) {
                 door_receipt.finish(DoorReceiptState::Unknown);
@@ -352,6 +380,9 @@ void bus_worker(void*) {
             if (motion_action.kind == DoorTarget::Kind::Cancel ||
                 motion_action.kind == DoorTarget::Kind::Settled)
                 bus.cancel_motion(); // Retire unsent intents even after external goal completion.
+            if (motion_action.kind == DoorTarget::Kind::Settled &&
+                door_receipt.status().command == DoorCommand::Position)
+                door_receipt.finish(DoorReceiptState::TargetObserved);
             if (motion_action.kind == DoorTarget::Kind::Cancel)
                 door_receipt.finish(door_target.reason() == DoorTarget::Reason::Expired
                                         ? DoorReceiptState::Expired
@@ -362,7 +393,8 @@ void bus_worker(void*) {
                 if (!staged) {
                     door_target.rejected();
                     door_receipt.finish(DoorReceiptState::Rejected);
-                } else if (motion_action.command != DoorCommand::Stop) {
+                } else if (motion_action.command != DoorCommand::Stop ||
+                           door_receipt.status().command == DoorCommand::Position) {
                     door_receipt.stage(true);
                 }
             }
@@ -431,10 +463,11 @@ void bus_worker(void*) {
             next_stack_sample = now + 1'000'000;
         }
 #ifdef SUPRAMATIC_HCP_ULP
-        GarageObservation observation{bus.snapshot(), bus.healthy(), now};
+        worker_observation = GarageObservation{bus.snapshot(), bus.healthy(), now};
 #else
-        GarageObservation observation{bus.snapshot(), true, now};
+        worker_observation = GarageObservation{bus.snapshot(), true, now};
 #endif
+        auto& observation                    = worker_observation;
         observation.counters                 = bus.counters();
         observation.transport                = bus.diagnostics();
         observation.transport.pause          = pause;
@@ -600,28 +633,36 @@ void cancel_light_command() {
     portEXIT_CRITICAL(&light_mux);
 }
 namespace {
-bool queue_door_request(DoorCommand command, uint32_t* revision) {
+bool queue_door_request(DoorCommand command, uint32_t* revision, uint8_t target_200 = 0) {
     const auto epoch       = admission_epoch.load();
     const auto observation = read_hcp_observation();
     const auto now         = static_cast<uint64_t>(esp_timer_get_time());
     if (commands_inhibited()) {
-        report_admission(command, observation.garage, now, false, "inhibited");
+        report_admission(command, observation.garage, now, false, "inhibited", target_200);
         return false;
     }
     if (!goals || !stops || !door_admission) return false;
     if (!bus_contact_fresh(observation, now)) {
-        report_admission(command, observation.garage, now, false, "bus_stale");
+        report_admission(command, observation.garage, now, false, "bus_stale", target_200);
         return false;
     }
     if (!command_feedback_valid(observation.garage, now) ||
         (command != DoorCommand::Open && command != DoorCommand::Close &&
-         command != DoorCommand::Stop)) {
-        report_admission(command, observation.garage, now, false, "feedback");
+         command != DoorCommand::Stop && command != DoorCommand::Position)) {
+        report_admission(command, observation.garage, now, false, "feedback", target_200);
         return false;
     }
-    if (command == DoorCommand::Close && observation.garage.obstruction_valid &&
+    if (command == DoorCommand::Position &&
+        (target_200 > 200 || !position_fresh(observation.garage, now, bus_max_age_us))) {
+        report_admission(command, observation.garage, now, false, "feedback", target_200);
+        return false;
+    }
+    const bool closing_direction =
+        command == DoorCommand::Close ||
+        (command == DoorCommand::Position && target_200 < observation.garage.position_200);
+    if (closing_direction && observation.garage.obstruction_valid &&
         observation.garage.obstruction_detected) {
-        report_admission(command, observation.garage, now, false, "obstruction");
+        report_admission(command, observation.garage, now, false, "obstruction", target_200);
         return false;
     }
     uint32_t    sequence{};
@@ -639,29 +680,40 @@ bool queue_door_request(DoorCommand command, uint32_t* revision) {
             reason = "ownership";
         else if (admitted_now < now || admitted_now - now >= GarageCommands::lifetime_us ||
                  !bus_contact_fresh(observation, admitted_now) ||
-                 !command_feedback_valid(observation.garage, admitted_now))
+                 !command_feedback_valid(observation.garage, admitted_now) ||
+                 (command == DoorCommand::Position &&
+                  !position_fresh(observation.garage, admitted_now, bus_max_age_us)))
             reason = "feedback";
         else if (command != DoorCommand::Stop && uxQueueMessagesWaiting(stops))
             reason = "stop_pending";
         else {
             sequence = door_revision.fetch_add(1) + 1;
             if (!sequence) sequence = door_revision.fetch_add(1) + 1;
-            const Intent intent{command, now + GarageCommands::lifetime_us, sequence, epoch,
-                                observation.garage.actuator_error};
+            const Intent intent{command, now + GarageCommands::lifetime_us, sequence,
+                                epoch,   observation.garage.actuator_error, target_200};
             queued =
                 xQueueOverwrite(command == DoorCommand::Stop ? stops : goals, &intent) == pdTRUE;
         }
     }
     if (queued && revision) *revision = sequence;
-    report_admission(command, observation.garage, now, queued, queued ? nullptr : reason);
+    report_admission(command, observation.garage, now, queued, queued ? nullptr : reason,
+                     target_200);
     return queued;
 }
 } // namespace
 bool submit_door_command(DoorCommand command, uint32_t* revision) {
+    if (command == DoorCommand::Position) return false;
     return queue_door_request(command, revision);
 }
 bool submit_door_target(bool open, uint32_t* revision) {
     return queue_door_request(open ? DoorCommand::Open : DoorCommand::Close, revision);
+}
+bool submit_door_position(uint8_t target_200, uint32_t* revision) {
+    if (target_200 > 200) return false;
+    if (target_200 <= DoorTarget::endpoint_snap_200) return submit_door_target(false, revision);
+    if (target_200 >= 200 - DoorTarget::endpoint_snap_200)
+        return submit_door_target(true, revision);
+    return queue_door_request(DoorCommand::Position, revision, target_200);
 }
 namespace {
 bool request_light(bool on, bool toggle, uint64_t expires_us, uint64_t* revision) {
@@ -715,7 +767,10 @@ LightControlStatus read_light_control_status() {
 GarageObservation read_hcp_observation() {
     GarageObservation observation{};
     if (snapshots != nullptr) (void)xQueuePeek(snapshots, &observation, 0);
-    if (observation.door_receipt.revision != door_revision.load()) observation.door_receipt = {};
+    const auto current_revision = door_revision.load();
+    if (observation.door_receipt.revision != current_revision) observation.door_receipt = {};
+    if (observation.door_control.pending && observation.door_control.revision != current_revision)
+        observation.door_control = {};
     return observation;
 }
 } // namespace supramatic

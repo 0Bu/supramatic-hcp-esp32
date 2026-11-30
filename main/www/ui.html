@@ -299,6 +299,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
     <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd id="matterStatus" class="status-dot" data-state="ok">—</dd></div>
     <div class="status-row"><dt data-i18n="endpoint1Label">Endpoint 1</dt><dd id="matterEndpoint1">—</dd></div>
     <div class="status-row"><dt data-i18n="endpoint2Label">Endpoint 2</dt><dd id="matterEndpoint2">—</dd></div>
+    <div class="status-row"><dt data-i18n="endpoint3Label">Endpoint 3</dt><dd id="matterEndpoint3">—</dd></div>
     <div id="matterFabricsRow" class="status-row" hidden><dt>Fabrics</dt><dd id="matterFabrics">—</dd></div>
     <div class="status-row"><dt data-i18n="wifiSetupLabel">Wi-Fi setup</dt><dd data-i18n="matterWifiValue">Configured via Matter</dd></div>
    </dl>
@@ -367,6 +368,7 @@ const locale=preferredLanguages.find(value=>/^(de|en)(-|$)/i.test(value))||'en';
 const language=locale.split('-')[0].toLowerCase();
 const languageIndex=language==='de'?1:0;
 const numberFormat=new Intl.NumberFormat(locale);
+const fmtPct=pct=>language==='de'?pct+' %':pct+'%';
 const translations={
  garageDoor:["Garage door", "Garagentor"],
  renameGarage:["Rename garage card", "Garagenkarte umbenennen"],
@@ -403,6 +405,7 @@ const translations={
  openObserved:["Door reported open.", "Tor als offen gemeldet."],
  closedObserved:["Door reported closed.", "Tor als geschlossen gemeldet."],
  stopObserved:["Stop observed.", "Stillstand beobachtet."],
+ targetLabel:["Target", "Ziel"],
  commandExpired:["Command expired. Execution unconfirmed.", "Auftrag abgelaufen. Ausführung nicht bestätigt."],
  hcpRejected:["The HCP adapter rejected the command.", "Auftrag vom HCP-Adapter abgelehnt."],
  commandUnconfirmed:["Execution unconfirmed.", "Ausführung nicht bestätigt."],
@@ -437,7 +440,7 @@ const translations={
  codeCopyFailed:["Could not copy the setup code.", "Der Setup-Code konnte nicht kopiert werden."],
  homekitQrHint:["Scan in the Home app, tap the QR code, or enter the code manually. No time limit.", "In der Home-App scannen, QR-Code antippen oder Code eingeben. Kein Zeitlimit."],
  endpointsLabel:["Endpoints", "Endpunkte"],
- matterEndpointsValue:["Drive light · Garage door", "Antriebslicht · Garagentor"],
+ matterEndpointsValue:["Drive light · Garage door · Position", "Antriebslicht · Garagentor · Position"],
  matterQrHint:["Scan or tap the QR code, or enter the code manually. Window closes after 15 min.", "QR-Code scannen oder antippen, oder Code eingeben. Fenster schließt nach 15 Min."],
  controllersLabel:["Controllers", "Controller"],
  driveLabel:["Drive", "Antrieb"],
@@ -448,7 +451,9 @@ const translations={
  homekitUnpairHint:["Unpairing removes all HomeKit controllers. Wi-Fi and Matter are preserved.", "Entkoppeln entfernt alle HomeKit-Controller. WLAN und Matter bleiben erhalten."],
  endpoint1Label:["Endpoint 1", "Endpunkt 1"],
  endpoint2Label:["Endpoint 2", "Endpunkt 2"],
+ endpoint3Label:["Endpoint 3", "Endpunkt 3"],
  driveLight:["Drive light", "Antriebslicht"],
+ doorPositionLabel:["Door position", "Torposition"],
  fabricCount:["{count} paired", "{count} gekoppelt"],
  wifiSetupLabel:["Wi-Fi setup", "WLAN-Setup"],
  matterWifiValue:["Configured via Matter", "Über Matter eingerichtet"],
@@ -493,6 +498,7 @@ const translations={
  invalidOrigin:["Open the device page directly and try again.", "Öffne die Geräteseite direkt und versuche es erneut."],
  commandRejected:["Command rejected.", "Befehl abgelehnt."],
  unknownCommand:["Unknown command.", "Unbekannter Befehl."],
+ invalidPosition:["Invalid target position.", "Ungültige Zielposition."],
  confirmationRequired:["Confirm the action and try again.", "Bestätige die Aktion und versuche es erneut."],
  invalidSyslogTarget:["Enter a valid IPv4 address and UDP port from 1 to 65535.", "Gib eine gültige IPv4-Adresse und einen UDP-Port von 1 bis 65535 ein."],
  managementBusy:["Device is busy. Try again.", "Gerät ist beschäftigt. Erneut versuchen."],
@@ -565,6 +571,7 @@ const deviceErrors={
  "Cross-origin request rejected":"invalidOrigin",
  "Befehl abgelehnt":"commandRejected",
  "Unknown command":"unknownCommand",
+ "Invalid position":"invalidPosition",
  "Expected URL-encoded form":"invalidRequest",
  "Invalid body length":"invalidRequest",
  "Invalid form":"invalidRequest",
@@ -602,7 +609,7 @@ const errorMessage=error=>error instanceof UiRequestError?error.message:t('reque
 let state=null, statusAt=null, token='', busy=false, reading=null, pair=null, matterPair=null;
 let noticeTimer, notice='', connectionStatus='', doorStatus='', firmwareActivity='';
 let syslogIssue='';
-let doorReceiptWatch=null;
+let doorReceiptWatch=null, motionTimer=null, pendingPositionTarget=null;
 let firmwareOffer=null, firmwareOfferExpires=0, firmwareAttempt=null, firmwareRunning=false;
 const el=id=>document.getElementById(id);
 function update(id,key,value){
@@ -622,7 +629,8 @@ function renderNotice(){
  if(toast.parentElement!==host)host.append(toast);
  const offerBlocked=firmware.open&&firmwareOffer&&!firmwareStationary(state);
  const panelStatus=offerBlocked?t('firmwareStationary'):syslogOpen()?syslogIssue:'';
- const value=firmwareActivity||notice||panelStatus||connectionStatus||doorStatus;
+ const dragStatus=drag?.moved&&drag.canDrag&&drag.targetPct!==null?fmtPct(drag.targetPct):'';
+ const value=firmwareActivity||dragStatus||notice||panelStatus||connectionStatus||doorStatus;
  text('statusToast',value);
  attribute('statusToast','data-visible',value?'true':null);
 }
@@ -702,8 +710,11 @@ function position(door){
 }
 function commandAllowed(door,command){
  if(!door||door.error)return false;
- if(moving(door))return command==='stop';
- return command==='open'&&door.state!=='open'||command==='close'&&door.state!=='closed';
+ if(command==='stop')return moving(door);
+ if(command==='open')return door.state!=='open'&&(door.state!=='opening'||Number.isFinite(door.target_position_200));
+ if(command==='close')return door.state!=='closed'&&(door.state!=='closing'||Number.isFinite(door.target_position_200));
+ if(command==='position')return position(door)!==null;
+ return false;
 }
 let lastTravel=null;
 function rememberTravel(previous,door){
@@ -726,7 +737,8 @@ function tapCommand(door){
 let drag=null;
 const art=el('doorArt');
 const doorViewHeight=176, doorTravel=120;
-const grabAllowed=door=>!!door&&!door.error&&!moving(door)&&position(door)!==null;
+const grabAllowed=door=>!!door&&!door.error&&position(door)!==null;
+const snapDragPercent=pct=>{const rounded=Math.round(pct);return rounded<=3?0:rounded>=97?100:rounded;};
 function paintDoor(door){
  const observed=position(door);
  const lift=drag?.preview??observed;
@@ -744,8 +756,32 @@ function cancelDrag(){
  if(art.hasPointerCapture(pointer))art.releasePointerCapture(pointer);
  renderDoor();
 }
+function travelMessage(door){
+ if(!door||door.error)return '';
+ const cur=position(door);
+ const curPct=cur!==null?Math.round(cur):null;
+ const watch=doorReceiptWatch;
+ const now=performance.now();
+ const watchTarget=watch?.command==='position'&&token===watch.session&&watch.targetPct!=null&&
+  now<watch.showUntil&&((!watch.matched&&now<watch.waitUntil)||
+  (watch.receipt?.revision===watch.revision&&
+   ['planning','staged','direction_observed'].includes(watch.receipt.state)))?watch.targetPct:null;
+ const target=Number.isFinite(door.target_position_200)?Math.round(door.target_position_200/2):
+  (watchTarget??pendingPositionTarget);
+ if(target!==null){
+  const head=door.state==='opening'||door.state==='closing'?
+   doorStateLabel(door.state)+' → '+fmtPct(target):t('targetLabel')+' '+fmtPct(target);
+  return curPct!==null?head+' · '+fmtPct(curPct):head;
+ }
+ if(moving(door)){
+  const head=doorStateLabel(door.state);
+  return curPct!==null?head+' · '+fmtPct(curPct):head;
+ }
+ return '';
+}
 function renderDoorMessage(door){
- doorStatus=door?.error?t('driveFault'):state&&!door?t('doorUnavailable'):receiptMessage(door);
+ doorStatus=door?.error?t('driveFault'):state&&!door?t('doorUnavailable'):
+  (receiptMessage(door)||travelMessage(door));
  renderNotice();
 }
 function receiptMessage(door){
@@ -755,19 +791,38 @@ function receiptMessage(door){
  const receipt=watch.receipt;
  if(receipt?.revision!==watch.revision||receipt.command!==watch.command){
   if(watch.matched)return '';
+  if(watch.command==='position'&&now<watch.waitUntil)return '';
+  if(watch.command==='position'&&!watch.terminalShown){
+   watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
+  }
   return now<watch.waitUntil?t('commandAwaitingFeedback'):t('commandFeedbackMissing');
  }
  watch.matched=true;
  switch(receipt.state){
-  case 'planning':return t('commandAwaitingBus');
-  case 'staged':return t('commandStaged');
+  case 'planning':return watch.command==='position'?'':t('commandAwaitingBus');
+  case 'staged':return watch.command==='position'?'':t('commandStaged');
   case 'direction_observed':
+   if(watch.command==='position')return '';
+   if((watch.command==='open'||watch.command==='close')&&position(door)!==null)return '';
    return watch.command==='open'?t('openingObserved'):watch.command==='close'?t('closingObserved'):'';
   case 'target_observed':
+   if(watch.command==='position')return '';
    return watch.command==='open'?t('openObserved'):watch.command==='close'?t('closedObserved'):t('stopObserved');
-  case 'expired':return t('commandExpired');
-  case 'rejected':return t('hcpRejected');
-  case 'unknown':return t('commandUnconfirmed');
+  case 'expired':
+   if(watch.command==='position'&&!watch.terminalShown){
+    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
+   }
+   return t('commandExpired');
+  case 'rejected':
+   if(watch.command==='position'&&!watch.terminalShown){
+    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
+   }
+   return t('hcpRejected');
+  case 'unknown':
+   if(watch.command==='position'&&!watch.terminalShown){
+    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
+   }
+   return t('commandUnconfirmed');
   default:return '';
  }
 }
@@ -775,7 +830,7 @@ function renderDoor(){
  const door=freshDoor();
  const blocked=busy||!token||!door||door.error;
  const grabbable=!blocked&&grabAllowed(door);
- if(drag&&(blocked||drag.state!==door.state)){
+ if(drag&&(blocked||position(door)===null)){
   cancelDrag();
   return;
  }
@@ -824,6 +879,8 @@ function renderPopupDetails(door,lightLabel){
  text('matterStatus',t('connected'));
  text('matterEndpoint1',t('driveLight')+' · '+lightLabel);
  text('matterEndpoint2',t('garageDoor')+' · '+(door?(door.error?t('driveFault'):doorStateLabel(door.state)):t('unavailable')));
+ text('matterEndpoint3',t('doorPositionLabel')+' · '+(door&&!door.error&&position(door)!==null?
+  fmtPct(Math.round(position(door))):door?.error?t('driveFault'):t('unavailable')));
  const fabrics=state?.matter_fabrics;
  const hasFabrics=Number.isInteger(fabrics)&&fabrics>0;
  update('matterFabricsRow','hidden',!hasFabrics);
@@ -834,11 +891,17 @@ function moveDrag(event){
  if(Math.hypot(x,y)>8)drag.moved=true;
  if(!drag.moved||!drag.canDrag)return;
  const vertical=Math.abs(y)>Math.abs(x);
- const intent=y<0?'open':'close';
- drag.command=vertical&&Math.abs(y)>=26&&commandAllowed(freshDoor(),intent)?intent:null;
- attribute('doorArt','data-dragging','');
- const travel=y/drag.height*doorViewHeight/doorTravel*100;
- drag.preview=vertical?Math.min(100,Math.max(0,drag.start-travel)):drag.start;
+ if(vertical){
+  attribute('doorArt','data-dragging','');
+  const travel=y/drag.height*doorViewHeight/doorTravel*100;
+  const raw=Math.min(100,Math.max(0,drag.start-travel));
+  drag.preview=raw;
+  drag.targetPct=snapDragPercent(raw);
+ }else{
+  attribute('doorArt','data-dragging',null);
+  drag.preview=null;
+  drag.targetPct=null;
+ }
 }
 art.addEventListener('pointerdown',event=>{
  const door=freshDoor();
@@ -847,7 +910,7 @@ art.addEventListener('pointerdown',event=>{
  if(!height)return;
  art.setPointerCapture(event.pointerId);
  drag={pointer:event.pointerId,x:event.clientX,y:event.clientY,height,start:position(door),
-  state:door.state,canDrag:grabAllowed(door),moved:false,preview:null,command:null};
+  state:door.state,canDrag:grabAllowed(door),moved:false,preview:null,targetPct:null};
 });
 art.addEventListener('pointermove',event=>{
  if(drag?.pointer!==event.pointerId)return;
@@ -857,10 +920,28 @@ art.addEventListener('pointermove',event=>{
 art.addEventListener('pointerup',event=>{
  if(drag?.pointer!==event.pointerId)return;
  moveDrag(event);
- const {state:initial,command,moved}=drag;
+ const {state:initial,targetPct,moved}=drag;
+ let handoff=false;
+ if(moved&&targetPct!==null&&targetPct>0&&targetPct<100){
+  const door=freshDoor(), cur=position(door);
+  if(door&&!door.error&&cur!==null&&(moving(door)||Math.abs(targetPct-cur)>3)){
+   pendingPositionTarget=targetPct;
+   handoff=true;
+  }
+ }
  cancelDrag();
  if(moved){
-  if(command)sendDoor(command,door=>door?.state===initial&&grabAllowed(door));
+  if(targetPct===null)return;
+  const door=freshDoor(), cur=position(door);
+  if(!door||door.error||cur===null){pendingPositionTarget=null;renderDoor();return;}
+  if(targetPct===0){
+   if(commandAllowed(door,'close'))sendDoor('close',live=>commandAllowed(live,'close'));
+  }else if(targetPct===100){
+   if(commandAllowed(door,'open'))sendDoor('open',live=>commandAllowed(live,'open'));
+  }else if(moving(door)||Math.abs(targetPct-cur)>3){
+   sendDoorPosition(targetPct,live=>!!live&&!live.error&&position(live)!==null&&
+    (moving(live)||Math.abs(targetPct-position(live))>3));
+  }else if(handoff){pendingPositionTarget=null;renderDoor();}
  }else{
   const action=tapCommand(freshDoor());
   sendDoor(action,door=>door?.state===initial&&tapCommand(door)===action);
@@ -1070,6 +1151,7 @@ function refresh(force=false){
   }catch(error){
    if(error.status===503)statusBackoff=3;
    cancelLightWatch();
+   cancelMotionWatch();
    doorReceiptWatch=null;
    state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
    connectionStatus=errorMessage(error);
@@ -1078,6 +1160,7 @@ function refresh(force=false){
    controls();
    reading=null;
    scheduleLightRead();
+   scheduleMotionRead();
   }
  })();
  return reading;
@@ -1357,6 +1440,7 @@ el('firmwareInstall').addEventListener('click',async()=>{
  firmwareDialog.close();
  cancelDrag();
  cancelLightWatch();
+ cancelMotionWatch();
  showFirmwareOffer(null);
  notify('');
  firmwareText('firmwarePreparing');
@@ -1590,6 +1674,20 @@ document.addEventListener('click',({target})=>{
  const value=target.value;
  requestAnimationFrame(()=>{if(document.activeElement===target&&target.value===value)target.select();});
 });
+function cancelMotionWatch(){
+ clearTimeout(motionTimer);
+ motionTimer=null;
+ pendingPositionTarget=null;
+}
+function scheduleMotionRead(){
+ const door=freshDoor();
+ const active=!!door&&(moving(door)||Number.isFinite(door.target_position_200));
+ const terminal=!!doorReceiptWatch&&doorReceiptWatch.receipt?.revision===doorReceiptWatch.revision&&
+  ['target_observed','expired','rejected','unknown'].includes(doorReceiptWatch.receipt.state);
+ const watching=!!doorReceiptWatch&&!terminal&&token===doorReceiptWatch.session&&performance.now()<doorReceiptWatch.waitUntil;
+ if(document.hidden||busy||motionTimer!==null||(!active&&!watching))return;
+ motionTimer=setTimeout(()=>{motionTimer=null;refresh();},500);
+}
 function sendDoor(command,guard=()=>true){
  const allowed=()=>{
   const door=freshDoor();
@@ -1603,6 +1701,31 @@ function sendDoor(command,guard=()=>true){
   const now=performance.now();
   doorReceiptWatch={revision,command,session:token,matched:false,waitUntil:now+3500,showUntil:now+8000};
  });
+}
+async function sendDoorPosition(targetPct,guard=()=>true){
+ const allowed=()=>{
+  const door=freshDoor();
+  return commandAllowed(door,'position')&&guard(door);
+ };
+ if(busy||!token||!allowed()){
+  if(pendingPositionTarget!==null){pendingPositionTarget=null;renderDoor();}
+  return false;
+ }
+ doorReceiptWatch=null;
+ pendingPositionTarget=targetPct;
+ renderDoor();
+ try{
+  return await mutate('/motion',{command:'position',position:String(targetPct)},allowed,response=>{
+   const revision=response?.door_revision;
+   if(document.hidden||response?.ok!==true||!diagnosticUint(revision)||!revision)return;
+   const now=performance.now();
+   doorReceiptWatch={revision,command:'position',targetPct,session:token,matched:false,
+    waitUntil:now+3500,showUntil:now+50000,terminalShown:false};
+  });
+ }finally{
+  pendingPositionTarget=null;
+  renderDoor();
+ }
 }
 function sendLight(target){
  const door=freshBusFeedback();
@@ -1642,7 +1765,7 @@ setInterval(()=>poll(),3000);
 window.addEventListener('online',()=>poll(true));
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
-  statusAt=null;lastTravel=null;doorReceiptWatch=null;cancelLightWatch();cancelDrag();controls();
+  statusAt=null;lastTravel=null;doorReceiptWatch=null;cancelLightWatch();cancelMotionWatch();cancelDrag();controls();
  }else poll(true);
 });
 </script>

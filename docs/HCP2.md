@@ -18,10 +18,14 @@ The action gap is at least 500 ms. Motion intents expire after two seconds
 and lamp intents after three. They are consumed once.
 
 The HP planner combines rapid absolute targets. Reversal waits for Stop,
-fresh rest feedback and a one-second pause. The low-level owner retains
-the start window for a direction already sent. A confirmed end of travel
-retires a waiting Stop. Inhibition retires queued and unread intents before
-the owner acknowledges drain. OTA uses neutral replies through probation.
+fresh rest feedback and a one-second pause. Intermediate percentage targets
+(via the Web UI drag gesture or Matter 1.5 `ClosureDimension` on EP 3) drive
+closed-loop against fresh `position_200` broadcasts and issue a single `0x0140`
+Stop with a small velocity-bounded braking lead without automatic reversal. The
+low-level owner retains the start window for a direction already sent. A confirmed
+end of travel retires a waiting Stop. Inhibition retires queued and unread
+intents before the owner acknowledges drain. OTA uses neutral replies through
+probation.
 
 HomeKit writes only open or closed targets. An opposite HomeKit write during
 travel or an outstanding start requests Stop only. The accessory restores

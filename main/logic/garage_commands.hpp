@@ -20,7 +20,8 @@ enum class DoorCommand : uint8_t {
     LightOn,
     LightOff,
     OpenTarget,
-    CloseTarget
+    CloseTarget,
+    Position
 };
 struct CommandPayload {
     uint16_t reg2{};
@@ -96,7 +97,13 @@ public:
     }
 
     bool submit(DoorCommand command, const GarageSnapshot& s, uint64_t now, uint64_t expires = 0) {
+#ifdef SUPRAMATIC_ULP_CORE
+        // The ULP mailbox whitelist already rejects DoorCommand::Position (>= 8); keep the
+        // resident ULP kernel binary unchanged so ordinary LAN OTA needs no kernel handoff.
         if (command == DoorCommand::None) return false;
+#else
+        if (command == DoorCommand::None || command == DoorCommand::Position) return false;
+#endif
         if (command == DoorCommand::LightOn || command == DoorCommand::LightOff) {
             if (!observation_fresh(s.bus_seen, s.last_bus_us, now, bus_max_age_us) ||
                 !observation_fresh(s.light_valid, s.last_light_us, now, bus_max_age_us) ||

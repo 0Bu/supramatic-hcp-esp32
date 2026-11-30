@@ -7,6 +7,7 @@ namespace supramatic {
 bool start_hcp_responder();
 bool submit_door_command(DoorCommand command, uint32_t* revision = nullptr);
 bool submit_door_target(bool open, uint32_t* revision = nullptr);
+bool submit_door_position(uint8_t target_200, uint32_t* revision = nullptr);
 // A deferred producer preserves its original deadline; zero starts a new bounded request.
 bool submit_light_command(bool on, uint64_t expires_us = 0, uint64_t* revision = nullptr);
 bool toggle_light_command(uint64_t* revision = nullptr);

@@ -18,13 +18,21 @@ public:
         if (expires < expires_) expires_ = expires;
     }
     void stage(bool accepted) {
-        finish(accepted ? DoorReceiptState::Staged : DoorReceiptState::Rejected);
+        if (pending())
+            receipt_.state = accepted ? DoorReceiptState::Staged : DoorReceiptState::Rejected;
+        else if (!accepted && active())
+            receipt_.state = DoorReceiptState::Rejected;
     }
     void finish(DoorReceiptState state) {
-        if (pending()) receipt_.state = state;
+        if (active()) receipt_.state = state;
     }
     void observe(const GarageObservation& observation, uint64_t now, uint64_t broadcast_us) {
         if (!pending() && receipt_.state != DoorReceiptState::DirectionObserved) return;
+        if (receipt_.command == DoorCommand::Position && observation.door_control.pending &&
+            observation.door_control.revision == receipt_.revision &&
+            observation.door_control.expires_us > expires_) {
+            expires_ = observation.door_control.expires_us;
+        }
         if (now >= expires_) {
             finish(DoorReceiptState::Expired);
             return;
@@ -36,6 +44,15 @@ public:
             !drive.raw_feedback_valid || drive.last_broadcast_us != drive.last_state_us ||
             drive.last_state_us <= started_ || !command_feedback_valid(drive, now))
             return;
+        if (receipt_.command == DoorCommand::Position) {
+            if (observation.door_control.pending &&
+                observation.door_control.revision == receipt_.revision &&
+                observation.door_control.has_position &&
+                drive.state ==
+                    (observation.door_control.open ? DoorState::Opening : DoorState::Closing))
+                receipt_.state = DoorReceiptState::DirectionObserved;
+            return;
+        }
         const bool stop = receipt_.command == DoorCommand::Stop;
         const bool open = receipt_.command == DoorCommand::Open;
         if (stop ? !door_moving(drive.state)
@@ -50,6 +67,10 @@ private:
     bool pending() const {
         return receipt_.state == DoorReceiptState::Planning ||
                receipt_.state == DoorReceiptState::Staged;
+    }
+    bool active() const {
+        return pending() || (receipt_.command == DoorCommand::Position &&
+                             receipt_.state == DoorReceiptState::DirectionObserved);
     }
     DoorCommandReceipt receipt_{};
     uint64_t           started_{}, expires_{}, broadcast_us_{};

@@ -259,7 +259,8 @@ int  main() {
     view.matter_fault       = "leave_event_create";
     view.matter_fault_code  = UINT32_MAX;
     view.door_light_control = {true, true, UINT64_MAX};
-    view.door_receipt       = {UINT32_MAX, supramatic::DoorCommand::Open,
+    view.door_control       = {true, true, 42, UINT64_MAX, true, 66};
+    view.door_receipt       = {UINT32_MAX, supramatic::DoorCommand::Position,
                                 supramatic::DoorReceiptState::DirectionObserved};
     assert(send_status(&req, view) == ESP_OK && http_status == 200);
     assert(normalize_door_name(std::string(door_name_max_bytes, '"'), view.door_name));
@@ -267,10 +268,11 @@ int  main() {
     assert(supramatic::json::json_syntax_valid(response.data(), response.size()));
     view.door_name = naming.door_name;
     assert(send_status(&req, view) == ESP_OK && http_status == 200);
+    assert(response.find("\"target_position_200\":66") != std::string::npos);
     assert(response.find("\"light_pending\":true,\"light_target\":true,\"light_revision\":"
                            "\"18446744073709551615\"") != std::string::npos);
     assert(response.find("\"storage_error\":true") != std::string::npos);
-    assert(response.find("\"command_receipt\":{\"revision\":4294967295,\"command\":\"open\","
+    assert(response.find("\"command_receipt\":{\"revision\":4294967295,\"command\":\"position\","
                            "\"state\":\"direction_observed\"}") != std::string::npos);
     assert(
         response.find("\"matter_fault\":\"leave_event_create\",\"matter_fault_code\":4294967295") !=
@@ -282,15 +284,20 @@ int  main() {
     view.network.ssid[0] = static_cast<char>(0xff);
     assert(send_status(&req, view) == ESP_OK);
     assert(response.find("\"ssid\":null") != std::string::npos);
-    view.connected          = false;
-    view.network.associated = false;
-    view.homekit_confirmed  = false;
-    view.homekit_serial[0]  = 0;
-    view.matter_fabrics     = 0;
-    view.door_name          = {};
-    view.door_receipt       = {};
+    view.connected            = false;
+    view.network.associated   = false;
+    view.homekit_confirmed    = false;
+    view.homekit_serial[0]    = 0;
+    view.matter_fabrics       = 0;
+    view.door_name            = {};
+    view.door_receipt         = {};
+    view.door_control.pending = false;
     assert(send_status(&req, view) == ESP_OK);
+    assert(response.find("\"target_position_200\":null") != std::string::npos);
     assert(response.find("\"command_receipt\":null") != std::string::npos);
+    view.door_control = {true, true, 43, UINT64_MAX, false, 66};
+    assert(send_status(&req, view) == ESP_OK);
+    assert(response.find("\"target_position_200\":null") != std::string::npos);
     std::printf("STATUS_JSON %s\n", response.c_str());
     std::puts(
         "Home management: untimed unpaired code access, paired-code rejection, UI rotation/unpair, "

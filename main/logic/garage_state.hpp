@@ -56,6 +56,8 @@ struct DoorControlStatus {
     bool     pending{}, open{};
     uint32_t revision{};
     uint64_t expires_us{};
+    bool     has_position{};
+    uint8_t  target_200{}; // 0..200 when has_position (0=closed, 200=open)
 };
 
 enum class DoorCommand : uint8_t;

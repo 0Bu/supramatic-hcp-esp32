@@ -4,8 +4,9 @@
    [Web Flasher](BUILD.md). **Clean flash** erases device configuration.
    **Flash** preserves NVS after verifying the installed project and partition layout.
 2. Scan the device-specific Matter QR to commission Wi-Fi over BLE and add
-   the permanent Matter endpoints (direct `OnOff Light` on EP 1 and
-   `Closure` / `GarageDoor` on EP 2). This is the only Wi-Fi provisioning route.
+   the permanent Matter endpoints (direct `OnOff Light` on EP 1,
+   `Closure` / `GarageDoor` on EP 2, and `ClosurePanel` / `ClosureDimension`
+   on EP 3 for percentage positioning). This is the only Wi-Fi provisioning route.
 3. Scan the native HomeKit QR to add the Apple Home door fallback. The code
    remains available while unpaired. Matter stays commissioned.
 
@@ -13,8 +14,12 @@ Open `http://supramatic-hcp-esp32.local/` or the station IP. Settings manages
 HomeKit pairing, code rotation and Syslog. After the last Matter fabric is
 removed, Settings can reopen Matter setup with saved Wi-Fi and HomeKit intact.
 Select the garage card name to rename it. Select the product name at the
-bottom of the card for diagnostics and the release source. The dashboard shows
-feedback at the bottom of the screen.
+bottom of the card for diagnostics and the release source. Dragging the garage
+door vertically targets an intermediate percentage (`0..100` integer on
+`POST /motion` with `command=position&position=<pct>`, strict URL-encoded form
+without leading zeros; `<= 3%` snaps to `close`, `>= 97%` snaps to `open`),
+while tapping stops or reverses direction. The dashboard shows live feedback at
+the bottom of the screen.
 
 LAN writes use the per-boot token from `GET /session` and Host/Origin
 checks. Any LAN client can obtain the token. Restrict who can reach the
