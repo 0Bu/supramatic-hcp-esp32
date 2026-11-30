@@ -67,8 +67,8 @@ def validate(profile, description, config, size, resident_bridge=False):
             "CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER": "y",
             "BT_NIMBLE_ENABLED": "y",
             "WIFI_SCAN_ALL_CHANNEL_MODE": "y",
-            "ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT": "3",
-            "MAX_GROUPS_PER_FABRIC_PER_ENDPOINT": "30",
+            "ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT": "4",
+            "MAX_GROUPS_PER_FABRIC_PER_ENDPOINT": "20",
         }
         for key, value in required.items():
             if re.findall(rf"(?m)^CONFIG_{key}=(.+)$", config) != [value]:

@@ -513,6 +513,51 @@ void test_forms() {
     CHECK(std::string_view(form.ssid) == "Garage" && form.has(Field::Password));
 }
 
+void test_motion_forms() {
+    MotionForm form{};
+    CHECK(parse_motion_form("command=position&position=33&token=" + std::string(32, 'a'), form));
+    CHECK(form.has(MotionField::Command) && std::string_view(form.command) == "position");
+    CHECK(form.has(MotionField::Position) && std::string_view(form.position) == "33");
+    CHECK(form.has(MotionField::Token) && std::string_view(form.token) == std::string(32, 'a'));
+
+    CHECK(parse_motion_form("command=position&position=%35%30", form));
+    CHECK(std::string_view(form.position) == "50");
+    CHECK(parse_motion_form("command=open", form));
+    CHECK(form.has(MotionField::Command) && !form.has(MotionField::Position) &&
+          !form.has(MotionField::Token));
+    CHECK(parse_motion_form("command=light_on&token=abc", form));
+    CHECK(std::string_view(form.command) == "light_on");
+
+    MotionForm before{};
+    std::strcpy(before.command, "keep");
+    std::strcpy(before.position, "42");
+    before.present = static_cast<uint8_t>(MotionField::Command);
+    for (const std::string_view malformed :
+         {"", "command", "command=position&", "command=open&extra=1", "command=open&command=close",
+          "position=50&position=12345678", "position=50&position=51", "token=a&token=b",
+          "command=%GG", "position=50&%70osition=60", "command=position&position=12345678"}) {
+        form = before;
+        CHECK(!parse_motion_form(malformed, form));
+        CHECK(std::strcmp(form.command, before.command) == 0 &&
+              std::strcmp(form.position, before.position) == 0 && form.present == before.present);
+    }
+    const std::string over_token = "token=" + std::string(33, 'x');
+    form                         = before;
+    CHECK(!parse_motion_form(over_token, form));
+    CHECK(std::strcmp(form.command, before.command) == 0 &&
+          std::strcmp(form.position, before.position) == 0 && form.present == before.present);
+
+    uint8_t pct = 99;
+    CHECK(parse_position_percent("0", pct) && pct == 0);
+    CHECK(parse_position_percent("33", pct) && pct == 33);
+    CHECK(parse_position_percent("100", pct) && pct == 100);
+    for (const std::string_view bad : {"", "00", "05", "033", "101", "-1", "33%", "abc", "999"}) {
+        pct = 77;
+        CHECK(!parse_position_percent(bad, pct));
+        CHECK(pct == 77);
+    }
+}
+
 void test_http_body_reads() {
     // Exercise the imported production helper through its actual receive seam.
     // The portal's 512-byte limit requires 513 bytes of caller storage for NUL.
@@ -741,6 +786,10 @@ void test_bounded_parser_corpus() {
 
 int main() {
     static_assert(noexcept(parse_form({}, *static_cast<Form*>(nullptr))), "pure noexcept parser");
+    static_assert(noexcept(parse_motion_form({}, *static_cast<MotionForm*>(nullptr))),
+                  "pure noexcept motion parser");
+    static_assert(noexcept(parse_position_percent({}, *static_cast<uint8_t*>(nullptr))),
+                  "pure noexcept position parser");
     test_credentials();
     test_rollback();
     test_setup_authorization();
@@ -750,6 +799,7 @@ int main() {
     test_form_actions();
     test_door_name();
     test_forms();
+    test_motion_forms();
     test_http_body_reads();
     test_bounded_parser_corpus();
     std::printf("provisioning logic: %u checks, %u failures\n", checks, failures);

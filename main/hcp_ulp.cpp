@@ -469,7 +469,9 @@ void UlpHcpBus::cancel_light() {
     next_control_us_            = 0;
 }
 bool UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires) {
-    if (!started_ || !healthy_ || control_.inhibit || command == DoorCommand::None) return false;
+    if (!started_ || !healthy_ || control_.inhibit || command == DoorCommand::None ||
+        command == DoorCommand::Position)
+        return false;
     const unsigned slot =
         command == DoorCommand::Stop
             ? 1

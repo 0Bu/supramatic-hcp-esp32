@@ -4,9 +4,9 @@ Both projects emulate a Hörmann UAP1 accessory over RS485.
 
 | Feature | supramatic-hcp-esp32 | ESPHome `hoermann_hcp` |
 | --- | --- | --- |
-| Integration | Native HomeKit garage door (Apple Home fallback) and permanent direct Matter lamp + Matter 1.5 closure (`GarageDoor`). | ESPHome cover and optional entities, available in Home Assistant via the ESPHome API. |
+| Integration | Native HomeKit garage door (Apple Home fallback) and permanent direct Matter lamp + Matter 1.5 closure (`GarageDoor` on EP 2, `ClosurePanel`/`ClosureDimension` on EP 3). | ESPHome cover and optional entities, available in Home Assistant via the ESPHome API. |
 | Hardware and drives | AtomS3 Lite + A131. Connected-drive evidence is specific to SupraMatic E4 B1. | UART/RS485 adapter. ESPHome lists SupraMatic E/P and ProMatic Series 4 as expected to work. |
-| Door travel | Open and close in HomeKit. Open, close, stop and observed position in the LAN UI. | Open, close, stop, percentage targets and dedicated vent and half-open buttons. Intermediate targets use position feedback to stop the drive. |
+| Door travel | Open and close in HomeKit. Open, close, stop, observed position and single-pass percentage positioning via the LAN UI drag gesture and Matter 1.5 `ClosureDimension` (percentage stop timing pending connected E4 B1 acceptance). | Open, close, stop, percentage targets and dedicated vent and half-open buttons. Intermediate targets use position feedback to stop the drive. |
 | Drive lamp | On/off through Matter and the LAN UI, using the reported lamp state. | Optional on/off light that follows the reported lamp state. |
 | Setup | Web Installer, Matter/BLE QR for Wi-Fi and lamp, then HomeKit QR for the door. | YAML for the UART, Modbus hub and selected entities. |
 | Diagnostics | LAN dashboard and APIs for HCP status, command receipts and a redacted support report. | Optional connectivity, actuator error, detailed door state, motor serial number and motor firmware version. |

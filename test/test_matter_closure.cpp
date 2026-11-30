@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "logic/door_target.hpp"
 #include "logic/matter_closure_mapping.hpp"
 #include <cassert>
 #include <cstdio>
@@ -131,12 +132,138 @@ void test_errors_obstruction_and_commands() {
     assert(faulted_state.position == Position::PartiallyOpened);
 }
 
+void test_dimension_mapping_and_commands() {
+    constexpr uint64_t now = 40'000'000;
+
+    // Missing or stale position fails closed.
+    const auto no_pos = fresh_observation(DoorState::Closed, now);
+    assert(!map_dimension_state(no_pos, now, false, false).current_valid);
+    assert(evaluate_set_target(true, 5000, false, false, no_pos, now, false, false).action ==
+           CommandAction::RejectInvalidInState);
+
+    auto closed                    = fresh_observation(DoorState::Closed, now);
+    closed.garage.position_valid   = true;
+    closed.garage.position_200     = 0;
+    closed.garage.last_position_us = now;
+    const auto dim_closed          = map_dimension_state(closed, now, false, false);
+    assert(dim_closed.current_valid && dim_closed.current_position_100ths == 10000);
+    assert(!dim_closed.target_valid);
+
+    auto open                    = fresh_observation(DoorState::Open, now);
+    open.garage.position_valid   = true;
+    open.garage.position_200     = 200;
+    open.garage.last_position_us = now;
+    const auto dim_open          = map_dimension_state(open, now, false, false);
+    assert(dim_open.current_valid && dim_open.current_position_100ths == 0);
+
+    // 33% open (position_200 = 66) -> 67% closed (6700 in Matter Percent100ths).
+    auto partial                    = fresh_observation(DoorState::Stopped, now);
+    partial.garage.position_valid   = true;
+    partial.garage.position_200     = 66;
+    partial.garage.last_position_us = now;
+    partial.door_control            = {true, true, 1, now + 500'000, true, 66};
+    const auto dim_partial          = map_dimension_state(partial, now, false, false);
+    assert(dim_partial.current_valid && dim_partial.current_position_100ths == 6700);
+    assert(dim_partial.target_valid && dim_partial.target_position_100ths == 6700);
+    // ClosureControl OverallTargetState stays None for intermediate percentage moves.
+    const auto closure_partial = map_state(partial, now, false, false);
+    assert(closure_partial.main_state == MainState::WaitingForMotion);
+    assert(closure_partial.target == Target::None);
+
+    // Expired position, fault, inhibited, !has_position, and Opening/Closing fallbacks.
+    auto stale_pos                    = partial;
+    stale_pos.garage.last_position_us = now - bus_max_age_us - 1;
+    assert(!map_dimension_state(stale_pos, now, false, false).current_valid);
+    assert(!map_dimension_state(partial, now, true, false).current_valid);
+    assert(!map_dimension_state(partial, now, false, true).current_valid);
+    assert(evaluate_step(true, 1, 50, false, stale_pos, now, false, false).action ==
+           CommandAction::RejectInvalidInState);
+
+    auto open_goal           = partial;
+    open_goal.door_control   = {true, true, 2, now + 500'000, false, 0};
+    const auto dim_open_goal = map_dimension_state(open_goal, now, false, false);
+    assert(dim_open_goal.target_valid && dim_open_goal.target_position_100ths == 0);
+    auto close_goal           = partial;
+    close_goal.door_control   = {true, false, 3, now + 500'000, false, 0};
+    const auto dim_close_goal = map_dimension_state(close_goal, now, false, false);
+    assert(dim_close_goal.target_valid && dim_close_goal.target_position_100ths == 10000);
+
+    auto opening_idle         = partial;
+    opening_idle.door_control = {};
+    opening_idle.garage.state = DoorState::Opening;
+    assert(map_dimension_state(opening_idle, now, false, false).target_position_100ths == 0);
+    opening_idle.garage.state = DoorState::Closing;
+    assert(map_dimension_state(opening_idle, now, false, false).target_position_100ths == 10000);
+
+    // SetTarget validation and conversion (0 = open -> 200, 10000 = closed -> 0, 6700 -> 66).
+    assert(evaluate_set_target(false, 0, false, false, partial, now, false, false).action ==
+           CommandAction::RejectInvalidCommand);
+    assert(evaluate_set_target(true, 10001, false, false, partial, now, false, false).action ==
+           CommandAction::RejectConstraintError);
+    assert(evaluate_set_target(true, 5000, true, false, partial, now, false, false).action ==
+           CommandAction::RejectConstraintError);
+    assert(evaluate_set_target(true, 5000, false, true, partial, now, false, false).action ==
+           CommandAction::RejectConstraintError);
+    const auto open_res = evaluate_set_target(true, 0, false, false, partial, now, false, false);
+    assert(open_res.action == CommandAction::AcceptPosition && open_res.target_200 == 200);
+    const auto close_res =
+        evaluate_set_target(true, 10000, false, false, partial, now, false, false);
+    assert(close_res.action == CommandAction::AcceptPosition && close_res.target_200 == 0);
+    const auto pct33_res =
+        evaluate_set_target(true, 6700, false, false, partial, now, false, false);
+    assert(pct33_res.action == CommandAction::AcceptPosition && pct33_res.target_200 == 66);
+    // Endpoint snap aligns SetTarget/Step with submit_door_position().
+    assert(evaluate_set_target(true, 9700, false, false, partial, now, false, false).target_200 ==
+           0);
+    assert(evaluate_set_target(true, 300, false, false, partial, now, false, false).target_200 ==
+           200);
+
+    // Obstruction blocks closing direction while still allowing opening, including snapped-to-0
+    // targets.
+    auto obstructed                        = partial;
+    obstructed.garage.obstruction_valid    = true;
+    obstructed.garage.obstruction_detected = true;
+    assert(evaluate_set_target(true, 8000, false, false, obstructed, now, false, false).action ==
+           CommandAction::RejectInvalidInState);
+    assert(evaluate_set_target(true, 4000, false, false, obstructed, now, false, false).action ==
+           CommandAction::AcceptPosition);
+    obstructed.garage.position_200 = 2; // 1% open
+    assert(evaluate_set_target(true, 9700, false, false, obstructed, now, false, false).action ==
+           CommandAction::RejectInvalidInState);
+
+    // Step validation, clamping, and obstruction: Decrease opens, Increase closes.
+    assert(evaluate_step(true, 0, 50, false, partial, now, false, false).action ==
+           CommandAction::RejectConstraintError);
+    assert(evaluate_step(true, 1, 0, false, partial, now, false, false).action ==
+           CommandAction::RejectConstraintError);
+    assert(evaluate_step(true, 1, 50, true, partial, now, false, false).action ==
+           CommandAction::RejectConstraintError);
+    const auto step_open = evaluate_step(false, 20, 50, false, partial, now, false, false);
+    assert(step_open.action == CommandAction::AcceptPosition && step_open.target_200 == 86);
+    const auto step_close = evaluate_step(true, 20, 50, false, partial, now, false, false);
+    assert(step_close.action == CommandAction::AcceptPosition && step_close.target_200 == 46);
+    const auto step_clamp_open = evaluate_step(false, 500, 50, false, partial, now, false, false);
+    assert(step_clamp_open.action == CommandAction::AcceptPosition &&
+           step_clamp_open.target_200 == 200);
+    const auto step_clamp_close = evaluate_step(true, 500, 50, false, partial, now, false, false);
+    assert(step_clamp_close.action == CommandAction::AcceptPosition &&
+           step_clamp_close.target_200 == 0);
+    obstructed.garage.position_200 = 66;
+    assert(evaluate_step(true, 1, 50, false, obstructed, now, false, false).action ==
+           CommandAction::RejectInvalidInState);
+    assert(evaluate_step(false, 1, 50, false, obstructed, now, false, false).action ==
+           CommandAction::AcceptPosition);
+}
+
+static_assert(matter_closure::endpoint_snap_200 == supramatic::DoorTarget::endpoint_snap_200);
+
 } // namespace
 
 int main() {
     test_unavailable_fails_closed();
     test_state_and_position_mapping();
     test_errors_obstruction_and_commands();
+    test_dimension_mapping_and_commands();
     std::puts("Matter closure mapping tests passed");
     return 0;
 }

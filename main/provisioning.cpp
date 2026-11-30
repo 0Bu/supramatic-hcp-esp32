@@ -153,9 +153,10 @@ struct View {
     bool               door_light_valid{};
     bool               door_light_on{};
     LightControlStatus door_light_control{};
-    DoorCommandReceipt door_receipt{};
-    bool               door_error{}, door_error_valid{};
-    int64_t            door_age_ms = -1;
+    supramatic::DoorControlStatus door_control{};
+    DoorCommandReceipt            door_receipt{};
+    bool                          door_error{}, door_error_valid{};
+    int64_t                       door_age_ms = -1;
 };
 bool setup_network_ready(const View& view) {
     return view.connected && view.hap_ready && !view.fault && !view.pending && view.lan_token[0] &&
@@ -433,7 +434,12 @@ void publish_view() {
                           now_us, bus_max_age_us);
     view.door_light_on      = observation.garage.light_on;
     view.door_light_control = read_light_control_status();
-    view.door_receipt       = observation.door_receipt;
+    view.door_control       = observation.door_control;
+    if (view.door_control.pending &&
+        (!view.bus_seen || (view.door_control.has_position && view.door_position < 0) ||
+         now_us >= view.door_control.expires_us))
+        view.door_control.pending = false;
+    view.door_receipt = observation.door_receipt;
     // The owner may have settled against a newer sample than this mailbox read.
     if (observation.garage.last_light_us < view.door_light_control.feedback_us)
         view.door_light_control.pending = true;
@@ -590,7 +596,7 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
     const auto now = now_ms();
     if (now < view.uptime || now - view.uptime > lan_session_max_age_ms)
         return error(req, 503, "Device status unavailable");
-    char body[2048]{}, rssi[12]{};
+    char body[2304]{}, rssi[12]{};
     if (view.network.associated && view.network.channel)
         std::snprintf(rssi, sizeof(rssi), "%d", view.network.rssi);
     else
@@ -603,11 +609,18 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
     char name_json[2 * door_name_max_bytes + 3]{};
     if (mcp::emit_json_string(name_json, sizeof(name_json), view.door_name.data()) < 0)
         return error(req, 503, "Status response exceeds buffer");
-    char door_pos[16]{}, door_light[16]{}, door_age[32]{}, door_receipt[96] = "null";
+    char door_pos[16]{}, door_target_pos[16]{}, door_light[16]{}, door_age[32]{},
+        door_receipt[96] = "null";
     if (view.door_position >= 0)
         std::snprintf(door_pos, sizeof(door_pos), "%d", view.door_position);
     else
         std::strcpy(door_pos, "null");
+    if (view.door_control.pending && view.door_control.has_position &&
+        view.door_control.target_200 <= 200)
+        std::snprintf(door_target_pos, sizeof(door_target_pos), "%u",
+                      static_cast<unsigned>(view.door_control.target_200));
+    else
+        std::strcpy(door_target_pos, "null");
     if (view.door_light_valid)
         std::strcpy(door_light, view.door_light_on ? "true" : "false");
     else
@@ -622,9 +635,10 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
             "target_observed", "expired",  "rejected"};
         const auto& receipt = view.door_receipt;
         const auto  state   = static_cast<unsigned>(receipt.state);
-        const auto* command = receipt.command == DoorCommand::Open    ? "open"
-                              : receipt.command == DoorCommand::Close ? "close"
-                                                                      : "stop";
+        const auto* command = receipt.command == DoorCommand::Open       ? "open"
+                              : receipt.command == DoorCommand::Close    ? "close"
+                              : receipt.command == DoorCommand::Position ? "position"
+                                                                         : "stop";
         std::snprintf(door_receipt, sizeof(door_receipt),
                       "{\"revision\":%u,\"command\":\"%s\",\"state\":\"%s\"}",
                       static_cast<unsigned>(receipt.revision), command,
@@ -642,7 +656,8 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
 #endif
         "\"matter\":\"%s\",\"matter_commissioned\":%s,\"matter_window_open\":%s,"
         "\"matter_fabrics\":%u,\"matter_fault\":\"%s\",\"matter_fault_code\":%u,"
-        "\"door_name\":%s,\"door\":{\"state\":\"%s\",\"position_200\":%s,\"light\":%s,"
+        "\"door_name\":%s,\"door\":{\"state\":\"%s\",\"position_200\":%s,"
+        "\"target_position_200\":%s,\"light\":%s,"
         "\"light_pending\":%s,\"light_target\":%s,\"light_revision\":\"%llu\",\"error\":%s,\"age_"
         "ms\":%s,\"command_receipt\":%s},"
         "\"network\":{\"associated\":%s,\"rssi\":%s,\"channel\":%u,\"ssid\":%s,\"standard\":\"%s\","
@@ -659,7 +674,7 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
         board::name, board::setup_button, view.hostname, view.matter,
         view.matter_commissioned ? "true" : "false", view.matter_window_open ? "true" : "false",
         view.matter_fabrics, view.matter_fault, static_cast<unsigned>(view.matter_fault_code),
-        name_json, view.door_state, door_pos, door_light,
+        name_json, view.door_state, door_pos, door_target_pos, door_light,
         view.door_light_control.pending ? "true" : "false",
         view.door_light_control.pending ? (view.door_light_control.target ? "true" : "false")
                                         : "null",
@@ -808,62 +823,65 @@ esp_err_t handle(httpd_req_t* req) {
                        : ota::upload(req, supplied, ota_authorized);
         }
         if (std::strcmp(req->uri, "/motion") == 0) {
-            char       supplied[33]{};
-            const bool has_hdr = httpd_req_get_hdr_value_len(req, "X-Setup-Token") == 32 &&
-                                 httpd_req_get_hdr_value_str(req, "X-Setup-Token", supplied,
-                                                             sizeof(supplied)) == ESP_OK;
             char       type[64]{};
             const auto type_len = httpd_req_get_hdr_value_len(req, "Content-Type");
-            bool       token_ok = has_hdr && token_equal(view.lan_token, supplied);
-            char       cmd_str[16]{};
-            if (type_len < sizeof(type) &&
-                httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) == ESP_OK &&
-                std::strcmp(type, "application/x-www-form-urlencoded") == 0 &&
-                req->content_len > 0 && req->content_len <= FORM_BODY_MAX) {
-                char       form_buf[FORM_BODY_MAX + 1]{};
-                const auto started = now_ms();
-                const auto got     = http_body_read(
-                    form_buf, sizeof(form_buf), req->content_len,
-                    [&](char* output, size_t bytes) {
-                        const int count = httpd_req_recv(req, output, bytes);
-                        return BodyChunk{count == HTTPD_SOCK_ERR_TIMEOUT ? BodyRecv::Timeout
-                                             : count > 0                     ? BodyRecv::Data
-                                                                             : BodyRecv::Error,
-                                         count > 0 ? static_cast<size_t>(count) : 0};
-                    },
-                    [&] { return deadline.expired() || now_ms() - started >= 3000; });
-                if (got > 0) {
-                    form_buf[got] = '\0';
-                    std::string_view fv(form_buf, static_cast<size_t>(got));
-                    size_t           pos = 0;
-                    while (pos < fv.size()) {
-                        const auto next = fv.find('&', pos);
-                        const auto pair =
-                            fv.substr(pos, next == std::string_view::npos ? next : next - pos);
-                        const auto eq = pair.find('=');
-                        if (eq != std::string_view::npos) {
-                            const auto k = pair.substr(0, eq);
-                            const auto v = pair.substr(eq + 1);
-                            if (k == "token" && v.size() < sizeof(supplied)) {
-                                std::memcpy(supplied, v.data(), v.size());
-                                supplied[v.size()] = '\0';
-                                if (token_equal(view.lan_token, supplied)) token_ok = true;
-                            } else if (k == "command" && v.size() < sizeof(cmd_str)) {
-                                std::memcpy(cmd_str, v.data(), v.size());
-                                cmd_str[v.size()] = '\0';
-                            }
-                        }
-                        if (next == std::string_view::npos) break;
-                        pos = next + 1;
-                    }
-                }
+            if (type_len >= sizeof(type) ||
+                httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
+                std::strcmp(type, "application/x-www-form-urlencoded") != 0)
+                return error(req, 415, "Expected URL-encoded form");
+            if (req->content_len == 0 || req->content_len > FORM_BODY_MAX)
+                return error(req, 413, "Invalid body length");
+            char       form_buf[FORM_BODY_MAX + 1]{};
+            const auto started = now_ms();
+            const auto got     = http_body_read(
+                form_buf, sizeof(form_buf), req->content_len,
+                [&](char* output, size_t bytes) {
+                    const int count = httpd_req_recv(req, output, bytes);
+                    return BodyChunk{count == HTTPD_SOCK_ERR_TIMEOUT ? BodyRecv::Timeout
+                                         : count > 0                     ? BodyRecv::Data
+                                                                         : BodyRecv::Error,
+                                     count > 0 ? static_cast<size_t>(count) : 0};
+                },
+                [&] { return deadline.expired() || now_ms() - started >= 3000; });
+            setup::MotionForm motion_form{};
+            if (got <= 0 || !setup::parse_motion_form(
+                                std::string_view(form_buf, static_cast<size_t>(got)), motion_form))
+                return error(req, 400, "Invalid form");
+            char       supplied[33]{};
+            const auto hdr_len = httpd_req_get_hdr_value_len(req, "X-Setup-Token");
+            if (hdr_len > 0 && (hdr_len != 32 ||
+                                httpd_req_get_hdr_value_str(req, "X-Setup-Token", supplied,
+                                                            sizeof(supplied)) != ESP_OK ||
+                                !token_equal(view.lan_token, supplied)))
+                return error(req, 403, "Invalid session token");
+            if (motion_form.has(setup::MotionField::Token) &&
+                !token_equal(view.lan_token, motion_form.token))
+                return error(req, 403, "Invalid session token");
+            if (hdr_len == 0 && !motion_form.has(setup::MotionField::Token))
+                return error(req, 403, "Invalid session token");
+            if (!motion_form.has(setup::MotionField::Command))
+                return error(req, 400, "Unknown command");
+            const std::string_view cmd_view(motion_form.command);
+            if (cmd_view == "position") {
+                uint8_t pct = 0;
+                if (!motion_form.has(setup::MotionField::Position) ||
+                    !setup::parse_position_percent(motion_form.position, pct))
+                    return error(req, 400, "Invalid position");
+                uint32_t revision{};
+                if (!submit_door_position(static_cast<uint8_t>(pct * 2U), &revision))
+                    return error(req, 409, "Befehl abgelehnt");
+                char body[64]{};
+                std::snprintf(body, sizeof(body), "{\"ok\":true,\"door_revision\":%u}",
+                              static_cast<unsigned>(revision));
+                return reply(req, 200, body);
             }
-            if (!token_ok) return error(req, 403, "Invalid session token");
-            const auto door_command = std::strcmp(cmd_str, "open") == 0    ? DoorCommand::Open
-                                      : std::strcmp(cmd_str, "close") == 0 ? DoorCommand::Close
-                                      : std::strcmp(cmd_str, "stop") == 0  ? DoorCommand::Stop
-                                                                           : DoorCommand::None;
+            const auto door_command = cmd_view == "open"    ? DoorCommand::Open
+                                      : cmd_view == "close" ? DoorCommand::Close
+                                      : cmd_view == "stop"  ? DoorCommand::Stop
+                                                            : DoorCommand::None;
             if (door_command != DoorCommand::None) {
+                if (motion_form.has(setup::MotionField::Position))
+                    return error(req, 400, "Unexpected fields");
                 uint32_t revision{};
                 if (!submit_door_command(door_command, &revision))
                     return error(req, 409, "Befehl abgelehnt");
@@ -872,13 +890,14 @@ esp_err_t handle(httpd_req_t* req) {
                               static_cast<unsigned>(revision));
                 return reply(req, 200, body);
             }
-            if (std::strcmp(cmd_str, "light") == 0 || std::strcmp(cmd_str, "light_on") == 0 ||
-                std::strcmp(cmd_str, "light_off") == 0) {
+            if (cmd_view == "light" || cmd_view == "light_on" || cmd_view == "light_off") {
+                if (motion_form.has(setup::MotionField::Position))
+                    return error(req, 400, "Unexpected fields");
                 uint64_t   revision{};
                 const bool accepted =
-                    std::strcmp(cmd_str, "light") == 0
+                    cmd_view == "light"
                         ? toggle_light_command(&revision)
-                        : submit_light_command(std::strcmp(cmd_str, "light_on") == 0, 0, &revision);
+                        : submit_light_command(cmd_view == "light_on", 0, &revision);
                 if (!accepted) return error(req, 409, "Befehl abgelehnt");
                 char body[96]{};
                 std::snprintf(body, sizeof(body), "{\"ok\":true,\"light_revision\":\"%llu\"}",

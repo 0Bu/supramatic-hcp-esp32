@@ -15,6 +15,13 @@ GarageSnapshot     snapshot(DoorState state, uint64_t now, bool fault = false) {
     s.last_bus_us = s.last_state_us = s.last_error_us = now;
     return s;
 }
+GarageSnapshot pos_snapshot(DoorState state, uint8_t pos_200, uint64_t now, bool fault = false) {
+    auto s             = snapshot(state, now, fault);
+    s.position_valid   = true;
+    s.position_200     = pos_200;
+    s.last_position_us = now;
+    return s;
+}
 void command_receipt() {
     DoorReceipt receipt;
     const auto  expires = base + GarageCommands::lifetime_us;
@@ -226,6 +233,341 @@ void expired_plan_preserves_dwell() {
     assert(p.poll(s, base + 2'799'999, 7, true).kind == DoorTarget::Kind::None);
     assert(p.poll(s, base + 2'800'000, 7, true).command == DoorCommand::CloseTarget);
 }
+void position_open_close_and_single_pass() {
+    DoorTarget p;
+    auto       s = pos_snapshot(DoorState::Closed, 0, base);
+    p.request_position(66, false, base, base + 2'000'000, 1, 7);
+    assert(p.status().pending && p.status().has_position && p.status().target_200 == 66);
+    assert(p.poll(s, base + 299'999, 7, true).kind == DoorTarget::Kind::None);
+    auto a = p.poll(s, base + 300'000, 7, true);
+    assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::OpenTarget);
+    p.pulse(0x0110, base + 310'000);
+
+    // Door starts opening at ~20 pos200/s -> lead clamps to max_lead_200 (8).
+    s = pos_snapshot(DoorState::Opening, 4, base + 510'000);
+    assert(p.poll(s, base + 510'000, 7, true).kind == DoorTarget::Kind::None);
+    assert(p.phase() == DoorTarget::Phase::TrackPosition);
+    for (uint8_t pos = 10; pos <= 54; pos += 4) {
+        const auto now = base + 510'000 + static_cast<uint64_t>((pos - 6) / 4) * 200'000;
+        s              = pos_snapshot(DoorState::Opening, pos, now);
+        assert(p.poll(s, now, 7, true).kind == DoorTarget::Kind::None);
+    }
+    // 58 + lead(8) >= 66 -> stop pulse is issued before 66.
+    const auto stop_t = base + 3'110'000;
+    s                 = pos_snapshot(DoorState::Opening, 58, stop_t);
+    a                 = p.poll(s, stop_t, 7, true);
+    assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
+    assert(p.phase() == DoorTarget::Phase::StopAtTarget);
+    p.pulse(0x0140, stop_t + 20'000);
+    // Coasting slightly past 66 (e.g. 70) must settle in a single pass with no reversal.
+    s = pos_snapshot(DoorState::Stopped, 70, stop_t + 250'000);
+    a = p.poll(s, stop_t + 250'000, 7, true);
+    assert(a.kind == DoorTarget::Kind::Settled && !p.status().pending);
+
+    // Close from Open (200) to 66 after settling.
+    const auto close_t = stop_t + 1'300'000;
+    s                  = pos_snapshot(DoorState::Open, 200, close_t);
+    p.request_position(66, false, close_t, close_t + 2'000'000, 2, 7);
+    assert(p.poll(s, close_t + 300'000, 7, true).command == DoorCommand::CloseTarget);
+    p.pulse(0x0120, close_t + 310'000);
+    s = pos_snapshot(DoorState::Closing, 196, close_t + 510'000);
+    assert(p.poll(s, close_t + 510'000, 7, true).kind == DoorTarget::Kind::None);
+    assert(p.phase() == DoorTarget::Phase::TrackPosition);
+    for (uint8_t pos = 190; pos >= 78; pos -= 4) {
+        const auto now = close_t + 510'000 + static_cast<uint64_t>((194 - pos) / 4) * 200'000;
+        s              = pos_snapshot(DoorState::Closing, pos, now);
+        assert(p.poll(s, now, 7, true).kind == DoorTarget::Kind::None);
+    }
+    const auto close_stop_t = close_t + 510'000 + 29ULL * 200'000;
+    s                       = pos_snapshot(DoorState::Closing, 74, close_stop_t);
+    a                       = p.poll(s, close_stop_t, 7, true);
+    assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
+    p.pulse(0x0140, close_stop_t + 20'000);
+    s = pos_snapshot(DoorState::Stopped, 65, close_stop_t + 280'000);
+    assert(p.poll(s, close_stop_t + 280'000, 7, true).kind == DoorTarget::Kind::Settled);
+}
+void position_snap_and_deadband() {
+    DoorTarget p;
+    auto       s = pos_snapshot(DoorState::Stopped, 66, base);
+    // <= 3% snaps to full close, >= 97% snaps to full open.
+    p.request_position(6, false, base, base + 2'000'000, 1, 7);
+    assert(p.status().pending && !p.status().has_position && !p.status().open);
+    p.request_position(194, false, base + 10'000, base + 2'010'000, 2, 7);
+    assert(p.status().pending && !p.status().has_position && p.status().open);
+    p.interrupt(3);
+    // Within +/-3% deadband at rest settles with no pulse.
+    p.request_position(60, false, base + 100'000, base + 2'100'000, 4, 7);
+    assert(p.poll(s, base + 100'000, 7, true).kind == DoorTarget::Kind::Settled);
+    p.request_position(72, false, base + 200'000, base + 2'200'000, 5, 7);
+    assert(p.poll(s, base + 200'000, 7, true).kind == DoorTarget::Kind::Settled);
+}
+void position_retarget_while_moving() {
+    DoorTarget p;
+    // 1. Retarget further ahead in same direction without stopping.
+    auto s = pos_snapshot(DoorState::Closed, 0, base);
+    p.request_position(66, false, base, base + 2'000'000, 1, 7);
+    assert(p.poll(s, base + 300'000, 7, true).command == DoorCommand::OpenTarget);
+    p.pulse(0x0110, base + 310'000);
+    s = pos_snapshot(DoorState::Opening, 40, base + 1'000'000);
+    assert(p.poll(s, base + 1'000'000, 7, true).kind == DoorTarget::Kind::None);
+    assert(p.phase() == DoorTarget::Phase::TrackPosition);
+    p.request_position(140, false, base + 1'100'000, base + 3'100'000, 2, 7);
+    assert(p.phase() == DoorTarget::Phase::TrackPosition);
+    assert(p.status().target_200 == 140);
+    s = pos_snapshot(DoorState::Opening, 66, base + 1'500'000);
+    assert(p.poll(s, base + 1'500'000, 7, true).kind == DoorTarget::Kind::None);
+    // 2. Retarget in opposite direction stops, settles 1 s, then reverses.
+    p.request_position(40, false, base + 1'600'000, base + 3'600'000, 3, 7);
+    auto a = p.poll(s, base + 1'600'000, 7, true);
+    assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
+    p.pulse(0x0140, base + 1'620'000);
+    s = pos_snapshot(DoorState::Stopped, 74, base + 1'800'000);
+    assert(p.poll(s, base + 1'800'000, 7, true).kind == DoorTarget::Kind::None);
+    assert(p.poll(s, base + 2'799'999, 7, true).kind == DoorTarget::Kind::None);
+    a = p.poll(s, base + 2'800'000, 7, true);
+    assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::CloseTarget);
+    p.pulse(0x0120, base + 2'810'000);
+    // 3. Retarget within lead in same direction stops immediately.
+    s = pos_snapshot(DoorState::Closing, 60, base + 3'200'000);
+    assert(p.poll(s, base + 3'200'000, 7, true).kind == DoorTarget::Kind::None);
+    p.request_position(58, false, base + 3'250'000, base + 5'250'000, 4, 7);
+    a = p.poll(s, base + 3'250'000, 7, true);
+    assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
+}
+void position_faults_and_receipt() {
+    // Stale position cancels with Feedback and emits zero Stop pulse.
+    DoorTarget p;
+    auto       s = pos_snapshot(DoorState::Opening, 20, base);
+    p.request_position(120, false, base, base + 2'000'000, 1, 7);
+    assert(p.poll(s, base, 7, true).kind == DoorTarget::Kind::None);
+    assert(p.phase() == DoorTarget::Phase::TrackPosition);
+    const auto stale_t = base + bus_max_age_us + 1;
+    s.last_bus_us = s.last_state_us = s.last_error_us = stale_t; // position timestamp stays old
+    auto a                                            = p.poll(s, stale_t, 7, true);
+    assert(a.kind == DoorTarget::Kind::Cancel && p.reason() == DoorTarget::Reason::Feedback);
+
+    // 45 s travel timeout expires cleanly.
+    s = pos_snapshot(DoorState::Opening, 20, base);
+    p.request_position(120, false, base, base + 2'000'000, 2, 7);
+    assert(p.poll(s, base, 7, true).kind == DoorTarget::Kind::None);
+    const auto expired_t = base + DoorTarget::position_travel_timeout_us;
+    s                    = pos_snapshot(DoorState::Opening, 80, expired_t);
+    a                    = p.poll(s, expired_t, 7, true);
+    assert(a.kind == DoorTarget::Kind::Cancel && p.reason() == DoorTarget::Reason::Expired);
+
+    // DoorReceipt tracks Position past 2 s using DoorControlStatus.expires_us and rejects opposite
+    // pre-existing motion before direction change completes.
+    DoorReceipt receipt;
+    receipt.begin(12, DoorCommand::Position, base, base + GarageCommands::lifetime_us, 1);
+    receipt.stage(true);
+    GarageObservation obs{pos_snapshot(DoorState::Closing, 140, base + 100'000), true};
+    obs.garage.raw_feedback_valid = true;
+    obs.garage.last_broadcast_us  = base + 100'000;
+    obs.door_control = {true, true, 12, base + DoorTarget::position_travel_timeout_us, true, 180};
+    receipt.observe(obs, base + 100'000, 2);
+    assert(receipt.status().state == DoorReceiptState::Staged);
+    obs.garage.state             = DoorState::Opening;
+    obs.garage.position_200      = 40;
+    obs.garage.last_state_us     = base + 500'000;
+    obs.garage.last_broadcast_us = base + 500'000;
+    obs.door_control = {true, true, 12, base + DoorTarget::position_travel_timeout_us, true, 120};
+    receipt.observe(obs, base + 500'000, 3);
+    assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+    obs.garage.last_state_us = obs.garage.last_broadcast_us = base + 5'000'000;
+    receipt.observe(obs, base + 5'000'000, 4);
+    assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+    receipt.finish(DoorReceiptState::TargetObserved);
+    assert(receipt.status().state == DoorReceiptState::TargetObserved);
+
+    // GarageCommands explicitly rejects DoorCommand::Position.
+    GarageCommands c;
+    assert(!c.submit(DoorCommand::Position, pos_snapshot(DoorState::Closed, 0, base), base,
+                     base + GarageCommands::lifetime_us));
+}
+void position_fsm_edge_cases() {
+    // 1. Obstruction rejects in Choose (at rest & while Closing), Settle, DirectionQueued,
+    // TrackPosition.
+    auto obstructed = [](DoorState state, uint8_t pos, uint64_t now) {
+        auto s                 = pos_snapshot(state, pos, now);
+        s.obstruction_valid    = true;
+        s.obstruction_detected = true;
+        return s;
+    };
+    {
+        DoorTarget p;
+        auto       s = obstructed(DoorState::Open, 200, base);
+        p.request_position(100, false, base, base + 2'000'000, 1, 7);
+        assert(p.poll(s, base, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::Sensor);
+    }
+    {
+        DoorTarget p;
+        auto       s = obstructed(DoorState::Closing, 150, base);
+        p.request_position(100, false, base, base + 2'000'000, 2, 7);
+        assert(p.poll(s, base, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::Sensor);
+    }
+    {
+        // Obstruction detected during Settle cancels with Sensor instead of closing.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Closed, 0, base);
+        p.request_position(100, false, base, base + 2'000'000, 3, 7);
+        p.poll(s, base + 300'000, 7, true);
+        p.pulse(0x0110, base + 310'000);
+        s = pos_snapshot(DoorState::Opening, 50, base + 1'000'000);
+        p.poll(s, base + 1'000'000, 7, true);
+        p.request_position(20, false, base + 1'100'000, base + 3'100'000, 4, 7);
+        assert(p.poll(s, base + 1'100'000, 7, true).command == DoorCommand::Stop);
+        p.pulse(0x0140, base + 1'120'000);
+        s = pos_snapshot(DoorState::Stopped, 54, base + 1'200'000);
+        p.poll(s, base + 1'200'000, 7, true);
+        assert(p.phase() == DoorTarget::Phase::Settle);
+        s = obstructed(DoorState::Stopped, 54, base + 2'200'000);
+        assert(p.poll(s, base + 2'200'000, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::Sensor);
+    }
+    {
+        // Obstruction during DirectionQueued & TrackPosition cancels with Sensor.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Open, 200, base);
+        p.request_position(100, false, base, base + 2'000'000, 5, 7);
+        assert(p.poll(s, base + 300'000, 7, true).command == DoorCommand::CloseTarget);
+        s = obstructed(DoorState::Open, 200, base + 400'000);
+        assert(p.poll(s, base + 400'000, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::Sensor);
+
+        p.request_position(100, false, base + 500'000, base + 2'500'000, 6, 7);
+        s = pos_snapshot(DoorState::Open, 200, base + 800'000);
+        assert(p.poll(s, base + 800'000, 7, true).command == DoorCommand::CloseTarget);
+        p.pulse(0x0120, base + 810'000);
+        s = pos_snapshot(DoorState::Closing, 190, base + 1'000'000);
+        assert(p.poll(s, base + 1'000'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.phase() == DoorTarget::Phase::TrackPosition);
+        s = obstructed(DoorState::Closing, 180, base + 1'200'000);
+        assert(p.poll(s, base + 1'200'000, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::Sensor);
+    }
+
+    // 2. StopAtTarget deadline matches status().expires_us, expires cleanly, and interruption sets
+    // stop_moving_.
+    {
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 20, base);
+        p.request_position(100, false, base, base + 2'000'000, 7, 7);
+        assert(p.poll(s, base, 7, true).kind == DoorTarget::Kind::None);
+        s      = pos_snapshot(DoorState::Opening, 98, base + 1'000'000);
+        auto a = p.poll(s, base + 1'000'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
+        assert(p.phase() == DoorTarget::Phase::StopAtTarget);
+        assert(p.status().expires_us == base + 1'000'000 + GarageCommands::lifetime_us);
+        assert(p.status().expires_us == a.expires);
+        // Expiration in StopAtTarget cancels cleanly.
+        s = pos_snapshot(DoorState::Opening, 99, a.expires);
+        assert(p.poll(s, a.expires, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::Expired);
+    }
+    {
+        // Interrupting StopAtTarget (before 0x0140) sets stop_moving_ = true -> external rest
+        // cancels.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 20, base);
+        p.request_position(100, false, base, base + 2'000'000, 8, 7);
+        p.poll(s, base, 7, true);
+        s = pos_snapshot(DoorState::Opening, 98, base + 100'000);
+        assert(p.poll(s, base + 100'000, 7, true).command == DoorCommand::Stop);
+        assert(p.phase() == DoorTarget::Phase::StopAtTarget);
+        p.request_position(40, false, base + 150'000, base + 2'150'000, 9, 7);
+        assert(p.phase() == DoorTarget::Phase::StopQueued);
+        assert(p.status().expires_us == base + 100'000 + GarageCommands::lifetime_us);
+        s = pos_snapshot(DoorState::Stopped, 99, base + 200'000);
+        assert(p.poll(s, base + 200'000, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::External);
+    }
+
+    // 3. Repeated identical position_200 broadcasts while moving must not spike velocity/lead.
+    {
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Closed, 0, base);
+        p.request_position(12, false, base, base + 2'000'000, 10, 7);
+        p.poll(s, base + 300'000, 7, true);
+        p.pulse(0x0110, base + 310'000);
+        // Slow door: ~4..5 pos200/s (-> lead = min_lead_200 = 2),
+        // with duplicate position broadcasts in between.
+        s = pos_snapshot(DoorState::Opening, 2, base + 1'000'000);
+        assert(p.poll(s, base + 1'000'000, 7, true).kind == DoorTarget::Kind::None);
+        s = pos_snapshot(DoorState::Opening, 2, base + 1'950'000); // unchanged position
+        assert(p.poll(s, base + 1'950'000, 7, true).kind == DoorTarget::Kind::None);
+        s = pos_snapshot(DoorState::Opening, 7, base + 2'000'000); // 5 units in 1000 ms, NOT 50 ms
+        assert(p.poll(s, base + 2'000'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.phase() == DoorTarget::Phase::TrackPosition);
+    }
+
+    // 4. External stop, endpoint arrival, opposite direction, unexpected pulse in
+    // TrackPosition/StopAtTarget, and deadband settling in Settle.
+    {
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 20, base);
+        p.request_position(100, false, base, base + 2'000'000, 11, 7);
+        p.poll(s, base, 7, true);
+        s = pos_snapshot(DoorState::Stopped, 50, base + 200'000);
+        assert(p.poll(s, base + 200'000, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::External);
+    }
+    {
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 20, base + 300'000);
+        p.request_position(100, false, base + 300'000, base + 2'300'000, 12, 7);
+        p.poll(s, base + 300'000, 7, true);
+        s = pos_snapshot(DoorState::Open, 200, base + 400'000);
+        assert(p.poll(s, base + 400'000, 7, true).kind == DoorTarget::Kind::Settled);
+    }
+    {
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 20, base + 500'000);
+        p.request_position(100, false, base + 500'000, base + 2'500'000, 13, 7);
+        p.poll(s, base + 500'000, 7, true);
+        s = pos_snapshot(DoorState::Closing, 30, base + 600'000);
+        assert(p.poll(s, base + 600'000, 7, true).kind == DoorTarget::Kind::Cancel);
+        assert(p.reason() == DoorTarget::Reason::External);
+    }
+    {
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 20, base + 700'000);
+        p.request_position(100, false, base + 700'000, base + 2'700'000, 14, 7);
+        p.poll(s, base + 700'000, 7, true);
+        p.pulse(0x0110, base + 750'000); // unexpected pulse in TrackPosition
+        assert(!p.status().pending && p.reason() == DoorTarget::Reason::External);
+    }
+    {
+        // StopAtTarget reaching Open without 0x0140 settles cleanly.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 98, base + 800'000);
+        p.request_position(100, false, base + 800'000, base + 2'800'000, 15, 7);
+        assert(p.poll(s, base + 800'000, 7, true).command == DoorCommand::Stop);
+        s = pos_snapshot(DoorState::Open, 200, base + 850'000);
+        assert(p.poll(s, base + 850'000, 7, true).kind == DoorTarget::Kind::Settled);
+    }
+    {
+        // Unexpected 0x0110 during StopAtTarget cancels cleanly.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 98, base + 900'000);
+        p.request_position(100, false, base + 900'000, base + 2'900'000, 16, 7);
+        assert(p.poll(s, base + 900'000, 7, true).command == DoorCommand::Stop);
+        p.pulse(0x0110, base + 920'000);
+        assert(!p.status().pending && p.reason() == DoorTarget::Reason::External);
+    }
+    {
+        // Settle settles immediately if stopped position ended inside deadband_200.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 90, base + 1'000'000);
+        p.request_position(80, false, base + 1'000'000, base + 3'000'000, 17, 7);
+        assert(p.poll(s, base + 1'000'000, 7, true).command == DoorCommand::Stop);
+        p.pulse(0x0140, base + 1'020'000);
+        s = pos_snapshot(DoorState::Stopped, 84, base + 1'100'000);
+        assert(p.poll(s, base + 1'100'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.poll(s, base + 1'110'000, 7, true).kind == DoorTarget::Kind::Settled);
+    }
+}
 } // namespace
 int main() {
     command_receipt();
@@ -237,6 +579,11 @@ int main() {
     expired_plan_preserves_dwell();
     endpoint_and_fault_return();
     dispatch_races();
+    position_open_close_and_single_pass();
+    position_snap_and_deadband();
+    position_retarget_while_moving();
+    position_faults_and_receipt();
+    position_fsm_edge_cases();
     std::puts("Door target: confirmed stop, latest goal, fixed settling, bounded expiry, no retry "
               "and fault barriers passed");
 }

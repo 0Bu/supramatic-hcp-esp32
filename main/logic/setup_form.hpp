@@ -170,4 +170,76 @@ inline bool parse_form(std::string_view body, Form& out) noexcept {
     return true;
 }
 
+enum class MotionField : uint8_t { Token = 1, Command = 2, Position = 4 };
+
+struct MotionForm {
+    char    token[33]{};
+    char    command[16]{};
+    char    position[8]{};
+    uint8_t present = 0;
+
+    bool has(MotionField field) const noexcept {
+        const auto bit = static_cast<uint8_t>(field);
+        return (present & bit) == bit;
+    }
+};
+
+static_assert(std::is_trivially_copyable<MotionForm>::value,
+              "motion form output must own no heap storage");
+
+inline bool parse_motion_form(std::string_view body, MotionForm& out) noexcept {
+    if (body.empty() || body.size() > FORM_BODY_MAX) return false;
+    MotionForm staged{};
+    for (;;) {
+        const auto delimiter = body.find('&');
+        const auto item      = body.substr(0, delimiter);
+        const auto equals    = item.find('=');
+        if (item.empty() || equals == std::string_view::npos || equals == 0) return false;
+        char key[9]{}; // longest allowed key is "position"
+        if (!detail::decode_form_component(item.substr(0, equals), key, sizeof(key))) return false;
+
+        MotionField            field{};
+        char*                  destination = nullptr;
+        std::size_t            capacity    = 0;
+        const std::string_view decoded_key(key);
+        if (decoded_key == "token") {
+            field       = MotionField::Token;
+            destination = staged.token;
+            capacity    = sizeof(staged.token);
+        } else if (decoded_key == "command") {
+            field       = MotionField::Command;
+            destination = staged.command;
+            capacity    = sizeof(staged.command);
+        } else if (decoded_key == "position") {
+            field       = MotionField::Position;
+            destination = staged.position;
+            capacity    = sizeof(staged.position);
+        } else {
+            return false;
+        }
+        if (staged.has(field)) return false;
+        const auto encoded = item.substr(equals + 1);
+        if (!detail::decode_form_component(encoded, destination, capacity)) return false;
+        staged.present = static_cast<uint8_t>(staged.present | static_cast<uint8_t>(field));
+        if (delimiter == std::string_view::npos) break;
+        body.remove_prefix(delimiter + 1);
+        if (body.empty()) return false;
+    }
+    out = staged;
+    return true;
+}
+
+inline bool parse_position_percent(std::string_view value, uint8_t& out_pct) noexcept {
+    if (value.empty() || value.size() > 3) return false;
+    if (value.size() > 1 && value[0] == '0') return false;
+    unsigned pct = 0;
+    for (const char ch : value) {
+        if (ch < '0' || ch > '9') return false;
+        pct = pct * 10U + static_cast<unsigned>(ch - '0');
+    }
+    if (pct > 100U) return false;
+    out_pct = static_cast<uint8_t>(pct);
+    return true;
+}
+
 } // namespace supramatic::setup

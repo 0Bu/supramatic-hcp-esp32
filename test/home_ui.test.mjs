@@ -794,6 +794,7 @@ test('Matter: commissioned shows active state and allows unpairing via MUNPAIR',
  assert.equal(ui.element('matterStatus').textContent, 'Verbunden');
  assert.equal(ui.element('matterEndpoint1').textContent, 'Antriebslicht · Aus');
  assert.equal(ui.element('matterEndpoint2').textContent, 'Garagentor · Geschlossen');
+ assert.equal(ui.element('matterEndpoint3').textContent, 'Torposition · 0 %');
  assert.equal(ui.element('matterFabricsRow').hidden, false);
  assert.equal(ui.element('matterFabrics').textContent, '2 gekoppelt');
  assert.equal(ui.element('matterPaired').hidden, false);
@@ -875,18 +876,18 @@ test('tapping the door starts, stops, and reverses after observed travel', async
  const ui = loadUi((path, options, fallback) => path === '/status' ?
   ok({ ...status, door:{...door} }) : fallback(path));
  await settle();
- for(const [current,position,label,command] of [
-  ['closed',0,'Garagentor öffnen','open'],
-  ['opening',80,'Garagentor anhalten','stop'],
-  ['stopped',80,'Garagentor schließen','close'],
-  ['closing',40,'Garagentor anhalten','stop'],
-  ['stopped',40,'Garagentor öffnen','open'],
-  ['open',200,'Garagentor schließen','close']
+ for(const [current,position,label,command,toastText] of [
+  ['closed',0,'Garagentor öffnen','open',''],
+  ['opening',80,'Garagentor anhalten','stop','Öffnet · 40 %'],
+  ['stopped',80,'Garagentor schließen','close',''],
+  ['closing',40,'Garagentor anhalten','stop','Schließt · 20 %'],
+  ['stopped',40,'Garagentor öffnen','open',''],
+  ['open',200,'Garagentor schließen','close','']
  ]){
   door.state=current;door.position_200=position;
   await ui.poll();
   assert.equal(ui.element('doorArt').getAttribute('aria-label'),label);
-  assert.equal(ui.element('statusToast').textContent,'');
+  assert.equal(ui.element('statusToast').textContent,toastText);
   await ui.fire('doorArt:pointerdown',pointer(80));
   await ui.fire('doorArt:pointerup',pointer(82));
   await ui.fire('doorArt:click',{detail:1});
@@ -939,7 +940,7 @@ test('door messages follow only the acknowledged command revision and reported d
  assert.equal(ui.element('statusToast').textContent,'Für den HCP-Bus eingeplant. Rückmeldung offen.');
  door={...door,state:'opening',command_receipt:{...door.command_receipt,state:'direction_observed'}};
  await ui.poll();
- assert.equal(ui.element('statusToast').textContent,'Öffnungsbewegung beobachtet.');
+ assert.equal(ui.element('statusToast').textContent,'Öffnet · 0 %');
  door={...door,state:'open',command_receipt:{...door.command_receipt,state:'target_observed'}};
  await ui.poll();
  assert.equal(ui.element('statusToast').textContent,'Tor als offen gemeldet.');
@@ -1027,9 +1028,13 @@ test('rapid light taps send one explicit target and wait for drive feedback', as
 
 const pointer = (clientY, clientX = 50) => ({ pointerId:1, isPrimary:true, button:0, clientX, clientY });
 
-test('door drag previews travel and submits a single command on release in each direction', async () => {
-  for (const [state, start, end, command, pct] of [
-    ['closed', 150, 90, 'open', 0], ['open', 35, 110, 'close', 100]
+test('door drag previews travel and submits endpoint or percentage targets on release', async () => {
+  for (const [state, start, end, command, pct, toastPct, expectedPos] of [
+    ['closed', 150, 20, 'open', 0, '100 %', null],
+    ['open', 35, 165, 'close', 100, '0 %', null],
+    ['closed', 150, 109, 'position', 0, '33 %', '33'],
+    ['closed', 150, 28, 'open', 0, '100 %', null],   // >= 97% snaps to 100%
+    ['open', 35, 157, 'close', 100, '0 %', null]     // <= 3% snaps to 0%
   ]) {
     const door = { state, position_200:pct*2, light:false, error:false, age_ms:50 };
     const ui = loadUi((path, options, fallback) => path === '/status' ?
@@ -1040,35 +1045,50 @@ test('door drag previews travel and submits a single command on release in each 
     await ui.fire('doorArt:pointerdown', pointer(start));
     await ui.fire('doorArt:pointermove', pointer(end));
     assert.notEqual(slats.getPropertyValue('--lift'), originalLift);
-    assert.equal(ui.element('statusToast').textContent,'');
+    assert.equal(ui.element('statusToast').textContent, toastPct);
+    assert.equal(ui.element('statusToast').getAttribute('data-visible'), 'true');
     assert.equal(ui.posts().length, 0);
     await ui.poll();
     assert.notEqual(slats.getPropertyValue('--lift'), originalLift, 'poll preserves preview');
     await ui.fire('doorArt:pointerup', pointer(end));
     await ui.fire('doorArt:click',{detail:1});
     assert.equal(slats.getPropertyValue('--lift'), originalLift);
-    assert.deepEqual(ui.posts().map(post => post.options.body.get('command')), [command]);
+    const body = ui.posts().at(-1).options.body;
+    assert.equal(body.get('command'), command);
+    assert.equal(body.get('position'), expectedPos);
   }
 });
 
-test('door ignores horizontal drags, cancelled pointers and motion observed during a drag', async () => {
-  let door = { state:'closed', position_200:0, light:false, error:false, age_ms:50 };
+test('door ignores deadband drags at rest, horizontal drags and cancelled pointers, while allowing drag during motion', async () => {
+  let door = { state:'stopped', position_200:100, light:false, error:false, age_ms:50 };
   const ui = loadUi((path, options, fallback) => path === '/status' ?
     ok({ ...status, bus_seen:true, door }) : fallback(path));
   await settle();
+  // Dragging past 8px and returning within +/-3% deadband at rest sends no command.
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  await ui.fire('doorArt:pointermove', pointer(120));
+  await ui.fire('doorArt:pointerup', pointer(147));
   for (const [eventName, event] of [
-    ['pointerup', pointer(135)], ['pointerup', pointer(112, 110)], ['pointercancel', pointer(96)]
+    ['pointerup', pointer(112, 110)],
+    ['pointercancel', pointer(96)]
   ]) {
     await ui.fire('doorArt:pointerdown', pointer(150));
     await ui.fire('doorArt:'+eventName, event);
   }
-  await ui.fire('doorArt:pointerdown', pointer(150));
-  await ui.fire('doorArt:pointermove', pointer(95));
-  door = { ...door, state:'opening', position_200:30 };
-  await ui.poll();
-  await ui.fire('doorArt:pointerup', pointer(95));
   assert.equal(ui.posts().length, 0);
-  assert.equal(ui.element('doorArt').getAttribute('aria-label'), 'Garagentor anhalten');
+
+  // Dragging while the door is moving stays active across state updates and submits target on release.
+  door = { ...door, state:'opening', position_200:40 };
+  await ui.poll();
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  await ui.fire('doorArt:pointermove', pointer(90)); // 20% + 48% = 68%
+  assert.equal(ui.element('statusToast').textContent, '68 %');
+  door = { ...door, state:'opening', position_200:50 };
+  await ui.poll();
+  await ui.fire('doorArt:pointerup', pointer(90));
+  assert.equal(ui.posts().length, 1);
+  assert.equal(ui.posts()[0].options.body.get('command'), 'position');
+  assert.equal(ui.posts()[0].options.body.get('position'), '68');
 });
 
 test('door requires current HCP feedback at release', async () => {
@@ -1092,15 +1112,143 @@ test('door rechecks a released gesture after an in-flight status read', async ()
     nextStatus ?? ok({ ...status, bus_seen:true, door }) : fallback(path));
   await settle();
   await ui.fire('doorArt:pointerdown', pointer(150));
-  await ui.fire('doorArt:pointermove', pointer(90));
+  await ui.fire('doorArt:pointermove', pointer(90)); // 48%
   nextStatus = new Promise(resolve => { finishRead = resolve; });
   await ui.poll();
   await ui.fire('doorArt:pointerup', pointer(90));
   assert.equal(ui.posts().length, 0);
-  finishRead(ok({ ...status, bus_seen:true, door:{ ...door, state:'opening' } }));
+  finishRead(ok({ ...status, bus_seen:true, door:{ ...door, state:'stopped', position_200:96 } }));
   await settle();
   assert.equal(ui.posts().length, 0);
-  assert.equal(ui.element('doorArt').getAttribute('aria-label'), 'Garagentor anhalten');
+});
+
+test('door popup shows live target progress and fast-polls while moving to a target', async () => {
+  let door = { state:'closed', position_200:0, target_position_200:null, light:false, error:false, age_ms:50 };
+  let finishMotion;
+  const ui = loadUi((path, options, fallback) => {
+    if (path === '/motion' && options.method === 'POST') {
+      return new Promise(resolve => {
+        finishMotion = () => {
+          door = { ...door, target_position_200:66, command_receipt:{ revision:9, command:'position', state:'staged' } };
+          resolve(ok({ ok:true, door_revision:9 }));
+        };
+      });
+    }
+    if (path === '/status') return ok({ ...status, bus_seen:true, door:{...door} });
+    return fallback(path);
+  });
+  await settle();
+  const seenToasts = [];
+  const toast = ui.element('statusToast');
+  const origSetAttr = toast.setAttribute.bind(toast);
+  toast.setAttribute = (name, val) => {
+    if (name === 'data-visible') seenToasts.push({ visible: val, text: toast.textContent });
+    return origSetAttr(name, val);
+  };
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  await ui.fire('doorArt:pointermove', pointer(109)); // 33%
+  assert.equal(toast.textContent, '33 %');
+  seenToasts.length = 0;
+  await ui.fire('doorArt:pointerup', pointer(109));
+  // Immediately after pointerup while POST /motion is still in flight, toast never drops out.
+  assert.equal(toast.textContent, 'Ziel 33 % · 0 %');
+  assert.equal(toast.getAttribute('data-visible'), 'true');
+  assert.ok(!seenToasts.some(entry => entry.visible === null), 'toast must not drop out on release');
+  finishMotion();
+  await settle();
+  assert.equal(ui.posts().length, 1);
+  assert.equal(toast.textContent, 'Ziel 33 % · 0 %');
+  assert.ok(!seenToasts.some(entry => entry.visible === null), 'toast must not drop out during refresh');
+
+  door = { ...door, state:'opening', position_200:36, target_position_200:66,
+    command_receipt:{ revision:9, command:'position', state:'direction_observed' } };
+  await ui.expire(500);
+  assert.equal(toast.textContent, 'Öffnet → 33 % · 18 %');
+
+  door = { ...door, state:'stopped', position_200:66, target_position_200:null,
+    command_receipt:{ revision:9, command:'position', state:'target_observed' } };
+  await ui.expire(500);
+  assert.equal(toast.textContent, '');
+  assert.equal(toast.getAttribute('data-visible'), null);
+});
+
+test('door positioning formats en-US percentages, handles horizontal fallback, and surfaces late/missing receipts', async () => {
+  let door = { state:'opening', position_200:36, target_position_200:null, light:false, error:false, age_ms:50 };
+  let nextNow = 1000;
+  let motionStatus = 200;
+  const ui = loadUi((path, options, fallback) => {
+    if (path === '/motion' && options.method === 'POST') {
+      if (motionStatus !== 200) return rejected(motionStatus, motionStatus === 400 ? 'Invalid position' : 'Befehl abgelehnt');
+      return ok({ ok:true, door_revision:15 });
+    }
+    if (path === '/status') return ok({ ...status, bus_seen:true, door:{...door} });
+    return fallback(path);
+  }, { qrcode, navigator:{ languages:['en-US'] }, performance:{ now:() => nextNow } });
+  await settle();
+  const slats = ui.element('doorSlats').style;
+
+  // Horizontal fallback during moving drag follows live position(door) rather than stale drag.start.
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  await ui.fire('doorArt:pointermove', pointer(109));
+  assert.equal(ui.element('statusToast').textContent, '51%');
+  door = { ...door, position_200:100 }; // 50%
+  await ui.poll();
+  await ui.fire('doorArt:pointermove', pointer(109, 130)); // horizontal gesture
+  assert.equal(slats.getPropertyValue('--lift'), (-50 * 120 / 100) + 'px');
+  await ui.fire('doorArt:pointerup', pointer(109, 130));
+  assert.equal(ui.posts().length, 0);
+
+  // Moving drag to <=3% issues close; >=97% issues open.
+  await ui.fire('doorArt:pointerdown', pointer(50));
+  await ui.fire('doorArt:pointermove', pointer(170)); // 50% - 125% -> 0%
+  assert.equal(ui.element('statusToast').textContent, '0%');
+  await ui.fire('doorArt:pointerup', pointer(170));
+  assert.equal(ui.posts().at(-1).options.body.get('command'), 'close');
+
+  // Late failure receipt (> 8 s into travel) still displays for 8 s and fades.
+  door = { state:'closed', position_200:0, target_position_200:null, light:false, error:false, age_ms:50 };
+  await ui.poll();
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  await ui.fire('doorArt:pointermove', pointer(109)); // 33%
+  assert.equal(ui.element('statusToast').textContent, '33%');
+  await ui.fire('doorArt:pointerup', pointer(109));
+  door = { ...door, state:'opening', position_200:36, target_position_200:66,
+    command_receipt:{ revision:15, command:'position', state:'direction_observed' } };
+  await ui.expire(500);
+  assert.equal(ui.element('statusToast').textContent, 'Opening → 33% · 18%');
+  nextNow = 13000; // 12 s after send (> 8 s)
+  door = { ...door, state:'stopped', position_200:40, target_position_200:null,
+    command_receipt:{ revision:15, command:'position', state:'expired' } };
+  await ui.expire(500);
+  assert.equal(ui.element('statusToast').textContent, 'Command expired. Execution unconfirmed.');
+  nextNow = 21000; // 8 s after terminal notice shown
+  await ui.poll();
+  assert.equal(ui.element('statusToast').textContent, '');
+
+  // Missing receipt past 3.5 s waitUntil surfaces commandFeedbackMissing.
+  door = { state:'closed', position_200:0, target_position_200:null, light:false, error:false, age_ms:50, command_receipt:null };
+  nextNow = 30000;
+  await ui.poll();
+  await ui.fire('doorArt:pointerdown', pointer(150));
+  await ui.fire('doorArt:pointermove', pointer(109));
+  await ui.fire('doorArt:pointerup', pointer(109));
+  nextNow = 34000;
+  await ui.poll();
+  assert.equal(ui.element('statusToast').textContent, 'No matching feedback for the command.');
+
+  // HTTP 400 Invalid position and 409 command rejected surface clear messages.
+  nextNow = 45000;
+  await ui.poll();
+  for (const [code, expected] of [
+    [400, 'Invalid target position.'],
+    [409, 'Command rejected.']
+  ]) {
+    motionStatus = code;
+    await ui.fire('doorArt:pointerdown', pointer(150));
+    await ui.fire('doorArt:pointermove', pointer(109));
+    await ui.fire('doorArt:pointerup', pointer(109));
+    assert.equal(ui.element('statusToast').textContent, expected);
+  }
 });
 
 test('HTTP 503 backs off periodic polling and recovers on the next window or online event', async () => {

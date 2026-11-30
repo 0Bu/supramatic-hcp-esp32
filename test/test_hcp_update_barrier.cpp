@@ -76,7 +76,7 @@ void closed_feedback() {
     feed({0, 0x10, 0x9d, 0x31, 0, 7, 14, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0});
     wait_until([&] { return read_hcp_observation().counters.broadcasts > previous; });
 }
-void door_feedback(uint16_t state, uint16_t flags = 0) {
+void door_pos_feedback(uint16_t state, uint8_t pos_200, uint16_t flags = 0) {
     const auto previous = read_hcp_observation().counters.broadcasts;
     feed({0,
           0x10,
@@ -88,7 +88,7 @@ void door_feedback(uint16_t state, uint16_t flags = 0) {
           0,
           0,
           0,
-          0,
+          pos_200,
           static_cast<uint8_t>(state >> 8),
           static_cast<uint8_t>(state),
           0,
@@ -101,6 +101,7 @@ void door_feedback(uint16_t state, uint16_t flags = 0) {
           static_cast<uint8_t>(flags)});
     wait_until([&] { return read_hcp_observation().counters.broadcasts > previous; });
 }
+void door_feedback(uint16_t state, uint16_t flags = 0) { door_pos_feedback(state, 0, flags); }
 void advance_clock(uint64_t us) {
     clock_offset.fetch_add(us);
     const auto now = static_cast<uint64_t>(esp_timer_get_time());
@@ -518,6 +519,86 @@ int main() {
     advance_clock(350000);
     status_poll();
     wait_until([&] { return pulses() == before_new_goal + 1; });
+
+    // Percentage position admission: reject > 200, DoorCommand::Position, and stale position;
+    // snap <= 6 to Close and >= 194 to Open; drive Position 66 through TargetObserved;
+    // clear stale door_control on queued revision transition.
+    assert(!submit_door_command(DoorCommand::Position, &revision));
+    assert(!submit_door_position(201, &revision));
+    advance_clock(2500000);
+    closed_feedback();
+    assert(submit_door_position(6, &revision));
+    wait_until([&] { return read_hcp_observation().door_control.revision == revision; });
+    assert(!read_hcp_observation().door_control.has_position &&
+           !read_hcp_observation().door_control.open);
+    assert(read_hcp_observation().door_receipt.command == DoorCommand::Close);
+    assert(submit_door_position(194, &revision));
+    wait_until([&] { return read_hcp_observation().door_control.revision == revision; });
+    assert(!read_hcp_observation().door_control.has_position &&
+           read_hcp_observation().door_control.open);
+    assert(read_hcp_observation().door_receipt.command == DoorCommand::Open);
+
+    // End-to-end bus_worker Position travel: 0x0110 -> TrackPosition -> 0x0140 -> TargetObserved.
+    advance_clock(2500000);
+    door_pos_feedback(0x4000, 0);
+    assert(submit_door_position(66, &revision));
+    wait_until([&] { return read_hcp_observation().door_control.revision == revision; });
+    assert(read_hcp_observation().door_control.pending);
+    assert(read_hcp_observation().door_control.has_position);
+    assert(read_hcp_observation().door_control.target_200 == 66);
+    assert(read_hcp_observation().door_receipt.command == DoorCommand::Position);
+
+    const auto before_pos_start = pulses();
+    advance_clock(350000);
+    status_poll();
+    wait_until([&] { return pulses() == before_pos_start + 1; });
+    assert(actions.back() == 0x0110);
+
+    advance_clock(500000);
+    door_pos_feedback(0x0100, 20);
+    wait_until([&] {
+        return read_hcp_observation().door_receipt.state == DoorReceiptState::DirectionObserved;
+    });
+
+    advance_clock(500000);
+    door_pos_feedback(0x0100, 62);
+    status_poll();
+    wait_until([&] { return pulses() == before_pos_start + 2; });
+    assert(actions.back() == 0x0140);
+
+    advance_clock(300000);
+    door_pos_feedback(0x0000, 66);
+    wait_until([&] {
+        return !read_hcp_observation().door_control.pending &&
+               read_hcp_observation().door_receipt.state == DoorReceiptState::TargetObserved;
+    });
+
+    // Clear stale door_control while a newer queued revision is not yet published.
+    pause_after_now.store(true);
+    wait_until([] { return paused_after_now.load(); });
+    assert(submit_door_position(120, &revision));
+    const auto first_rev = revision;
+    pause_after_now.store(false);
+    wait_until([&] { return read_hcp_observation().door_control.revision == first_rev; });
+    pause_after_now.store(true);
+    wait_until([] { return paused_after_now.load(); });
+    assert(submit_door_target(false, &revision));
+    assert(read_hcp_observation().door_control.pending == false);
+    assert(read_hcp_observation().door_receipt.revision == 0);
+    pause_after_now.store(false);
+    wait_until([&] { return read_hcp_observation().door_control.revision == revision; });
+
+    // Stale position feedback (state fresh, position omitted) rejects submit_door_position.
+    advance_clock(bus_max_age_us + 100'000);
+    feed({0, 0x10, 0x9d, 0x31, 0, 7, 14, 0, 0, 0, 255, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    wait_until([&] {
+        const auto obs = read_hcp_observation();
+        return state_fresh(obs.garage, static_cast<uint64_t>(esp_timer_get_time()),
+                           bus_max_age_us) &&
+               !obs.garage.position_valid;
+    });
+    assert(!submit_door_position(66, &revision));
+
     stopping.store(true);
     events.changed.notify_all();
     worker.join();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Matter commissions station Wi-Fi and remains active with direct OnOff Light
-// (EP 1) and Matter 1.5 Closure GarageDoor (EP 2) endpoints.
+// (EP 1), Matter 1.5 Closure GarageDoor (EP 2), and ClosurePanel (EP 3) endpoints.
 #include "matter_setup.hpp"
 #include "monitoring.hpp"
 #include "matter_store.hpp"
@@ -24,9 +24,12 @@
 #include <esp_matter.h>
 #include <esp_matter_providers.h>
 #include <clusters/closure_control/integration.h>
+#include <clusters/closure_dimension/integration.h>
 #include <data_model_provider/esp_matter_data_model_provider.h>
 #include <app/clusters/closure-control-server/ClosureControlCluster.h>
 #include <app/clusters/closure-control-server/ClosureControlClusterDelegate.h>
+#include <app/clusters/closure-dimension-server/ClosureDimensionCluster.h>
+#include <app/clusters/closure-dimension-server/ClosureDimensionClusterDelegate.h>
 #include <app/server/Server.h>
 #include <app/AttributeAccessInterface.h>
 #include <app/AttributeAccessInterfaceRegistry.h>
@@ -324,18 +327,31 @@ esp_err_t attribute_cb(esp_matter::attribute::callback_type_t type, uint16_t end
 }
 // --- MATTER LIGHT ADAPTER END ---
 
-uint16_t                     closure_endpoint_id{};
-esp_matter::endpoint_t*      closure_endpoint{};
-matter_closure::ClosureState last_closure_state{};
-bool                         closure_state_published{};
-constexpr uint8_t            kNamespaceClosure = 0x44;
-constexpr uint8_t            kTagGarageDoor    = 0x05;
+uint16_t                       closure_endpoint_id{};
+esp_matter::endpoint_t*        closure_endpoint{};
+uint16_t                       closure_panel_endpoint_id{};
+esp_matter::endpoint_t*        closure_panel_endpoint{};
+matter_closure::ClosureState   last_closure_state{};
+matter_closure::DimensionState last_dimension_state{};
+bool                           closure_state_published{};
+bool                           dimension_state_published{};
+constexpr uint8_t              kNamespaceClosure = 0x44;
+constexpr uint8_t              kTagGarageDoor    = 0x05;
 
 chip::app::Clusters::ClosureControl::ClosureControlCluster* closure_cluster() {
+    if (closure_endpoint_id == 0) return nullptr;
     auto* server = esp_matter::data_model::provider::get_instance().registry().Get(
         chip::app::ConcreteClusterPath(closure_endpoint_id,
                                        chip::app::Clusters::ClosureControl::Id));
     return static_cast<chip::app::Clusters::ClosureControl::ClosureControlCluster*>(server);
+}
+
+chip::app::Clusters::ClosureDimension::ClosureDimensionCluster* closure_dimension_cluster() {
+    if (closure_panel_endpoint_id == 0) return nullptr;
+    auto* server = esp_matter::data_model::provider::get_instance().registry().Get(
+        chip::app::ConcreteClusterPath(closure_panel_endpoint_id,
+                                       chip::app::Clusters::ClosureDimension::Id));
+    return static_cast<chip::app::Clusters::ClosureDimension::ClosureDimensionCluster*>(server);
 }
 
 chip::app::Clusters::ClosureControl::CurrentPositionEnum
@@ -435,7 +451,91 @@ public:
     chip::ElapsedS GetWaitingForMotionCountdownTime() override { return 0; }
 } closure_delegate;
 
+class ClosureDimensionDelegate final
+    : public chip::app::Clusters::ClosureDimension::ClosureDimensionClusterDelegate {
+public:
+    chip::Protocols::InteractionModel::Status HandleSetTarget(
+        const chip::Optional<chip::Percent100ths>& position, const chip::Optional<bool>& latch,
+        const chip::Optional<chip::app::Clusters::Globals::ThreeLevelAutoEnum>& speed) override {
+        using chip::Protocols::InteractionModel::Status;
+        const uint16_t target_value = position.HasValue() ? position.Value() : 0U;
+        const auto     result       = matter_closure::evaluate_set_target(
+            position.HasValue(), target_value, latch.HasValue(), speed.HasValue(),
+            read_hcp_observation(), static_cast<uint64_t>(esp_timer_get_time()), fault.load(),
+            ota::busy());
+        switch (result.action) {
+        case matter_closure::CommandAction::AcceptPosition: {
+            uint32_t   revision{};
+            const bool accepted = submit_door_position(result.target_200, &revision);
+            diagnostics::print(
+                "MATTER_DOOR command=position target_200=%u accepted=%u revision=%u\n",
+                static_cast<unsigned>(result.target_200), accepted ? 1U : 0U,
+                static_cast<unsigned>(revision));
+            return accepted ? Status::Success : Status::InvalidInState;
+        }
+        case matter_closure::CommandAction::RejectInvalidCommand:
+            return Status::InvalidCommand;
+        case matter_closure::CommandAction::RejectConstraintError:
+            return Status::ConstraintError;
+        default:
+            diagnostics::print("MATTER_DOOR command=set_target pos=%u accepted=0\n",
+                               static_cast<unsigned>(target_value));
+            return Status::InvalidInState;
+        }
+    }
+
+    chip::Protocols::InteractionModel::Status HandleStep(
+        const chip::app::Clusters::ClosureDimension::StepDirectionEnum&         direction,
+        const uint16_t&                                                         numberOfSteps,
+        const chip::Optional<chip::app::Clusters::Globals::ThreeLevelAutoEnum>& speed) override {
+        using chip::app::Clusters::ClosureDimension::StepDirectionEnum;
+        using chip::Protocols::InteractionModel::Status;
+        const auto*    cluster = closure_dimension_cluster();
+        const uint16_t step_val =
+            cluster ? cluster->GetStepValue() : matter_closure::dimension_resolution_100ths;
+        if (direction != StepDirectionEnum::kIncrease && direction != StepDirectionEnum::kDecrease)
+            return Status::ConstraintError;
+        const bool increase = direction == StepDirectionEnum::kIncrease;
+        const auto result   = matter_closure::evaluate_step(
+            increase, numberOfSteps, step_val, speed.HasValue(), read_hcp_observation(),
+            static_cast<uint64_t>(esp_timer_get_time()), fault.load(), ota::busy());
+        switch (result.action) {
+        case matter_closure::CommandAction::AcceptPosition: {
+            uint32_t   revision{};
+            const bool accepted = submit_door_position(result.target_200, &revision);
+            diagnostics::print("MATTER_DOOR command=step target_200=%u accepted=%u revision=%u\n",
+                               static_cast<unsigned>(result.target_200), accepted ? 1U : 0U,
+                               static_cast<unsigned>(revision));
+            return accepted ? Status::Success : Status::InvalidInState;
+        }
+        case matter_closure::CommandAction::RejectInvalidCommand:
+            return Status::InvalidCommand;
+        case matter_closure::CommandAction::RejectConstraintError:
+            return Status::ConstraintError;
+        default:
+            diagnostics::print("MATTER_DOOR command=step dir=%u steps=%u accepted=0\n",
+                               static_cast<unsigned>(direction),
+                               static_cast<unsigned>(numberOfSteps));
+            return Status::InvalidInState;
+        }
+    }
+} closure_dimension_delegate;
+
 bool create_closure(esp_matter::node_t* node) {
+    auto cleanup = [node]() {
+        if (closure_panel_endpoint) {
+            (void)esp_matter::endpoint::destroy(node, closure_panel_endpoint);
+            closure_panel_endpoint    = nullptr;
+            closure_panel_endpoint_id = 0;
+        }
+        if (closure_endpoint) {
+            (void)esp_matter::endpoint::destroy(node, closure_endpoint);
+            closure_endpoint    = nullptr;
+            closure_endpoint_id = 0;
+        }
+        return false;
+    };
+
     esp_matter::endpoint::closure::config_t closure_config{};
     closure_config.closure_control.feature_flags =
         esp_matter::cluster::closure_control::feature::positioning::get_id();
@@ -448,15 +548,90 @@ bool create_closure(esp_matter::node_t* node) {
                                                                          closure_delegate);
     auto* descriptor =
         esp_matter::cluster::get(closure_endpoint, chip::app::Clusters::Descriptor::Id);
-    if (!descriptor) return false;
-    return esp_matter::cluster::descriptor::feature::tag_list::add(descriptor) == ESP_OK;
+    if (!descriptor ||
+        esp_matter::cluster::descriptor::feature::tag_list::add(descriptor) != ESP_OK)
+        return cleanup();
+
+    esp_matter::endpoint::closure_panel::config_t panel_config{};
+    panel_config.closure_dimension.feature_flags =
+        esp_matter::cluster::closure_dimension::feature::positioning::get_id() |
+        esp_matter::cluster::closure_dimension::feature::translation::get_id();
+    closure_panel_endpoint = esp_matter::endpoint::closure_panel::create(
+        node, &panel_config, esp_matter::ENDPOINT_FLAG_NONE, nullptr);
+    if (!closure_panel_endpoint) return cleanup();
+    auto* dim_cluster =
+        esp_matter::cluster::get(closure_panel_endpoint, chip::app::Clusters::ClosureDimension::Id);
+    if (!dim_cluster) return cleanup();
+    auto* res_attr = esp_matter::attribute::get(
+        dim_cluster, chip::app::Clusters::ClosureDimension::Attributes::Resolution::Id);
+    auto* step_attr = esp_matter::attribute::get(
+        dim_cluster, chip::app::Clusters::ClosureDimension::Attributes::StepValue::Id);
+    auto* dir_attr = esp_matter::attribute::get(
+        dim_cluster, chip::app::Clusters::ClosureDimension::Attributes::TranslationDirection::Id);
+    if (!res_attr || !step_attr || !dir_attr) return cleanup();
+    auto res_val  = esp_matter_uint16(matter_closure::dimension_resolution_100ths);
+    auto step_val = esp_matter_uint16(matter_closure::dimension_resolution_100ths);
+    auto dir_val  = esp_matter_enum8(chip::to_underlying(
+        chip::app::Clusters::ClosureDimension::TranslationDirectionEnum::kDownward));
+    auto set_attr = [](esp_matter::attribute_t* attr, esp_matter_attr_val_t* val) {
+        const esp_err_t err = esp_matter::attribute::set_val(attr, val);
+        return err == ESP_OK || err == ESP_ERR_NOT_FINISHED;
+    };
+    if (!set_attr(res_attr, &res_val) || !set_attr(step_attr, &step_val) ||
+        !set_attr(dir_attr, &dir_val))
+        return cleanup();
+    if (esp_matter::endpoint::set_parent_endpoint(closure_panel_endpoint, closure_endpoint) !=
+        ESP_OK)
+        return cleanup();
+    closure_panel_endpoint_id = esp_matter::endpoint::get_id(closure_panel_endpoint);
+    // esp-matter v1.6 registers the code-driven delegate via MatterClosureDimensionSetDelegate.
+    chip::app::Clusters::ClosureDimension::MatterClosureDimensionSetDelegate(
+        closure_panel_endpoint_id, closure_dimension_delegate);
+    return true;
+}
+
+void report_closure_dimension(const GarageObservation& observation, uint64_t now_us,
+                              bool current_fault, bool current_ota_busy) {
+    if (!closure_panel_endpoint || closure_panel_endpoint_id == 0) return;
+    const auto next =
+        matter_closure::map_dimension_state(observation, now_us, current_fault, current_ota_busy);
+    if (dimension_state_published && next == last_dimension_state) return;
+
+    auto* cluster = closure_dimension_cluster();
+    if (!cluster) return;
+
+    using namespace chip::app::Clusters::ClosureDimension;
+    chip::app::DataModel::Nullable<GenericDimensionStateStruct> current_state;
+    if (next.current_valid) {
+        current_state.SetNonNull(
+            GenericDimensionStateStruct(chip::MakeOptional(chip::app::DataModel::MakeNullable(
+                static_cast<chip::Percent100ths>(next.current_position_100ths)))));
+    }
+
+    chip::app::DataModel::Nullable<GenericDimensionStateStruct> target_state;
+    if (next.target_valid) {
+        target_state.SetNonNull(
+            GenericDimensionStateStruct(chip::MakeOptional(chip::app::DataModel::MakeNullable(
+                static_cast<chip::Percent100ths>(next.target_position_100ths)))));
+    }
+
+    if (cluster->SetCurrentState(current_state) == CHIP_NO_ERROR &&
+        cluster->SetTargetState(target_state) == CHIP_NO_ERROR) {
+        last_dimension_state      = next;
+        dimension_state_published = true;
+    }
 }
 
 void report_closure(intptr_t) {
     if (!closure_endpoint || closure_endpoint_id == 0) return;
-    const auto next = matter_closure::map_state(read_hcp_observation(),
-                                                static_cast<uint64_t>(esp_timer_get_time()),
-                                                fault.load(), ota::busy());
+    const auto observation      = read_hcp_observation();
+    const auto now_us           = static_cast<uint64_t>(esp_timer_get_time());
+    const bool current_fault    = fault.load();
+    const bool current_ota_busy = ota::busy();
+    report_closure_dimension(observation, now_us, current_fault, current_ota_busy);
+
+    const auto next =
+        matter_closure::map_state(observation, now_us, current_fault, current_ota_busy);
     if (closure_state_published && next == last_closure_state) return;
 
     auto* cluster = closure_cluster();
@@ -719,6 +894,7 @@ bool start(bool wifi_configured, bool paired) {
             if (fault) return;
             std::printf("MATTER_LIGHT endpoint=%u type=0x0100\n", light_endpoint_id);
             std::printf("MATTER_DOOR endpoint=%u type=0x0230\n", closure_endpoint_id);
+            std::printf("MATTER_DOOR_PANEL endpoint=%u type=0x0231\n", closure_panel_endpoint_id);
             const auto     mode = static_cast<Mode>(context);
             const unsigned count =
                 static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount());

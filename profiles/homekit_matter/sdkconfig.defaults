@@ -1,11 +1,11 @@
 # Native HAP stays on the same pinned IDF and managed dependency versions.
 CONFIG_SUPRAMATIC_MATTER_SETUP=y
-# The pinned SDK counts root, lamp and closure as dynamic endpoints. Its
-# default 16 also reserves unused per-endpoint cluster state in internal RAM.
-CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT=3
+# The pinned SDK counts root, lamp, closure and closure_panel as dynamic endpoints.
+# Its default 16 also reserves unused per-endpoint cluster state in internal RAM.
+CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT=4
 # The SDK multiplies this by (endpoint slots - root). Keep the previous
-# 15 * 4 = 60 groups per fabric while removing unused endpoint state.
-CONFIG_MAX_GROUPS_PER_FABRIC_PER_ENDPOINT=30
+# 20 * 3 = 60 groups per fabric while removing unused endpoint state.
+CONFIG_MAX_GROUPS_PER_FABRIC_PER_ENDPOINT=20
 CONFIG_WIFI_SCAN_ALL_CHANNEL_MODE=y
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
