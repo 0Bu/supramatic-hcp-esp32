@@ -30,6 +30,7 @@ int64_t                            clock_us{};
 constexpr size_t                   available_heap = 200000;
 size_t                             free_heap{available_heap}, largest_heap{available_heap};
 bool           permission{true}, management{}, fail_creation{}, empty_heap_after_open{};
+bool           stream_floor_after_open{};
 bool           competing_management{}, image_open{}, ota_busy{}, incompatible_image{};
 bool           saw_connection_close{};
 unsigned       creates{}, fetches{}, opens{}, closes{}, writes{}, quiesce_depth{};
@@ -205,8 +206,9 @@ const char* open_image(const Offer& current, StableInput& source) {
     if (incompatible_image) return "update_blocked";
     ++opens;
     image_open = true;
-    if (empty_heap_after_open) {
-        free_heap    = ota::heap_reserve_bytes - 1;
+    if (empty_heap_after_open || stream_floor_after_open) {
+        free_heap    = stream_floor_after_open ? ota::stream_heap_reserve_bytes
+                                               : ota::stream_heap_reserve_bytes - 1;
         largest_heap = ota::largest_block_reserve_bytes;
     }
     source = {&image_open, read_input, close_input};
@@ -324,7 +326,7 @@ int main() {
     run_worker();
     status("error", nonce);
     expect(200, "insufficient_memory");
-    expect_memory_log("install_after_open", ota::heap_reserve_bytes - 1,
+    expect_memory_log("install_after_open", ota::stream_heap_reserve_bytes - 1,
                       ota::largest_block_reserve_bytes);
     assert(opens == 1 && closes == 1 && !image_open && writes == 0 && writer_calls == 0);
     assert(free_heap == available_heap && largest_heap == available_heap);
@@ -399,6 +401,31 @@ int main() {
     assert(opens == 4 && closes == 4 && writes == 2 && delay_calls == 0 && management);
     ota_busy   = false;
     management = false;
+
+    // Pre-open still enforces heap_reserve_bytes while open-stream install admits
+    // stream_heap_reserve_bytes.
+    check_available();
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    free_heap = ota::heap_reserve_bytes - 1;
+    run_worker();
+    status("error", nonce);
+    expect(200, "insufficient_memory");
+    expect_memory_log("install_before_open", ota::heap_reserve_bytes - 1, available_heap);
+    free_heap = available_heap;
+
+    check_available();
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    // Drop free heap to exact stream_heap_reserve_bytes only after open_image() runs.
+    stream_floor_after_open = true;
+    free_heap               = ota::heap_reserve_bytes;
+    largest_heap            = ota::largest_block_reserve_bytes;
+    run_worker();
+    status("submitted", nonce);
+    assert(writes == 3 && closes == 5 && !image_open && !management);
+    stream_floor_after_open = false;
+    free_heap               = available_heap;
+    largest_heap            = available_heap;
 
     std::puts("stable release runtime passed");
 }

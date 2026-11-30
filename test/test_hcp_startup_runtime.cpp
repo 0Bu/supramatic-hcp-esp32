@@ -102,7 +102,7 @@ BaseType_t  xQueuePeek(QueueHandle_t queue, void* value, TickType_t timeout) {
 TaskHandle_t xTaskCreateStaticPinnedToCore(TaskFunction_t callback, const char*, uint32_t stack,
                                            void*, UBaseType_t priority, StackType_t*, StaticTask_t*,
                                            BaseType_t core) {
-    assert(stack == 5120 && priority == 20 && core == 1);
+    assert(stack == 4096 && priority == 20 && core == 1);
     if (create_failure) return nullptr;
     worker = callback;
     if (ota_scenario) goal_queue.full = true; // an unsent goal must be discarded

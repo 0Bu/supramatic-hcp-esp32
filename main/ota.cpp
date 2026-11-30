@@ -240,7 +240,8 @@ bool valid_slot(const esp_partition_t* slot) {
 bool safe_slots(const esp_partition_t* running, const esp_partition_t* next) {
     return valid_slot(running) && valid_slot(next) && !same_slot(running, next);
 }
-const char* admission_block(bool allow_transient_management = false) {
+const char* admission_block(bool     allow_transient_management = false,
+                            uint32_t min_free                   = heap_reserve_bytes) {
 #ifdef SUPRAMATIC_HCP_ULP
     uint8_t target[32]{};
     if (ulp_update::cancelled_target(target)) return "boot_selection_recovery_required";
@@ -259,7 +260,8 @@ const char* admission_block(bool allow_transient_management = false) {
 #endif
     const auto h   = health_copy();
     const auto bus = read_hcp_observation();
-    if (!healthy(h, bus, static_cast<uint64_t>(esp_timer_get_time()))) return "update_health";
+    if (!healthy(h, bus, static_cast<uint64_t>(esp_timer_get_time()), min_free))
+        return "update_health";
     return nullptr;
 }
 #ifdef SUPRAMATIC_HCP_ULP
@@ -686,6 +688,28 @@ int send_status(httpd_req_t* req) {
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
 }
+namespace {
+bool acquire_management_for_probe(unsigned target_activity = 1) {
+    for (unsigned attempt = 0;; ++attempt) {
+        if (pending.load() || reboot_at.load() || busy()) return false;
+        unsigned idle = 0;
+        if (activity.compare_exchange_strong(idle, target_activity)) return true;
+        if (idle != 1 || attempt >= 25) return false;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+struct ProbeManagementGuard {
+    bool locked;
+    explicit ProbeManagementGuard(unsigned target = 1)
+        : locked(acquire_management_for_probe(target)) {}
+    ~ProbeManagementGuard() {
+        if (locked) end_management();
+    }
+    explicit operator bool() const { return locked; }
+    ProbeManagementGuard(const ProbeManagementGuard&)            = delete;
+    ProbeManagementGuard& operator=(const ProbeManagementGuard&) = delete;
+};
+} // namespace
 #ifdef SUPRAMATIC_HCP_ULP
 int recover_boot_selection(httpd_req_t* req, const char* session, Authorized authorized) {
     if (!authorized(session)) return respond(req, 403, "Invalid update session");
@@ -700,7 +724,7 @@ int recover_boot_selection(httpd_req_t* req, const char* session, Authorized aut
     uint8_t target[32]{};
     if (phase.load() != Phase::Fault || !ulp_update::cancelled_target(target))
         return respond(req, 409, "No cancelled boot selection to reconcile");
-    const ManagementGuard guard(true);
+    const ProbeManagementGuard guard;
     if (!guard) return respond(req, 409, "update_busy");
     const auto before = read_hcp_observation();
     const auto crc    = before.counters.crc_errors;
@@ -738,7 +762,7 @@ int probe_ulp_restart(httpd_req_t* req, const char* session, Authorized authoriz
     }
     if (!nonce || !version(esp_app_get_description()->version).valid)
         return respond(req, 400, "Nonzero nonce and valid firmware version required");
-    if (!boot_ok.load() || busy() || !try_management())
+    if (!boot_ok.load() || busy() || !acquire_management_for_probe())
         return respond(req, 409, "Update or management busy");
     const auto before   = read_hcp_observation();
     const auto count    = before.counters.crc_errors;
@@ -815,9 +839,9 @@ int probe_ulp_flash(httpd_req_t* req, const char* session, Authorized authorized
     if (!nonce || !version(esp_app_get_description()->version).valid)
         return respond(req, 400, "Nonzero nonce and valid firmware version required");
     if (!boot_ok.load() || busy() ||
-        !ulp::restart_valid(previous_restart, esp_app_get_description()->app_elf_sha256) ||
-        !try_management())
+        !ulp::restart_valid(previous_restart, esp_app_get_description()->app_elf_sha256))
         return respond(req, 409, "Confirmed same-image restart required");
+    if (!acquire_management_for_probe()) return respond(req, 409, "Update or management busy");
     const bool recover  = same("RECOVER", confirmation);
     bool       admitted = acquire_update_inhibit();
     const auto o        = read_hcp_observation();
@@ -857,9 +881,7 @@ int probe_hcp_pause(httpd_req_t* req, const char* session, Authorized authorized
         !same("development", mode) || !version(esp_app_get_description()->version).valid)
         return respond(req, 400,
                        "Empty development pause probe with explicit confirmation required");
-    unsigned idle = 0;
-    if (!activity.compare_exchange_strong(idle, 2))
-        return respond(req, 409, "Management or update busy");
+    if (!acquire_management_for_probe(2)) return respond(req, 409, "Management or update busy");
     hcp::PauseReport report{};
     const bool       inhibited = acquire_update_inhibit();
     const bool       confirmed =
@@ -1006,7 +1028,8 @@ struct Sha256Guard {
     if (st.offer && (field(prefix + 0x30, 32) != st.offered_version ||
                      std::memcmp(prefix + 0xb0, st.offer->elf.data(), st.offer->elf.size()) != 0))
         return st.fail("Application identity differs from the confirmed offer");
-    if (st.offer && !healthy(health_copy(), read_hcp_observation(), esp_timer_get_time()))
+    if (st.offer && !healthy(health_copy(), read_hcp_observation(), esp_timer_get_time(),
+                             stream_heap_reserve_bytes))
         return st.fail("update_health", 503);
 #ifdef SUPRAMATIC_HCP_ULP
     // Separate retained-owner proof: no drive pause acknowledgement is invented.
@@ -1023,15 +1046,15 @@ struct Sha256Guard {
     phase.store(Phase::Receiving);
     note("bus guard confirmed; receiving signed application");
 
-    constexpr unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    constexpr unsigned caps            = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const uint32_t     upload_min_free = st.offer ? stream_heap_reserve_bytes : heap_reserve_bytes;
     for (unsigned attempt = 0; attempt < 15; ++attempt) {
         if (!st.allowed()) return st.fail(st.receive_error, 409);
         const auto free_bytes = static_cast<uint32_t>(heap_caps_get_free_size(caps));
         const auto largest    = static_cast<uint32_t>(heap_caps_get_largest_free_block(caps));
         update_op_min(op_min_free, free_bytes);
         update_op_min(op_min_largest, largest);
-        if (headroom_ok(free_bytes, largest, heap_reserve_bytes, largest_block_reserve_bytes))
-            break;
+        if (headroom_ok(free_bytes, largest, upload_min_free, largest_block_reserve_bytes)) break;
         if (attempt == 14) return st.fail("Insufficient internal heap for firmware upload", 503);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -1084,7 +1107,8 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
     if (length < 8192 || length > slot_bytes) return {413, "Application does not fit OTA slot"};
     if (legacy && !bench_quiet(read_hcp_observation()))
         return {409, "Legacy bench client requires disconnected HCP; reload the UI"};
-    if (const auto* blocked = admission_block(true))
+    if (const auto* blocked =
+            admission_block(true, offer ? stream_heap_reserve_bytes : heap_reserve_bytes))
         return {same(blocked, "update_health") ? 503 : 409, blocked};
     const auto* running = esp_ota_get_running_partition();
     const auto* next    = esp_ota_get_next_update_partition(nullptr);

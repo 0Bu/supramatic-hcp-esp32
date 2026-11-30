@@ -42,6 +42,9 @@ struct Heap {
     bool   sufficient(uint32_t extra = 0) const {
         return free >= heap_reserve_bytes + extra && largest >= largest_block_reserve_bytes;
     }
+    bool sufficient_stream() const {
+        return free >= stream_heap_reserve_bytes && largest >= largest_block_reserve_bytes;
+    }
 };
 Heap sample_heap() {
     return {heap_caps_get_free_size(memory_caps), heap_caps_get_largest_free_block(memory_caps)};
@@ -160,7 +163,7 @@ void install_worker(const Job& job) {
         return;
     }
     const auto heap = sample_heap();
-    if (!heap.sufficient()) {
+    if (!heap.sufficient_stream()) {
         source.close(source.context);
         finish(Phase::Error, job.nonce, {}, memory_refused("install_after_open", heap));
         return;
