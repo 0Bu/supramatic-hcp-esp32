@@ -6,6 +6,7 @@
 using namespace supramatic;
 using namespace supramatic::ota;
 static_assert(supramatic::ota::heap_reserve_bytes == 96000, "reserve regression");
+static_assert(supramatic::ota::stream_heap_reserve_bytes == 96000, "stream reserve regression");
 static_assert(supramatic::ota::largest_block_reserve_bytes == 64000, "reserve regression");
 int main() {
     TransferBudget transfer{1000, 1000};
@@ -133,6 +134,30 @@ int main() {
         if (bad == 2) b.stack_free_bytes = 1023;
         const uint32_t expected[] = {HcpUnavailable, HcpStale, HcpStackReserve};
         assert(health_issues(health, b, 1000000) == expected[bad]);
+    }
+    // Custom streaming floor lowers only the free-heap threshold, never largest-block or non-heap
+    // faults.
+    {
+        auto h             = health;
+        h.free_internal    = 45000;
+        h.largest_internal = largest_block_reserve_bytes;
+        assert(!healthy(h, bus, 1000000));
+        assert(healthy(h, bus, 1000000, 32000));
+        h.free_internal = 31999;
+        assert(health_issues(h, bus, 1000000, 32000) == HeapReserve);
+        h.free_internal    = 45000;
+        h.largest_internal = largest_block_reserve_bytes - 1;
+        assert(health_issues(h, bus, 1000000, 32000) == LargestBlockReserve);
+        h.largest_internal = largest_block_reserve_bytes;
+        h.connected        = false;
+        assert(health_issues(h, bus, 1000000, 32000) == WifiUnavailable);
+        h.connected  = true;
+        h.sampled_ms = 0;
+        assert(health_issues(h, bus, 1000000, 32000) == OwnerStale);
+        h.sampled_ms       = 1000;
+        auto b             = bus;
+        b.stack_free_bytes = 1023;
+        assert(health_issues(h, b, 1000000, 32000) == HcpStackReserve);
     }
     // A sample earlier within the same millisecond is fresh, never in the future.
     bus.published_us = 1000500;

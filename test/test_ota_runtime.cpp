@@ -547,6 +547,44 @@ int main() {
     }
     std::puts("ULP product restart: auth, explicit mode/nonce, moving/stale/fault refusals, "
               "positive drain, cancellation and ELF-bound receipt passed");
+    {
+        auto setup_restart_probe = [&] {
+            reset();
+            observation.garage.bus_seen = observation.garage.state_valid = true;
+            observation.garage.actuator_error_valid                      = true;
+            observation.garage.state                                     = DoorState::Closed;
+            observation.garage.last_bus_us           = observation.garage.last_state_us =
+                observation.garage.last_error_us     = clock_ms * 1000;
+            observation.counters.status_polls        = 1;
+            observation.transport.ulp                = {true, true, 7, 1, 322};
+            observation.transport.ulp.control_epoch  = 1;
+            observation.transport.ulp.last_status_us = clock_ms * 1000;
+            headers["X-Confirm-ULP-Restart"]         = "RESTART";
+            headers["X-ULP-Mode"]                    = "development";
+            headers["X-ULP-Nonce"]                   = "12345678";
+        };
+        setup_restart_probe();
+        assert(ota::try_management());
+        httpd_req_t request{};
+        ota::probe_ulp_restart(&request, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 409 && delay_calls == 25 && ota::ulp_restart_at.load() == 0);
+        ota::end_management();
+
+        setup_restart_probe();
+        assert(ota::try_management());
+        release_management_after_delays = 3;
+        ota::probe_ulp_restart(&request, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 202 && release_management_after_delays == 0 &&
+               ota::ulp_restart_at.load() != 0);
+        ota::ulp_restart_at.store(0);
+        ota::end_management();
+
+        setup_restart_probe();
+        ota::activity.store(3);
+        ota::probe_ulp_restart(&request, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 409 && delay_calls == 0 && ota::ulp_restart_at.load() == 0);
+        ota::activity.store(0);
+    }
     for (unsigned scenario = 0; scenario < 13; ++scenario) {
         reset();
         observation.garage.bus_seen = observation.garage.state_valid = true;
@@ -596,6 +634,48 @@ int main() {
     }
     std::puts("ULP flash request: auth/mode/nonce/body, exact restart receipt, stale/moving/fault "
               "refusals, inhibit and single-use queue passed");
+    {
+        auto setup_flash_probe = [&] {
+            reset();
+            observation.garage.bus_seen = observation.garage.state_valid = true;
+            observation.garage.actuator_error_valid                      = true;
+            observation.garage.state                                     = DoorState::Closed;
+            observation.garage.last_bus_us           = observation.garage.last_state_us =
+                observation.garage.last_error_us     = clock_ms * 1000;
+            observation.counters.status_polls        = 1;
+            observation.transport.ulp                = {true, true, 7, 1, 322};
+            observation.transport.ulp.control_epoch  = 1;
+            observation.transport.ulp.last_status_us = clock_ms * 1000;
+            ota::previous_restart                    = {0x55525031, 9, 7, {}, 0};
+            std::memcpy(ota::previous_restart.elf, description.app_elf_sha256, 32);
+            ota::previous_restart.check    = ulp::restart_check(ota::previous_restart);
+            headers["X-Confirm-ULP-Flash"] = "FLASH";
+            headers["X-ULP-Mode"]          = "development";
+            headers["X-ULP-Nonce"]         = "10203040";
+        };
+        setup_flash_probe();
+        assert(ota::try_management());
+        httpd_req_t request{};
+        ota::probe_ulp_flash(&request, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 409 && delay_calls == 25 && flash_probe::queued == 0);
+        ota::end_management();
+
+        setup_flash_probe();
+        assert(ota::try_management());
+        release_management_after_delays = 3;
+        ota::probe_ulp_flash(&request, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 202 && release_management_after_delays == 0 &&
+               flash_probe::queued == 1);
+        flash_probe::outcome = 1;
+        ota::poll();
+        ota::end_management();
+
+        setup_flash_probe();
+        ota::activity.store(3);
+        ota::probe_ulp_flash(&request, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 409 && delay_calls == 0 && flash_probe::queued == 0);
+        ota::activity.store(0);
+    }
 #include "ulp_ota_cases.hpp"
 #else
     reset();
@@ -646,6 +726,34 @@ int main() {
             assert(upload() == ESP_FAIL && http_status == 409 && begins == 0);
             assert(pause_requests == 2); // A successful probe cannot authorize a subsequent upload.
         }
+    }
+    // Probe management contention retries transient owner activity=1 and rejects persistent or
+    // active OTA.
+    {
+        reset();
+        httpd_req_t probe{};
+        headers["X-OTA-Mode"]          = "development";
+        headers["X-Confirm-HCP-Pause"] = "PROBE";
+        assert(ota::try_management());
+        ota::probe_hcp_pause(&probe, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 409 && delay_calls == 25 && pause_requests == 0);
+        ota::end_management();
+
+        reset();
+        headers["X-OTA-Mode"]          = "development";
+        headers["X-Confirm-HCP-Pause"] = "PROBE";
+        assert(ota::try_management());
+        release_management_after_delays = 3;
+        ota::probe_hcp_pause(&probe, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 200 && release_management_after_delays == 0 && pause_requests == 1);
+
+        reset();
+        headers["X-OTA-Mode"]          = "development";
+        headers["X-Confirm-HCP-Pause"] = "PROBE";
+        ota::activity.store(3);
+        ota::probe_hcp_pause(&probe, std::string(32, 'a').c_str(), authorized);
+        assert(http_status == 409 && delay_calls == 0 && pause_requests == 0);
+        ota::activity.store(0);
     }
     reset();
     barrier_ok = false;
@@ -736,7 +844,8 @@ int main() {
     for (uint64_t t = 1250; t <= 31000; t += 250) {
         clock_ms                 = t;
         observation.published_us = t * 1000;
-        ota::publish_health({clock_ms, true, true, false, false, 110000, 61440, 8000});
+        ota::publish_health({clock_ms, true, true, false, false, 110000,
+                             ota::largest_block_reserve_bytes - 2560, 8000});
         ota::poll();
     }
     assert(confirmations == 0 && ota::pending.load());

@@ -209,6 +209,38 @@ assert(!stable_transfer(busy_source, signed_offer()));
 assert(busy_source.closes == 1 && busy_source.reads == 0 && begins == 0);
 ota::end_management();
 
+// Stable HTTPS streams account for mbedTLS dynamic RX buffer overhead using
+// stream_heap_reserve_bytes.
+prepare_stable();
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                     ota::largest_block_reserve_bytes, 8000});
+fake_free_internal    = ota::stream_heap_reserve_bytes;
+fake_largest_internal = ota::largest_block_reserve_bytes;
+StableSource stream_floor_ok;
+assert(stable_transfer(stream_floor_ok, signed_offer()));
+assert(stream_floor_ok.closes == 1 && begins == 1 && ends == 1);
+
+prepare_stable();
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes - 1,
+                     ota::largest_block_reserve_bytes, 8000});
+StableSource stream_health_low;
+const auto   health_offer = signed_offer();
+const auto   health_res =
+    ota::transfer(stream_health_low.input(), health_offer.size, ota::UploadMode::Development,
+                  0x12345678, stable_session.c_str(), authorized, &health_offer);
+assert(health_res.status == 503 && std::strcmp(health_res.message, "update_health") == 0);
+assert(stream_health_low.closes == 1 && begins == 0 && !barrier_held);
+
+prepare_stable();
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                     ota::largest_block_reserve_bytes, 8000});
+fake_free_internal    = ota::stream_heap_reserve_bytes - 1;
+fake_largest_internal = ota::largest_block_reserve_bytes;
+StableSource stream_live_low;
+assert(!stable_transfer(stream_live_low, signed_offer()));
+assert(stream_live_low.closes == 1 && begins == 0 &&
+       std::strcmp(ota::message, "Insufficient internal heap for firmware upload") == 0);
+
 prepare_stable();
 StableSource eof_source;
 eof_source.first_result = 0;

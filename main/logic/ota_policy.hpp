@@ -175,10 +175,15 @@ enum HealthIssue : uint32_t {
 // HAP coexistence leaves ~80-85 KiB free internal heap and a 31,744-byte largest block in steady
 // state, which is proven sufficient for streaming OTA and RSA-3072 verification.
 #if defined(CONFIG_SUPRAMATIC_MATTER_SETUP) || defined(SUPRAMATIC_PROFILE_HOMEKIT_MATTER)
-inline constexpr uint32_t heap_reserve_bytes          = 48000;
+inline constexpr uint32_t heap_reserve_bytes = 48000;
+// Once an HTTPS release stream is open, mbedTLS holds a 16 KiB dynamic RX record
+// buffer (~16.7 KiB) until the record drains; keep a 32 KiB streaming floor above
+// the 24 KiB post-close RSA verification floor without double-counting that buffer.
+inline constexpr uint32_t stream_heap_reserve_bytes   = 32000;
 inline constexpr uint32_t largest_block_reserve_bytes = 16000;
 #else
 inline constexpr uint32_t heap_reserve_bytes          = 96000;
+inline constexpr uint32_t stream_heap_reserve_bytes   = 96000;
 inline constexpr uint32_t largest_block_reserve_bytes = 64000;
 #endif
 inline constexpr uint32_t validation_heap_reserve_bytes  = 24000;
@@ -233,7 +238,9 @@ inline bool http_route_allowed_during_transfer(std::string_view uri, bool is_pos
            uri == "/debug/ulp/flash" || uri == "/debug/ulp/migration";
 }
 
-inline uint32_t health_issues(const Health& h, const GarageObservation& bus, uint64_t now_us) {
+inline uint32_t health_issues(const Health& h, const GarageObservation& bus, uint64_t now_us,
+                              uint32_t min_free    = heap_reserve_bytes,
+                              uint32_t min_largest = largest_block_reserve_bytes) {
     const auto now = now_us / 1000;
     uint32_t   issues{};
     if (!h.connected) issues |= WifiUnavailable;
@@ -241,8 +248,8 @@ inline uint32_t health_issues(const Health& h, const GarageObservation& bus, uin
     if (h.storage_fault) issues |= StorageFault;
     if (h.wifi_pending) issues |= WifiTrial;
     if (now < h.sampled_ms || now - h.sampled_ms > 500) issues |= OwnerStale;
-    if (h.free_internal < heap_reserve_bytes) issues |= HeapReserve;
-    if (h.largest_internal < largest_block_reserve_bytes) issues |= LargestBlockReserve;
+    if (h.free_internal < min_free) issues |= HeapReserve;
+    if (h.largest_internal < min_largest) issues |= LargestBlockReserve;
     if (h.owner_stack < 4096) issues |= OwnerStackReserve;
     if (!bus.responder_ready) issues |= HcpUnavailable;
     if (!observation_fresh(true, bus.published_us, now_us, bus_worker_max_age_us))
@@ -250,8 +257,10 @@ inline uint32_t health_issues(const Health& h, const GarageObservation& bus, uin
     if (bus.stack_free_bytes < 1024) issues |= HcpStackReserve;
     return issues;
 }
-inline bool healthy(const Health& h, const GarageObservation& bus, uint64_t now_us) {
-    return health_issues(h, bus, now_us) == 0;
+inline bool healthy(const Health& h, const GarageObservation& bus, uint64_t now_us,
+                    uint32_t min_free    = heap_reserve_bytes,
+                    uint32_t min_largest = largest_block_reserve_bytes) {
+    return health_issues(h, bus, now_us, min_free, min_largest) == 0;
 }
 // A live-drive update must retain valid traffic and reply progress, not just a task heartbeat.
 struct ProtocolWatch {

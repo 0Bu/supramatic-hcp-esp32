@@ -36,8 +36,8 @@ constexpr auto port = static_cast<uart_port_t>(board::uart_number);
 // sole owner. Keep its ordinary 1024-byte safety reserve during those calls.
 constexpr uint32_t task_stack_bytes = 8192;
 #else
-// Keep >=1024 B free stack reserve including closed-loop target/receipt state.
-constexpr uint32_t task_stack_bytes = 5120;
+// Singleton worker state lives in static storage so 4096 B keeps >1024 B reserve.
+constexpr uint32_t task_stack_bytes = 4096;
 #endif
 StaticTask_t  task_storage;
 StackType_t   task_stack[task_stack_bytes / sizeof(StackType_t)];

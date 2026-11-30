@@ -16,10 +16,21 @@ if [ "${SUPRAMATIC_SANITIZERS:-0}" = 1 ]; then flags+=(-fsanitize=address,undefi
     -I"$root/main" -I"$root/test/fakes" "$root/test/test_ota_runtime.cpp" -o "$work/ulp-runtime"
 "$work/ulp-runtime"
 
+"${CXX:-c++}" "${flags[@]}" -DSUPRAMATIC_PROFILE_HOMEKIT_MATTER=1 -DSUPRAMATIC_HCP_ULP=1 \
+    -DSUPRAMATIC_STABLE_OTA=1 -I"$root/test/ulp_fakes" -I"$root/main" -I"$root/test/fakes" \
+    "$root/test/test_ota_runtime.cpp" -o "$work/ulp-runtime-matter"
+"$work/ulp-runtime-matter"
+
 "${CXX:-c++}" "${flags[@]}" -DSUPRAMATIC_HCP_ULP=1 -DSUPRAMATIC_STABLE_OTA=1 -I"$root/test/ulp_fakes" \
     -I"$root/main" -I"$root/test/fakes" "$root/main/ota_release.cpp" \
     "$root/test/test_stable_release_runtime.cpp" -o "$work/release-runtime"
 "$work/release-runtime"
+
+"${CXX:-c++}" "${flags[@]}" -DSUPRAMATIC_PROFILE_HOMEKIT_MATTER=1 -DSUPRAMATIC_HCP_ULP=1 \
+    -DSUPRAMATIC_STABLE_OTA=1 -I"$root/test/ulp_fakes" -I"$root/main" -I"$root/test/fakes" \
+    "$root/main/ota_release.cpp" "$root/test/test_stable_release_runtime.cpp" \
+    -o "$work/release-runtime-matter"
+"$work/release-runtime-matter"
 
 # Real product flash backend against strict address/failure adapters.
 "${CXX:-c++}" "${flags[@]}" -I"$root/test/ulp_fakes" -I"$root/main" -I"$root/test/fakes" \
