@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<base href="versions/0.7.61/installer/">
+<base href="versions/0.7.69/installer/">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install supramatic-hcp-esp32</title>
@@ -169,8 +169,7 @@ button:disabled { cursor:default; opacity:.5; }
       <pre class="installer-monitor-output" id="serial-monitor-output" role="log"></pre>
     </section>
   </section>
-  <p class="installer-footer"><a href="./LICENSE">AGPL-3.0</a>
-    <span id="installer-source" hidden>· <a href="../source.tar.gz">Source code</a></span></p>
+  <p class="installer-footer"><a href="./LICENSE">AGPL-3.0</a></p>
 </main>
 
 <script type="module">
@@ -178,7 +177,6 @@ button:disabled { cursor:default; opacity:.5; }
   import { attachWebInstaller } from "./web-installer.mjs";
   import { attachSetupCard } from "./setup-card.mjs";
   const root = document.getElementById("web-installer");
-  document.getElementById("installer-source").hidden = root.dataset.installMode !== "public";
   const logo = root.querySelector(".installer-logo");
   new ResizeObserver(([entry]) => {
     const size = `${entry.contentRect.height}px`;
