@@ -20,7 +20,6 @@ Use this workflow **only** when the user explicitly requests a local signed OTA 
 1. Check live device readiness first (`GET /ota/status` and ULP transport state) or run `--check` once the bundle is built.
 2. Build the `homekit_matter` ULP firmware using the pinned Matter SDK container:
    `scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter`
-   (For a UART-only development build, omit `--transport ulp` and `--build-dir build/homekit_matter_ulp`.)
 3. Sign to a fresh output directory (pass key by path only, unchained):
    `scripts/sign-ota.sh "$SUPRAMATIC_OTA_KEY" dist/ota/<unique-build> --profile homekit_matter --build-dir build/homekit_matter_ulp`
 4. Verify the signed bundle inside the pinned SDK container:

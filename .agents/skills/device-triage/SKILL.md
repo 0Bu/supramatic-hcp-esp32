@@ -18,7 +18,7 @@ Diagnose a reachable `supramatic-hcp-esp32` board without modifying firmware, NV
    - `tools/call` `get_syslog_status` — collector IP/port, active state, sent/dropped packets, socket errors.
    - `tools/call` `get_diagnostics` — system info, heap/stack minima, HCP bus counters, UART/ULP `transport` stats, crash dump (`crash.build_match`), and redacted RAM log window.
 3. Read-only HTTP diagnostics for fields outside MCP:
-   - `GET http://<host>/status` for Wi-Fi RSSI, IP/lease, reconnect counters, `door_revision`, and `command_receipt`.
+   - `GET http://<host>/status` for Wi-Fi RSSI, IP/lease, reconnect counters, `door.command_receipt`, and `door.light_revision` (`POST /motion` also returns top-level `door_revision`).
    - `GET http://<host>/ota/status` and `GET http://<host>/debug/ulp*` for ULP qualification and flash probe status.
 4. If syslog forwarding to a local collector (such as VictoriaLogs via `mcp-logs`) is configured and available, cross-check earlier boots, crashes, Wi-Fi reconnects, `MEMORY_STAGE`, `BOOT_HEAP`, and `HCP_CMD` events.
 5. Report facts with exact sources and timestamps; never claim absent evidence or trigger `POST /motion`.
