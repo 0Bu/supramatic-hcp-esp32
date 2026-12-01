@@ -1,0 +1,44 @@
+{
+  "safety-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../tools/agent-hooks/agent_hook.py pre-tool-guards",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "pr-gates": {
+    "PreToolUse": [
+      {
+        "matcher": "^run_command$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../tools/agent-hooks/agent_hook.py pr-gates",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
+  "cpp-format": {
+    "PostToolUse": [
+      {
+        "matcher": "^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../tools/agent-hooks/agent_hook.py post-format",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
