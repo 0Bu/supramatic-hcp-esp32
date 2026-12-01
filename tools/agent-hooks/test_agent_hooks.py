@@ -106,6 +106,8 @@ class AgentHooksTest(unittest.TestCase):
         denied = (
             "scripts/sign-ota.sh /abs/key.pem dist/ota/t && cat /abs/key.pem",
             "scripts/sign-ota.sh /abs/key.pem dist/ota/t & cat /abs/key.pem",
+            "scripts/deploy-ota.py http://192.0.2.10 dist/ota/t && echo ok",
+            "echo ok && ./scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "/tmp/evil/scripts/sign-ota.sh /abs/key.pem dist/ota/t",
             "/tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "python3 /tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",

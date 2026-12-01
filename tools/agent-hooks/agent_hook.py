@@ -199,7 +199,10 @@ def is_unchained_deploy_ota(cmd: str, cwd: Path, repo_root: Path) -> bool:
 def _is_script_invocation(cmd: str, script_name: str) -> bool:
     tokens = _tokens_for_single_command(cmd)
     if tokens is None:
-        return bool(re.search(rf"(?:^|[;&|\s'\"/]){re.escape(script_name)}\b", cmd) and EXECUTOR_PREFIX_RE.search(cmd))
+        escaped = re.escape(script_name)
+        if re.search(rf"(?:^|[;&|(\n\r])\s*(?:[^\s'\";&|]+/)?{escaped}(?:\s|$)", cmd):
+            return True
+        return bool(re.search(rf"(?:^|[;&|\s'\"/]){escaped}\b", cmd) and EXECUTOR_PREFIX_RE.search(cmd))
     stripped = _strip_env_prefix(tokens)
     if not stripped:
         return False
