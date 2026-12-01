@@ -191,6 +191,7 @@ int main(int argc, char** argv) {
     sdk_log("I (100) wifi: station password=must-not-appear\n");
     sdk_log("I (100) wifi: message containing ) homekit: must-not-appear\n");
     sdk_log("E (100) homekit: safe error %d\n", 42);
+    sdk_log("E (101) matter: State persistence failed; no erase or restart\n");
     sample_owner_stack();
     now_us += 700'000;
     httpd_req_t            request;
@@ -206,6 +207,7 @@ int main(int argc, char** argv) {
                headers["X-Content-Type-Options"] == "nosniff");
         assert(response.find("must-not-appear") == std::string::npos);
         assert(response.find("safe error 42") != std::string::npos);
+        assert(response.find("matter: State persistence failed") != std::string::npos);
         assert(response.find("{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"content\":[{\"type\":"
                              "\"text\",\"text\":\"{\\\"schema\\\":1") != std::string::npos);
         assert(response.find("\"}],\"isError\":false}}") != std::string::npos);

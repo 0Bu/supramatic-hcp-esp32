@@ -10,13 +10,22 @@ references in `dependencies.lock.json` (ESP HomeKit SDK), `esp-idf-toolchain.txt
 (ESP Component Registry).
 
 ```sh
+scripts/check-local.sh
+```
+
+Individual gates:
+
+```sh
 python3 scripts/fetch-components.py
 scripts/run-contract-tests.sh
 CLANG_FORMAT=clang-format-18 scripts/run-format-check.sh
 scripts/run-mock-tests.sh
 scripts/run-runtime-integration-tests.sh
 scripts/idf-docker.sh scripts/run-sanitizer-tests.sh
+tools/agent-hooks/selftest.sh
 ```
+
+Pull requests verify SHA-bound verification/review records and metadata in `pr-policy.yml` (`gates`) without re-running heavy CI compilation; full CI gates run on `push` to `main` and `workflow_dispatch`. See [Agent setup](AGENT_SETUP.md).
 
 Run SDK builds sequentially because they share the component manager directory.
 UART is the default. `homekit_matter` is the product profile. `bus_only` and

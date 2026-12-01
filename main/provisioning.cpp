@@ -869,7 +869,7 @@ esp_err_t handle(httpd_req_t* req) {
                     return error(req, 400, "Invalid position");
                 uint32_t revision{};
                 if (!submit_door_position(static_cast<uint8_t>(pct * 2U), &revision))
-                    return error(req, 409, "Befehl abgelehnt");
+                    return error(req, 409, "Command rejected");
                 char body[64]{};
                 std::snprintf(body, sizeof(body), "{\"ok\":true,\"door_revision\":%u}",
                               static_cast<unsigned>(revision));
@@ -884,7 +884,7 @@ esp_err_t handle(httpd_req_t* req) {
                     return error(req, 400, "Unexpected fields");
                 uint32_t revision{};
                 if (!submit_door_command(door_command, &revision))
-                    return error(req, 409, "Befehl abgelehnt");
+                    return error(req, 409, "Command rejected");
                 char body[64]{};
                 std::snprintf(body, sizeof(body), "{\"ok\":true,\"door_revision\":%u}",
                               static_cast<unsigned>(revision));
@@ -898,7 +898,7 @@ esp_err_t handle(httpd_req_t* req) {
                     cmd_view == "light"
                         ? toggle_light_command(&revision)
                         : submit_light_command(cmd_view == "light_on", 0, &revision);
-                if (!accepted) return error(req, 409, "Befehl abgelehnt");
+                if (!accepted) return error(req, 409, "Command rejected");
                 char body[96]{};
                 std::snprintf(body, sizeof(body), "{\"ok\":true,\"light_revision\":\"%llu\"}",
                               static_cast<unsigned long long>(revision));

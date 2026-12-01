@@ -674,6 +674,38 @@ void test_mcp() {
         CHECK(build_door_state_text(buf, sizeof(buf), obs, 1000) > 0);
         CHECK(std::strstr(buf, "\"door_state\":\"closed\"") != nullptr);
     }
+    {
+        // UTF-16 surrogate pair decodes cleanly to 4-byte UTF-8 and round-trips through emit_id
+        const char msg[] =
+            "{\"jsonrpc\":\"2.0\",\"id\":\"req-\\uD83D\\uDE00\",\"method\":\"ping\"}";
+        const auto req = parse_request(msg, sizeof(msg) - 1);
+        CHECK(req.status == RequestStatus::Valid);
+        CHECK(req.method == McpMethod::Ping);
+        char out[128]{};
+        CHECK(build_ping_result(out, sizeof(out), req.id) > 0);
+        CHECK(json::json_syntax_valid(out, std::strlen(out)));
+        CHECK(std::strstr(out, "req-\xf0\x9f\x98\x80") != nullptr);
+
+        // Lone high/low surrogates must be rejected
+        const char bad_hi[] = "{\"jsonrpc\":\"2.0\",\"id\":\"bad-\\uD83D\",\"method\":\"ping\"}";
+        CHECK(parse_request(bad_hi, sizeof(bad_hi) - 1).status == RequestStatus::ParseError);
+        const char bad_lo[] = "{\"jsonrpc\":\"2.0\",\"id\":\"bad-\\uDE00\",\"method\":\"ping\"}";
+        CHECK(parse_request(bad_lo, sizeof(bad_lo) - 1).status == RequestStatus::ParseError);
+    }
+    {
+        // Stale state must emit "raw_state":null alongside "door_state":"unknown"
+        char              buf[256]{};
+        GarageObservation obs{};
+        obs.responder_ready = obs.garage.bus_seen = true;
+        obs.garage.state_valid                    = true;
+        obs.garage.state                          = DoorState::Closed;
+        obs.garage.raw_state                      = 0x4000;
+        obs.published_us = obs.garage.last_bus_us = 10'000'000;
+        obs.garage.last_state_us                  = 1'000'000; // older than bus_max_age_us
+        CHECK(build_door_state_text(buf, sizeof(buf), obs, 10'000'000) > 0);
+        CHECK(std::strstr(buf, "\"door_state\":\"unknown\"") != nullptr);
+        CHECK(std::strstr(buf, "\"raw_state\":null") != nullptr);
+    }
 }
 } // namespace
 

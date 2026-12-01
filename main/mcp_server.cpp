@@ -81,6 +81,8 @@ esp_err_t handle_post(httpd_req_t* req) {
     const auto parsed = parse_request(body, static_cast<size_t>(got));
     if (parsed.status == RequestStatus::Notification) {
         httpd_resp_set_status(req, "202 Accepted");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
         return httpd_resp_send(req, nullptr, 0);
     }
 

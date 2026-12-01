@@ -1178,7 +1178,7 @@ test('door positioning formats en-US percentages, handles horizontal fallback, a
   let motionStatus = 200;
   const ui = loadUi((path, options, fallback) => {
     if (path === '/motion' && options.method === 'POST') {
-      if (motionStatus !== 200) return rejected(motionStatus, motionStatus === 400 ? 'Invalid position' : 'Befehl abgelehnt');
+      if (motionStatus !== 200) return rejected(motionStatus, motionStatus === 400 ? 'Invalid position' : 'Command rejected');
       return ok({ ok:true, door_revision:15 });
     }
     if (path === '/status') return ok({ ...status, bus_seen:true, door:{...door} });

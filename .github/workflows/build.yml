@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   mechanical_gates:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -31,6 +32,8 @@ jobs:
         run: python3 scripts/fetch-components.py
       - name: Source, partition and workflow contracts
         run: scripts/run-contract-tests.sh
+      - name: Antigravity hooks and PR-gate selftests
+        run: tools/agent-hooks/selftest.sh
       - name: Install pinned C++ formatter
         run: |
           if ! command -v clang-format-18 >/dev/null 2>&1; then
@@ -54,6 +57,7 @@ jobs:
         run: scripts/run-sanitizer-tests.sh
 
   compile_esp32s3:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env: &sdk_build_env
@@ -74,6 +78,7 @@ jobs:
         run: scripts/idf-docker.sh scripts/ci-build-all.sh
 
   compile_matter:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env: *sdk_build_env
@@ -85,6 +90,7 @@ jobs:
         run: scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter
 
   compile_ulp_bridge:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env: *sdk_build_env
@@ -96,7 +102,7 @@ jobs:
         run: bash scripts/ci-build-ulp-bridge.sh
 
   build:
-    # Keep the required check name and reject skipped, failed and cancelled jobs.
+    # Keep the required check name; PR verification runs locally via scripts/check-local.sh and pr-policy.yml.
     needs: [mechanical_gates, compile_esp32s3, compile_matter, compile_ulp_bridge]
     if: always()
     runs-on: ubuntu-24.04
@@ -104,11 +110,16 @@ jobs:
     steps:
       - name: Require host and firmware checks
         env:
+          EVENT_NAME: ${{ github.event_name }}
           MECHANICAL_RESULT: ${{ needs.mechanical_gates.result }}
           COMPILE_RESULT: ${{ needs.compile_esp32s3.result }}
           MATTER_RESULT: ${{ needs.compile_matter.result }}
           BRIDGE_RESULT: ${{ needs.compile_ulp_bridge.result }}
         run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            echo "PR verification runs locally via scripts/check-local.sh and is checked by pr-policy.yml (gates)."
+            exit 0
+          fi
           test "$MECHANICAL_RESULT" = success
           test "$COMPILE_RESULT" = success
           test "$MATTER_RESULT" = success

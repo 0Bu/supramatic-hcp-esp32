@@ -236,16 +236,17 @@ int send_mcp_report(httpd_req* request, const mcp::RpcId& id) {
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     httpd_resp_set_hdr(request, "X-Content-Type-Options", "nosniff");
 
-    char head[mcp::kRpcIdJsonBytes + 128]{};
-    char id_str[mcp::kRpcIdJsonBytes]{};
-    if (mcp::emit_id(id_str, sizeof(id_str), id) < 0) return ESP_FAIL;
-    const int hlen = std::snprintf(
-        head, sizeof(head),
-        "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"",
-        id_str);
-    if (hlen <= 0 || static_cast<size_t>(hlen) >= sizeof(head)) return ESP_FAIL;
+    // Static ID buffer: httpd handles one request at a time; streaming constant envelope chunks
+    // around id_str keeps the HTTP task stack free of an extra ~500-byte temporary buffer.
+    static char id_str[mcp::kRpcIdJsonBytes];
+    const int   id_len = mcp::emit_id(id_str, sizeof(id_str), id);
+    if (id_len <= 0 || static_cast<size_t>(id_len) >= sizeof(id_str)) return ESP_FAIL;
+    constexpr char prefix[] = "{\"jsonrpc\":\"2.0\",\"id\":";
+    constexpr char middle[] = ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"";
     if (monitoring::http_expired() ||
-        httpd_resp_send_chunk(request, head, static_cast<size_t>(hlen)) != ESP_OK)
+        httpd_resp_send_chunk(request, prefix, sizeof(prefix) - 1) != ESP_OK ||
+        httpd_resp_send_chunk(request, id_str, static_cast<size_t>(id_len)) != ESP_OK ||
+        httpd_resp_send_chunk(request, middle, sizeof(middle) - 1) != ESP_OK)
         return ESP_FAIL;
 
     struct EscapingContext {

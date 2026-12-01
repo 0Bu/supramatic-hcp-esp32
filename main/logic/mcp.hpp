@@ -75,7 +75,7 @@ inline constexpr ToolInfo kTools[] = {
     {ToolKind::GetSyslogStatus, "get_syslog_status",
      "Syslog forwarding configuration, UDP state, and packet counters."},
     {ToolKind::GetOtaStatus, "get_ota_status",
-     "Current OTA partition running/next status, update state, and flash details."},
+     "Current OTA running slot, update state, and flash details."},
 };
 
 inline const ToolInfo* tool_from_name(const char* name) noexcept {
@@ -208,22 +208,42 @@ inline bool decode_string(const char*& cur, const char* end, char* out, size_t c
                 c = '\t';
                 break;
             case 'u': {
-                if (end - cur < 4) return false;
+                auto parse_hex4 = [&](uint16_t& out_val) -> bool {
+                    if (end - cur < 4) return false;
+                    uint16_t v = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        const char h = *cur++;
+                        uint8_t    d = 0;
+                        if (h >= '0' && h <= '9')
+                            d = static_cast<uint8_t>(h - '0');
+                        else if (h >= 'a' && h <= 'f')
+                            d = static_cast<uint8_t>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F')
+                            d = static_cast<uint8_t>(h - 'A' + 10);
+                        else
+                            return false;
+                        v = static_cast<uint16_t>((v << 4) | d);
+                    }
+                    out_val = v;
+                    return true;
+                };
                 uint16_t val = 0;
-                for (int i = 0; i < 4; ++i) {
-                    char    h = *cur++;
-                    uint8_t d = 0;
-                    if (h >= '0' && h <= '9')
-                        d = static_cast<uint8_t>(h - '0');
-                    else if (h >= 'a' && h <= 'f')
-                        d = static_cast<uint8_t>(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F')
-                        d = static_cast<uint8_t>(h - 'A' + 10);
-                    else
-                        return false;
-                    val = static_cast<uint16_t>((val << 4) | d);
+                if (!parse_hex4(val) || val == 0) return false;
+                if (val >= 0xdc00 && val <= 0xdfff) return false;
+                if (val >= 0xd800 && val <= 0xdbff) {
+                    if (end - cur < 2 || cur[0] != '\\' || cur[1] != 'u') return false;
+                    cur += 2;
+                    uint16_t low = 0;
+                    if (!parse_hex4(low) || low < 0xdc00 || low > 0xdfff) return false;
+                    const uint32_t cp = 0x10000U + ((static_cast<uint32_t>(val - 0xd800U) << 10) |
+                                                    static_cast<uint32_t>(low - 0xdc00U));
+                    if (len + 4 >= cap) return false;
+                    out[len++] = static_cast<char>(0xf0 | (cp >> 18));
+                    out[len++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3f));
+                    out[len++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3f));
+                    out[len++] = static_cast<char>(0x80 | (cp & 0x3f));
+                    continue;
                 }
-                if (val == 0) return false;
                 if (val < 0x80) {
                     c = static_cast<char>(val);
                 } else if (val < 0x800) {
@@ -616,8 +636,7 @@ inline int build_tools_list_result(char* out, size_t cap, const RpcId& id) noexc
         "\"description\":\"Syslog forwarding configuration, UDP state, and packet counters.\","
         "\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
         "{\"name\":\"get_ota_status\","
-        "\"description\":\"Current OTA partition running/next status, update state, and flash "
-        "details.\","
+        "\"description\":\"Current OTA running slot, update state, and flash details.\","
         "\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
         "]}}",
         id_str);

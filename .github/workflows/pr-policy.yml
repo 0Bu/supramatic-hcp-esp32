@@ -38,11 +38,13 @@ jobs:
           policy_tmp="$(mktemp -d)"
           trap 'rm -rf "$policy_tmp"' EXIT
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$policy_tmp/pr.json"
+          gh api --paginate --slurp --jq '[.[][] | {filename: .filename}]' \
+            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$policy_tmp/files.json"
           python3 .trusted-policy/scripts/check-publication.py --pr-metadata "$policy_tmp/pr.json"
           cd .trusted-policy
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
             fetch --quiet --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
           test "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD"
           python3 scripts/check-pr-metadata.py \
-            --event "$GITHUB_EVENT_PATH" --live "$policy_tmp/pr.json"
+            --event "$GITHUB_EVENT_PATH" --live "$policy_tmp/pr.json" --files "$policy_tmp/files.json"
           python3 scripts/check-publication.py --history "$PR_HEAD" --exclude HEAD

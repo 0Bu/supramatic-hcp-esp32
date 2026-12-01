@@ -177,6 +177,9 @@ ota_1,app,ota_1,0x320000,0x300000
             self.assertIn(f'test "${variable}" = success', required_job)
         self.assertLess(text.index("run: python3 scripts/fetch-components.py\n"),
                         text.index("run: scripts/run-contract-tests.sh"))
+        self.assertIn("tools/agent-hooks/selftest.sh", host_job)
+        self.assertIn("if: github.event_name != 'pull_request'", host_job)
+        self.assertIn("if [ \"$EVENT_NAME\" = pull_request ]; then", required_job)
 
     def test_pages_deploy_uses_archive_success_when_packaging_is_skipped(self):
         workflow = (ROOT / ".github/workflows/ota-release.yml").read_text()
@@ -195,23 +198,30 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", text)
         self.assertNotIn("ref: ${{ github.event.pull_request.head", text)
         self.assertIn("python3 scripts/check-pr-metadata.py", text)
+        self.assertIn("--slurp", text)
+        self.assertIn("--files", text)
         self.assertNotIn("secrets.", text)
 
 
 class MetadataContracts(unittest.TestCase):
     def setUp(self):
+        head = "b" * 40
         self.live = {
             "number": 1,
             "state": "open",
             "base": {"repo": {"full_name": "owner/supramatic-hcp-esp32"}, "ref": "main", "sha": "a" * 40},
-            "head": {"sha": "b" * 40},
+            "head": {"sha": head, "ref": "agentic_setup_firmware"},
             "title": "Add bounded HCP responder",
-            "body": "Local tests only.",
+            "body": (
+                f"- [x] `$local-checks` passed (host-only) @ {head}\n"
+                f"- [x] `$project-review` clean @ {head}\n"
+            ),
         }
         self.event = {"repository": {"full_name": "owner/supramatic-hcp-esp32"}, "pull_request": copy.deepcopy(self.live)}
 
     def test_current_metadata(self):
         metadata.check(self.event, self.live)
+        metadata.check(self.event, self.live, [{"filename": "docs/BUILD.md"}])
 
     def test_reject_stale_head_and_base(self):
         for side in ("head", "base"):
@@ -231,3 +241,41 @@ class MetadataContracts(unittest.TestCase):
                 live["title"] = " "
             with self.subTest(field=field), self.assertRaises(ValueError):
                 metadata.check(self.event, live)
+
+    def test_sha_bound_stamps_and_renovate_exemption(self):
+        head = self.live["head"]["sha"]
+        missing = copy.deepcopy(self.live)
+        missing["body"] = f"- [x] `$local-checks` passed @ {head}\n"
+        with self.assertRaises(ValueError):
+            metadata.check(self.event, missing, [{"filename": "docs/BUILD.md"}])
+
+        stale = copy.deepcopy(self.live)
+        stale["body"] = (
+            f"- [x] `$local-checks` passed @ {'c' * 40}\n"
+            f"- [x] `$project-review` clean @ {head}\n"
+        )
+        with self.assertRaises(ValueError):
+            metadata.check(self.event, stale, [{"filename": "docs/BUILD.md"}])
+
+        for path in ("main/logic/garage_commands.hpp", "main/provisioning.cpp"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                metadata.check(self.event, self.live, [{"filename": path}])
+
+        with self.assertRaises(ValueError):
+            metadata.check(self.event, self.live, [{"filename": "main/ota.cpp"}])
+
+        full = copy.deepcopy(self.live)
+        full["body"] += (
+            f"- [x] `$hcp-motion-audit` clean @ {head}\n"
+            f"- [x] `$heap-safety-review` clean @ {head}\n"
+        )
+        metadata.check(self.event, full, [{"filename": "main/provisioning.cpp"}, {"filename": "main/ota.cpp"}])
+        metadata.check(self.event, full, [[{"filename": "main/provisioning.cpp"}], [{"filename": "main/ota.cpp"}]])
+
+        # Renovate maintenance PRs remain exempt from manual review stamps
+        renovate_live = copy.deepcopy(self.live)
+        renovate_live["head"]["ref"] = "renovate/maintenance-node-26.x"
+        renovate_live["body"] = "Automated pin update."
+        renovate_event = copy.deepcopy(self.event)
+        renovate_event["pull_request"]["head"]["ref"] = "renovate/maintenance-node-26.x"
+        metadata.check(renovate_event, renovate_live, [{"filename": ".github/workflows/build.yml"}])
