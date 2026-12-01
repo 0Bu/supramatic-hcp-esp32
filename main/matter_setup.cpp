@@ -80,7 +80,7 @@ bool persist(Mode mode) {
     const auto result = save_config(next);
     if (result != ESP_OK) {
         record_fault("config_write", result);
-        ESP_LOGE("matter_setup", "State persistence failed; no erase or restart");
+        ESP_LOGE("matter", "State persistence failed; no erase or restart");
         return false;
     }
     // The commissionable provider reads the immutable identity on the CHIP thread.

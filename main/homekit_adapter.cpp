@@ -190,7 +190,7 @@ void event(hap_event_t event, void*) {
         diagnostics::trace_memory("hap_session_closing");
 }
 esp_err_t apply_code(const char* code) {
-    if (!setup::pairing_code_valid(code)) return ESP_ERR_INVALID_ARG;
+    if (!code || !setup::pairing_code_valid(code)) return ESP_ERR_INVALID_ARG;
     char formatted[11]{};
     std::snprintf(formatted, sizeof(formatted), "%.3s-%.2s-%.3s", code, code + 3, code + 5);
     hap_set_setup_code(formatted);
