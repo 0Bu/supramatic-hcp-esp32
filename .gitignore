@@ -29,7 +29,6 @@
 /private/
 /.idea/
 /.vscode/
-/.agents/
 /.codex/
 .DS_Store
 __pycache__/

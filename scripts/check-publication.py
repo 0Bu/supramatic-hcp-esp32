@@ -24,7 +24,7 @@ RULES = {
     'provisioning-secret': rb'(?i)(?:\b(?:wifi_password|psk|passwd|setup_token|api_key|client_secret|access_token|private_key)\s*[:=]\s*["\x27][^"\x27\r\n]{8,}["\x27])',
 }
 RULES = {name: re.compile(pattern) for name, pattern in RULES.items()}
-BLOCKED_DIRS = {'.cache', '.codex', '.agents', '.idea', '.vscode', 'build', 'dist',
+BLOCKED_DIRS = {'.cache', '.codex', '.idea', '.vscode', 'build', 'dist',
                 'managed_components', 'private', 'backups', 'captures'}
 BLOCKED_SUFFIXES = {'.pem', '.key', '.p12', '.pfx', '.log', '.jsonl', '.bin', '.elf',
                     '.pcap', '.pcapng', '.sqlite', '.zip', '.gz', '.tar', '.jks'}

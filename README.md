@@ -10,6 +10,6 @@ Hörmann HCP2 bridge for **[AtomS3 Lite](https://shop.m5stack.com/products/atoms
 4. Connect to the HCP2 bus, check [wiring](docs/BOARDS.md)
 5. Open `http://supramatic-hcp-esp32.local/`
 
-[Setup](docs/PROVISIONING.md) · [Build](docs/BUILD.md) · [Diagnostics](docs/DIAGNOSTICS.md) · [OTA](docs/OTA.md) · [HCP2](docs/HCP2.md) · [Validation](docs/VALIDATION.md) · [ESPHome comparison](docs/COMPARISON.md)
+[Setup](docs/PROVISIONING.md) · [Build](docs/BUILD.md) · [Agent setup](docs/AGENT_SETUP.md) · [Diagnostics](docs/DIAGNOSTICS.md) · [OTA](docs/OTA.md) · [HCP2](docs/HCP2.md) · [Validation](docs/VALIDATION.md) · [ESPHome comparison](docs/COMPARISON.md)
 
 [AGPL-3.0](LICENSE) · [Attribution](docs/REUSE.md) · [Publishing](docs/PUBLISHING.md)

@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Unit tests for supramatic-hcp-esp32 Antigravity hooks and PR gate library."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HOOKS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(HOOKS_DIR))
+
+import pr_gate_lib as gate  # noqa: E402
+
+
+AGENT_HOOK = HOOKS_DIR / "agent_hook.py"
+HEAD_SHA = "a" * 40
+
+
+def run_hook(mode: str, payload: dict | str, cwd: Path | None = None) -> dict:
+    raw = payload if isinstance(payload, str) else json.dumps(payload)
+    proc = subprocess.run(
+        [sys.executable, str(AGENT_HOOK), mode],
+        input=raw,
+        text=True,
+        capture_output=True,
+        cwd=str(cwd or HOOKS_DIR.parents[1]),
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def shell_payload(cmd: str, cwd: Path) -> dict:
+    return {
+        "cwd": str(cwd),
+        "toolCall": {
+            "name": "run_command",
+            "args": {"CommandLine": cmd},
+        },
+    }
+
+
+def file_payload(tool: str, path: str, cwd: Path) -> dict:
+    return {
+        "cwd": str(cwd),
+        "toolCall": {
+            "name": tool,
+            "args": {"Path": path},
+        },
+    }
+
+
+def init_temp_repo(root: Path) -> str:
+    subprocess.run(["git", "init", "-b", "main", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True, capture_output=True)
+    (root / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "README.md"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "commit.gpgsign=false", "commit", "-m", "Initial"], check=True, capture_output=True)
+    return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+
+
+class AgentHooksTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.repo_root = HOOKS_DIR.parents[1]
+
+    def test_fail_closed_on_invalid_or_empty_payload(self) -> None:
+        for mode in ("pre-tool-guards", "pr-gates"):
+            for raw in ("", "{invalid", "[]"):
+                out = run_hook(mode, raw)
+                self.assertEqual(out["decision"], "deny")
+
+    def test_secret_and_partition_file_guards(self) -> None:
+        for tool in ("read_file", "view_file"):
+            self.assertEqual(run_hook("pre-tool-guards", file_payload(tool, "/tmp/ota.pem", self.repo_root))["decision"], "deny")
+            self.assertEqual(run_hook("pre-tool-guards", file_payload(tool, "nvs_backup.bin", self.repo_root))["decision"], "deny")
+            self.assertEqual(
+                run_hook("pre-tool-guards", file_payload(tool, "security/ota-public-key.txt", self.repo_root))["decision"],
+                "allow",
+            )
+        for edit_tool in ("edit_file", "multi_replace_file_content"):
+            self.assertEqual(
+                run_hook("pre-tool-guards", file_payload(edit_tool, str(self.repo_root / "partitions.csv"), self.repo_root))["decision"],
+                "deny",
+            )
+        self.assertEqual(
+            run_hook("pre-tool-guards", file_payload("read_file", str(self.repo_root / "partitions.csv"), self.repo_root))["decision"],
+            "allow",
+        )
+
+    def test_shell_signing_esptool_and_http_guards(self) -> None:
+        allowed = (
+            "scripts/sign-ota.sh /abs/key.pem dist/ota/test-1 --profile homekit_matter",
+            "python3 scripts/deploy-ota.py http://supramatic-hcp-esp32.local dist/ota/test-1 --check",
+            "git add scripts/deploy-ota.py",
+            "curl -s http://supramatic-hcp-esp32.local/status",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/mcp -d '{}'",
+            'grep "http://supramatic-hcp-esp32.local/ota" docs/BUILD.md',
+        )
+        for cmd in allowed:
+            self.assertEqual(run_hook("pre-tool-guards", shell_payload(cmd, self.repo_root))["decision"], "allow", cmd)
+
+        denied = (
+            "scripts/sign-ota.sh /abs/key.pem dist/ota/t && cat /abs/key.pem",
+            "scripts/sign-ota.sh /abs/key.pem dist/ota/t & cat /abs/key.pem",
+            "/tmp/evil/scripts/sign-ota.sh /abs/key.pem dist/ota/t",
+            "/tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
+            "python3 /tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
+            "cat /abs/ota.pem",
+            "openssl rsa -in /abs/key.pem -text",
+            "agy-filter read coredump_01.bin",
+            "esptool.py erase_flash",
+            "esptool.py write_flash 0x9000 nvs.bin",
+            "esptool.py write_flash 0x09000 nvs.bin",
+            "esptool.py write_flash 0x20000 otadata.bin",
+            "sed -i '' 's/a/b/' partitions.csv",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/ota --data-binary @app.bin",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/motion -d 'cmd=open'",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/door-name -d 'name=Test'",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/unpair",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/matter/open",
+            "curl -s --request POST http://supramatic-hcp-esp32.local/syslog -d 'server=192.0.2.10'",
+        )
+        for cmd in denied:
+            self.assertEqual(run_hook("pre-tool-guards", shell_payload(cmd, self.repo_root))["decision"], "deny", cmd)
+
+    def test_pr_merge_canonical_shape_and_wrapper_bypasses(self) -> None:
+        ok_cmd = f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash"
+        self.assertEqual(run_hook("pr-gates", shell_payload(ok_cmd, self.repo_root))["decision"], "allow")
+        ok_repo = f"gh -R 0Bu/supramatic-hcp-esp32 pr merge 42 --match-head-commit {HEAD_SHA} --squash --delete-branch"
+        self.assertEqual(run_hook("pr-gates", shell_payload(ok_repo, self.repo_root))["decision"], "allow")
+        # git show of pre-push hook must not trigger chained git push rejection
+        self.assertEqual(
+            run_hook("pr-gates", shell_payload("git show origin/main:.githooks/pre-push && echo ok", self.repo_root))["decision"],
+            "allow",
+        )
+
+        for bad_cmd in (
+            f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash --admin",
+            f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash --auto",
+            f"gh pr merge 42 --match-head-commit {HEAD_SHA} --rebase",
+            f"gh pr merge 42 --match-head-commit {HEAD_SHA} -m",
+            f"gh -R evil/repo pr merge 42 --match-head-commit {HEAD_SHA} --squash",
+            f"GH_TOKEN=abc gh pr merge 42 --match-head-commit {HEAD_SHA} --admin",
+            f"env GH_TOKEN=abc gh pr merge 42 --match-head-commit {HEAD_SHA} --admin",
+            f'bash -c "gh pr merge 42 --match-head-commit {HEAD_SHA} --admin"',
+            "gh pr merge 42 --squash",
+            f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash && echo ok",
+            f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash & echo ok",
+            "git push origin feat && echo ok",
+            "gh api --method PUT repos/0Bu/supramatic-hcp-esp32/pulls/42/merge",
+        ):
+            self.assertEqual(run_hook("pr-gates", shell_payload(bad_cmd, self.repo_root))["decision"], "deny", bad_cmd)
+
+    def test_git_push_and_pr_create_with_temp_repo(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sm-hook-repo-") as tmp:
+            repo = Path(tmp)
+            head = init_temp_repo(repo)
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat"], check=True, capture_output=True)
+            (repo / "main").mkdir()
+            (repo / "main/ota.cpp").write_text("// test\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "main/ota.cpp"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-m", "Touch ota"], check=True, capture_output=True)
+            head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            # Missing receipt blocks push (including git -C / path-qualified variants)
+            self.assertEqual(run_hook("pr-gates", shell_payload("git push origin feat", repo), repo)["decision"], "deny")
+            self.assertEqual(run_hook("pr-gates", shell_payload(f"git -C {repo} push origin feat", self.repo_root), self.repo_root)["decision"], "deny")
+
+            # Host-only receipt blocks firmware-relevant push
+            gate.write_receipt(repo, head, "main", True, False, ["contract"])
+            self.assertEqual(run_hook("pr-gates", shell_payload("git push origin feat", repo), repo)["decision"], "deny")
+
+            # Complete receipt allows push
+            gate.write_receipt(repo, head, "main", True, True, ["contract", "firmware"])
+            self.assertEqual(run_hook("pr-gates", shell_payload("git push origin feat", repo), repo)["decision"], "allow")
+            self.assertEqual(run_hook("pr-gates", shell_payload(f"git -C {repo} push origin feat", self.repo_root), self.repo_root)["decision"], "allow")
+
+            # Force push (+refspec, --force, --force-if-includes) stays blocked
+            for bad_push in (
+                "git push --force origin feat",
+                "git push --force-if-includes origin feat",
+                "git push origin +HEAD:feat",
+                f"git -C {repo} push --force origin feat",
+            ):
+                self.assertEqual(run_hook("pr-gates", shell_payload(bad_push, repo), repo)["decision"], "deny", bad_push)
+
+            # Missing --body-file fails closed with valid JSON decision
+            missing_body_cmd = f"gh pr create --title Test --body-file {repo / 'does-not-exist.md'}"
+            out_missing = run_hook("pr-gates", shell_payload(missing_body_cmd, repo), repo)
+            self.assertEqual(out_missing["decision"], "deny")
+
+            # PR create validates required & conditional stamps
+            body_file = repo / "pr.md"
+            body_file.write_text(
+                f"- [x] `$local-checks` passed @ {head}\n- [x] `$project-review` clean @ {head}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_hook("pr-gates", shell_payload(f"gh pr create --title Test --body-file {body_file}", repo), repo)["decision"],
+                "deny",
+            )
+            body_file.write_text(
+                "\n".join(
+                    [
+                        f"- [x] `$local-checks` passed @ {head}",
+                        f"- [x] `$project-review` clean @ {head}",
+                        f"- [x] `$hcp-motion-audit` clean @ {head}",
+                        f"- [x] `$heap-safety-review` clean @ {head}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_hook("pr-gates", shell_payload(f"gh pr create --title Test --body-file {body_file}", repo), repo)["decision"],
+                "allow",
+            )
+
+    def test_path_classifiers_and_strict_base_ref(self) -> None:
+        self.assertFalse(gate.is_firmware_relevant(["main/AGENTS.md", "main/logic/AGENTS.md", "docs/BUILD.md"]))
+        self.assertTrue(gate.is_firmware_relevant(["main/AGENTS.md", "scripts/ci-build-all.sh"]))
+        self.assertTrue(gate.is_firmware_relevant(["scripts/ci-build-ulp-bridge.sh"]))
+        self.assertTrue(gate.is_firmware_relevant(["main/ota.cpp"]))
+
+        self.assertFalse(gate.needs_heap_review(["main/logic/hcp_rtu.hpp", "main/logic/garage_state.hpp"]))
+        self.assertTrue(gate.needs_heap_review(["main/logic/mcp.hpp"]))
+        self.assertTrue(gate.needs_heap_review(["main/logic/diagnostic_report.hpp"]))
+        self.assertTrue(gate.needs_heap_review(["main/ota.hpp"]))
+
+        with self.assertRaises(ValueError):
+            gate.resolve_base_ref(self.repo_root, "refs/heads/nonexistent-base-ref-xyz")
+
+    def test_post_format_returns_empty_json(self) -> None:
+        out = run_hook("post-format", file_payload("edit_file", str(self.repo_root / "README.md"), self.repo_root))
+        self.assertEqual(out, {})
+
+    def test_hygiene_scanner_positives_and_negatives(self) -> None:
+        clean_diff = "\n".join(
+            [
+                "+++ b/docs/EXAMPLE.md",
+                "@@ -1,0 +1,2 @@",
+                "+Example IP 192.0.2.10 and loopback 127.0.0.1.",
+                "+Placeholder MAC 02:00:00:00:00:01.",
+            ]
+        )
+        self.assertEqual(gate.scan_unified_diff(clean_diff), [])
+
+        sample_ip = ".".join(["192", "168", "178", "42"])
+        sample_mac = ":".join(["24", "0a", "c4", "11", "22", "33"])
+        pem_marker = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        conflict_marker = "<" * 7 + " HEAD"
+        dirty_diff = "\n".join(
+            [
+                "+++ b/docs/LEAK.md",
+                "@@ -1,0 +1,4 @@",
+                f"+Host {sample_ip}",
+                f"+MAC {sample_mac}",
+                f"+{pem_marker}",
+                f"+{conflict_marker}",
+            ]
+        )
+        findings = gate.scan_unified_diff(dirty_diff)
+        self.assertEqual(len(findings), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

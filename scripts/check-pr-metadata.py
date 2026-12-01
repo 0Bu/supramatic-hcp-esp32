@@ -5,10 +5,34 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
+HOOKS_DIR = Path(__file__).resolve().parents[1] / "tools" / "agent-hooks"
+if str(HOOKS_DIR) not in sys.path:
+    sys.path.insert(0, str(HOOKS_DIR))
 
-def check(event: dict, live: dict) -> None:
+from pr_gate_lib import validate_pr_body  # noqa: E402
+
+
+def extract_filenames(files_payload: object) -> list[str]:
+    if not isinstance(files_payload, list):
+        raise ValueError("PR files metadata must be a JSON list")
+    entries: list[object] = []
+    for item in files_payload:
+        if isinstance(item, list):
+            entries.extend(item)
+        else:
+            entries.append(item)
+    names: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
+            raise ValueError("invalid PR file metadata entry")
+        names.append(entry["filename"])
+    return names
+
+
+def check(event: dict, live: dict, files_payload: object | None = None) -> None:
     event_pr = event["pull_request"]
     repository = event["repository"]["full_name"]
     if event_pr["number"] != live["number"] or live["state"] != "open":
@@ -29,6 +53,11 @@ def check(event: dict, live: dict) -> None:
         raise ValueError("missing or oversized PR title")
     if not isinstance(body, str) or len(body) > 65536:
         raise ValueError("oversized PR body")
+    if files_payload is not None and not live["head"].get("ref", "").startswith("renovate/maintenance-"):
+        changed_files = extract_filenames(files_payload)
+        errors = validate_pr_body(body, live["head"]["sha"], changed_files)
+        if errors:
+            raise ValueError("; ".join(errors))
 
 
 MAINTENANCE_TARGETS = {
@@ -133,17 +162,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", required=True, type=Path)
     parser.add_argument("--live", required=True, type=Path)
+    parser.add_argument("--files", type=Path, default=None)
     args = parser.parse_args()
     try:
-        # Bound both files before parsing; the event comes from Actions, the PR from its API.
-        if any(path.stat().st_size > 1024 * 1024 for path in (args.event, args.live)):
+        # Bound metadata files before parsing; inputs come from Actions and GitHub's API.
+        paths = [args.event, args.live] + ([args.files] if args.files is not None else [])
+        if any(path.stat().st_size > 1024 * 1024 for path in paths):
             raise ValueError("PR metadata exceeds 1 MiB")
         live = json.loads(args.live.read_text())
-        check(json.loads(args.event.read_text()), live)
+        files_payload = json.loads(args.files.read_text()) if args.files is not None else None
+        check(json.loads(args.event.read_text()), live, files_payload)
         check_renovate_maintenance(live)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"PR metadata gate: {exc}\n")
-    print("Current PR identity, destination, metadata and head/base binding verified")
+    print("Current PR identity, destination, metadata, SHA-bound stamps and head/base binding verified")
 
 
 if __name__ == "__main__":
