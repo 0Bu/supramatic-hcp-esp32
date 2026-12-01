@@ -45,14 +45,20 @@ FIRMWARE_PREFIXES = (
 )
 
 MOTION_EXACT = {
+    "main/logic/door_receipt.hpp",
     "main/logic/door_target.hpp",
     "main/logic/garage_commands.hpp",
     "main/logic/garage_state.hpp",
     "main/logic/hcp_rtu.hpp",
     "main/logic/hcp_uap1.hpp",
+    "main/logic/homekit_mapping.hpp",
     "main/logic/light_target.hpp",
+    "main/logic/matter_closure_mapping.hpp",
+    "main/logic/ulp_continuation.hpp",
     "main/ota.cpp",
     "main/provisioning.cpp",
+    "main/ulp_flash_probe.cpp",
+    "main/ulp_update_guard.cpp",
     "main/www/ui.html",
 }
 
@@ -61,6 +67,7 @@ MOTION_PREFIXES = (
     "main/hcp_ulp",
     "main/homekit_adapter",
     "main/matter_setup",
+    "main/ulp/",
 )
 
 HEAP_EXACT = {

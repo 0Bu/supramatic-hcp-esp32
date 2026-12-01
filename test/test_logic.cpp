@@ -683,14 +683,14 @@ void test_mcp() {
         CHECK(req.method == McpMethod::Ping);
         char out[128]{};
         CHECK(build_ping_result(out, sizeof(out), req.id) > 0);
-        CHECK(json::json_syntax_valid(out, std::strlen(out), json::kJsonMaxRequestValues));
+        CHECK(json::json_syntax_valid(out, std::strlen(out)));
         CHECK(std::strstr(out, "req-\xf0\x9f\x98\x80") != nullptr);
 
         // Lone high/low surrogates must be rejected
         const char bad_hi[] = "{\"jsonrpc\":\"2.0\",\"id\":\"bad-\\uD83D\",\"method\":\"ping\"}";
-        CHECK(parse_request(bad_hi, sizeof(bad_hi) - 1).status == RequestStatus::InvalidObject);
+        CHECK(parse_request(bad_hi, sizeof(bad_hi) - 1).status == RequestStatus::ParseError);
         const char bad_lo[] = "{\"jsonrpc\":\"2.0\",\"id\":\"bad-\\uDE00\",\"method\":\"ping\"}";
-        CHECK(parse_request(bad_lo, sizeof(bad_lo) - 1).status == RequestStatus::InvalidObject);
+        CHECK(parse_request(bad_lo, sizeof(bad_lo) - 1).status == RequestStatus::ParseError);
     }
     {
         // Stale state must emit "raw_state":null alongside "door_state":"unknown"

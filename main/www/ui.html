@@ -310,7 +310,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
     </div>
     <dl class="status-list">
      <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd class="status-dot" data-state="warn" data-i18n="setupInProgress">Setup in progress</dd></div>
-     <div class="status-row"><dt data-i18n="endpointsLabel">Endpoints</dt><dd data-i18n="matterEndpointsValue">Drive light · Garage door</dd></div>
+     <div class="status-row"><dt data-i18n="endpointsLabel">Endpoints</dt><dd data-i18n="matterEndpointsValue">Drive light · Garage door · Position</dd></div>
     </dl>
     <p class="dialog-hint" data-i18n="matterQrHint">Scan or tap the QR code, or enter the code manually. Window closes after 15 min.</p>
     <div class="dialog-actions">
@@ -569,7 +569,7 @@ const deviceErrors={
  "Method not allowed":"invalidRequest",
  "Storage unavailable":"storageUnavailable",
  "Cross-origin request rejected":"invalidOrigin",
- "Befehl abgelehnt":"commandRejected",
+ "Command rejected":"commandRejected",
  "Unknown command":"unknownCommand",
  "Invalid position":"invalidPosition",
  "Expected URL-encoded form":"invalidRequest",
