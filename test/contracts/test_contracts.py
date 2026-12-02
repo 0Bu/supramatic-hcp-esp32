@@ -199,6 +199,9 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertNotIn("ref: ${{ github.event.pull_request.head", text)
         self.assertIn("python3 scripts/check-pr-metadata.py", text)
         self.assertIn("--slurp", text)
+        self.assertNotIn("--slurp --jq", text)
+        self.assertNotIn("--jq --slurp", text)
+        self.assertIn("| jq '[.[][] | {filename: .filename}]'", text)
         self.assertIn("--files", text)
         self.assertNotIn("secrets.", text)
 
