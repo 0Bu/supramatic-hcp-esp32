@@ -151,7 +151,7 @@ def _strip_env_prefix(tokens: list[str], expand_split_string: bool = False) -> l
         if ENV_ASSIGN_RE.match(tok):
             remaining.pop(0)
             continue
-        if Path(tok).name == "env":
+        if expand_split_string and Path(tok).name == "env":
             remaining.pop(0)
             while remaining:
                 arg = remaining[0]
@@ -166,20 +166,33 @@ def _strip_env_prefix(tokens: list[str], expand_split_string: bool = False) -> l
                     arg.startswith(("-u", "-C")) and len(arg) > 2
                 ) or ENV_ASSIGN_RE.match(arg):
                     remaining.pop(0)
-                elif expand_split_string and (
-                    arg in {"-S", "--split-string"}
-                    or arg.startswith("--split-string=")
-                    or (arg.startswith("-S") and len(arg) > 2)
-                ):
-                    if arg in {"-S", "--split-string"} and len(remaining) > 1:
+                elif arg == "--split-string" and len(remaining) > 1:
+                    raw_split = remaining[1]
+                    del remaining[:2]
+                    try:
+                        extra = shlex.split(raw_split)
+                    except ValueError:
+                        extra = raw_split.split()
+                    remaining = extra + remaining
+                elif arg.startswith("--split-string="):
+                    raw_split = arg.split("=", 1)[1]
+                    remaining.pop(0)
+                    try:
+                        extra = shlex.split(raw_split)
+                    except ValueError:
+                        extra = raw_split.split()
+                    remaining = extra + remaining
+                elif arg.startswith("-") and not arg.startswith("--") and "S" in arg[1:]:
+                    s_pos = arg.find("S", 1)
+                    if s_pos + 1 < len(arg):
+                        raw_split = arg[s_pos + 1 :]
+                        remaining.pop(0)
+                    elif len(remaining) > 1:
                         raw_split = remaining[1]
                         del remaining[:2]
-                    elif arg.startswith("--split-string="):
-                        raw_split = arg.split("=", 1)[1]
-                        remaining.pop(0)
                     else:
-                        raw_split = arg[2:]
                         remaining.pop(0)
+                        break
                     try:
                         extra = shlex.split(raw_split)
                     except ValueError:
@@ -354,18 +367,27 @@ def _split_shell_segments(cmd: str, depth: int = 0) -> list[str]:
 
 def _strip_command_wrappers(tokens: list[str]) -> list[str]:
     stripped = _strip_env_prefix(tokens, expand_split_string=True)
+    wrapper_value_flags = {
+        "time": {"-f", "-o", "--format", "--output"},
+        "nice": {"-n", "--adjustment"},
+        "exec": {"-a"},
+        "command": set(),
+        "nohup": set(),
+        "builtin": set(),
+    }
     while stripped:
         head = Path(stripped[0]).name
         if head == "{":
             stripped = _strip_env_prefix(stripped[1:], expand_split_string=True)
             continue
-        if head in {"time", "nice", "nohup", "command", "builtin", "exec"}:
+        if head in wrapper_value_flags:
             idx = 1
+            val_flags = wrapper_value_flags[head]
             while idx < len(stripped) and stripped[idx].startswith("-"):
                 if stripped[idx] == "--":
                     idx += 1
                     break
-                if stripped[idx] in {"-n", "-p", "--adjustment", "-a", "-f", "-o", "--format", "--output"} and idx + 1 < len(stripped):
+                if stripped[idx] in val_flags and idx + 1 < len(stripped):
                     idx += 2
                 else:
                     idx += 1
@@ -434,6 +456,13 @@ def _strip_command_wrappers(tokens: list[str]) -> list[str]:
     return stripped
 
 
+def _eval_payload_text(tokens: list[str]) -> str:
+    idx = 1
+    while idx < len(tokens) and tokens[idx] == "--":
+        idx += 1
+    return " ".join(tokens[idx:])
+
+
 def _segment_invokes_script(segment: str, script_name: str, depth: int = 0) -> bool:
     if depth > 4:
         return True
@@ -449,9 +478,12 @@ def _segment_invokes_script(segment: str, script_name: str, depth: int = 0) -> b
     if head == script_name:
         return True
     if head == "eval":
-        return _is_script_invocation(" ".join(stripped[1:]), script_name, depth + 1)
+        return _is_script_invocation(_eval_payload_text(stripped), script_name, depth + 1)
     if head in {"source", "."}:
-        return len(stripped) > 1 and Path(stripped[1]).name == script_name
+        idx = 1
+        while idx < len(stripped) and stripped[idx] == "--":
+            idx += 1
+        return idx < len(stripped) and Path(stripped[idx]).name == script_name
     if head in {"bash", "sh", "zsh", "dash"}:
         idx = 1
         while idx < len(stripped):
@@ -858,7 +890,7 @@ def _check_shell_wrapper_payload(payload: str, depth: int = 0) -> str | None:
                     return err
             continue
         if seg_bin in {"eval", "source", "."}:
-            err = _check_shell_wrapper_payload(" ".join(seg_tokens[1:]), depth + 1)
+            err = _check_shell_wrapper_payload(_eval_payload_text(seg_tokens), depth + 1)
             if err:
                 return err
             continue
@@ -915,7 +947,7 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
                     return "gh api must not run inside shell wrappers when chained"
                 continue
             if seg_bin in {"eval", "source", "."}:
-                err = _check_shell_wrapper_payload(" ".join(seg_tokens[1:]))
+                err = _check_shell_wrapper_payload(_eval_payload_text(seg_tokens))
                 if err:
                     return err
                 continue
@@ -952,7 +984,7 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
         return None
 
     if bin_name in {"eval", "source", "."}:
-        return _check_shell_wrapper_payload(" ".join(stripped[1:]))
+        return _check_shell_wrapper_payload(_eval_payload_text(stripped))
 
     if bin_name == "git":
         parsed = _parse_git_invocation(stripped)
