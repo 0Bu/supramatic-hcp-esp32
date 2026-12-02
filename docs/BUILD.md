@@ -45,7 +45,7 @@ key must match the [project trust anchor](../security/README.md).
 ```sh
 scripts/sign-ota.sh /absolute/private/project-key.pem dist/ota/unique \
   --profile homekit_matter --build-dir build/homekit_matter_ulp
-scripts/idf-docker.sh python3 scripts/verify-ota-artifact.py dist/ota/unique
+scripts/matter-docker.sh python3 scripts/verify-ota-artifact.py dist/ota/unique
 python3 scripts/serve-installer.py --profile homekit_matter \
   --build-dir build/homekit_matter_ulp --artifact-dir dist/ota/unique
 ```

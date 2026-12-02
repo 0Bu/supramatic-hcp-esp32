@@ -36,7 +36,7 @@ scripts/check-local.sh
    - Runtime integration tests (`scripts/run-runtime-integration-tests.sh`)
    - Linux sanitizers (`scripts/run-sanitizer-tests.sh` directly on Linux, or via `scripts/idf-docker.sh` on macOS for ASan/UBSan/LSan)
    - On firmware changes (unless `--host-only`, or forced with `--firmware`/`--full`): pinned Docker SDK builds for `bus_only`, `homekit`, and product `homekit_matter --transport ulp` (leaving `build/homekit_matter_ulp` ready for `$ota`)
-3. **Tier 3 (automatic on ULP/OTA/profile/partition/toolchain/lock changes, or with `--full`, unless `--host-only`)**:
+3. **Tier 3 (automatic on `version.txt`, ULP/OTA/profile/partition/toolchain/lock/patch/public-OTA-key changes, or with `--full`, unless `--host-only`)**:
    - UART `homekit_matter` SDK build and resident bridge qualification (`scripts/ci-build-ulp-bridge.sh`)
 
 When the worktree is clean, `scripts/check-local.sh` writes a HEAD-SHA receipt to `<git-dir>/supramatic-local-checks.json` and prints the PR checklist for that exact commit.
@@ -50,7 +50,7 @@ Pull requests do not run heavy Docker SDK builds or test suites in GitHub Action
 Required PR body stamps for non-Renovate PRs (`- [x] ... @ <40-hex-head-sha>`):
 - Always: `$local-checks`, `$project-review`
 - Conditional: `$hcp-motion-audit` (when HCP bus, ULP, motion/position logic, HomeKit/Matter control adapters, `main/ota.cpp`, `main/provisioning.cpp`, or `main/www/ui.html` change)
-- Conditional: `$heap-safety-review` (when `main/*.cpp`, `main/*.hpp`, diagnostic/MCP/OTA policy headers, `sdkconfig.defaults`, `profiles/`, `partitions.csv`, or `integrations/` change)
+- Conditional: `$heap-safety-review` (when `main/*.cpp`, `main/*.hpp`, `main/logic/{mcp,ota_policy,diagnostic_*}.hpp`, `sdkconfig.defaults`, `profiles/*/sdkconfig.defaults`, `partitions.csv`, or `integrations/` change)
 
 Canonical merge command (explicit authorization required):
 
@@ -62,7 +62,7 @@ gh pr merge <nr> --match-head-commit <40-hex-head-sha> --squash
 
 `.agents/hooks.json` enforces fail-closed guards without slowing down normal editing:
 - **`pre-tool-guards`** (`PreToolUse`): blocks reading/copying `*.pem`, `*.key`, `*.p12`, raw NVS/coredump binaries, or `SUPRAMATIC_OTA_KEY`; blocks edits to `partitions.csv`; blocks `esptool erase_flash` and NVS-offset writes; blocks raw HTTP mutations to `/ota`, `/motion`, `/door-name`, `/unpair`, `/matter/*`, `/pairing-code`, `POST /syslog`, and `POST /debug/ulp/{restart,flash,migration}`. Allows unchained `scripts/sign-ota.sh` and `scripts/deploy-ota.py` invocations as well as read-only `/status`, `/ota/status`, `/debug/ulp*`, `/session`, `/syslog`, and `POST /mcp`.
-- **`pr-gates`** (`PreToolUse` on `run_command`): verifies the local HEAD-SHA receipt (including sanitizer, firmware, and ULP-bridge tier requirements) before `git push`, verifies required PR stamps before `gh pr create`, allows read-only `gh api ... | jq` queries while blocking mutating/chained API calls, and enforces `--match-head-commit <sha> --squash` on `gh pr merge`.
+- **`pr-gates`** (`PreToolUse` on `run_command`): verifies the local HEAD-SHA receipt (including sanitizer, firmware, and ULP-bridge tier requirements) before `git push`, verifies required PR stamps before `gh pr create`, allows read-only `gh api` GET queries (including `| jq` pipes) while blocking mutating/GraphQL API calls, and enforces `--match-head-commit <sha> --squash` on `gh pr merge`.
 - **`cpp-format`** (`PostToolUse` on file edits): automatically runs `clang-format-18 -i` on edited `.cpp`/`.hpp`/`.h` files under `main/` and `test/`.
 
 Verify all hooks and gate rules at any time with:

@@ -112,6 +112,9 @@ class AgentHooksTest(unittest.TestCase):
             "FOO=1 scripts/deploy-ota.py http://192.0.2.10 dist/ota/t && echo ok",
             '"scripts/deploy-ota.py" http://192.0.2.10 dist/ota/t && echo ok',
             "scripts/deploy-ota.py&&echo ok",
+            'bash -c "scripts/deploy-ota.py http://192.0.2.10 dist/ota/t"',
+            "time scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
+            "agy-filter run python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "/tmp/evil/scripts/sign-ota.sh /abs/key.pem dist/ota/t",
             "/tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "python3 /tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
@@ -129,7 +132,9 @@ class AgentHooksTest(unittest.TestCase):
             "curl -s -X POST http://supramatic-hcp-esp32.local/unpair",
             "curl -s -X POST http://supramatic-hcp-esp32.local/matter/open",
             "curl -s --request POST http://supramatic-hcp-esp32.local/syslog -d 'server=192.0.2.10'",
+            "wget --post-data='server=192.0.2.10' http://supramatic-hcp-esp32.local/syslog",
             "curl -s -X POST http://supramatic-hcp-esp32.local/debug/ulp/restart",
+            "http POST http://supramatic-hcp-esp32.local/debug/ulp/restart",
             "curl -s -X POST http://supramatic-hcp-esp32.local/debug/ulp/flash",
             "curl -s -X POST http://supramatic-hcp-esp32.local/debug/ulp/migration",
         )
@@ -172,8 +177,10 @@ class AgentHooksTest(unittest.TestCase):
             f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash & echo ok",
             "git push origin feat && echo ok",
             "gh api --method PUT repos/0Bu/supramatic-hcp-esp32/pulls/42/merge",
+            "gh api -X POST repos/0Bu/supramatic-hcp-esp32/issues/1/comments -f body=hi",
             "gh api -X POST repos/0Bu/supramatic-hcp-esp32/issues/1/comments -f body=hi | jq .",
             "gh api graphql -f query='query{viewer{login}}' | jq .",
+            f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash --admin=true",
         ):
             self.assertEqual(run_hook("pr-gates", shell_payload(bad_cmd, self.repo_root))["decision"], "deny", bad_cmd)
 
@@ -201,9 +208,10 @@ class AgentHooksTest(unittest.TestCase):
             self.assertEqual(run_hook("pr-gates", shell_payload("git push origin feat", repo), repo)["decision"], "allow")
             self.assertEqual(run_hook("pr-gates", shell_payload(f"git -C {repo} push origin feat", self.repo_root), self.repo_root)["decision"], "allow")
 
-            # Force push (+refspec, --force, --force-if-includes) stays blocked
+            # Force push (+refspec, --force, -fn, --force-if-includes) stays blocked
             for bad_push in (
                 "git push --force origin feat",
+                "git push -fn origin feat",
                 "git push --force-if-includes origin feat",
                 "git push origin +HEAD:feat",
                 f"git -C {repo} push --force origin feat",
@@ -249,12 +257,18 @@ class AgentHooksTest(unittest.TestCase):
 
         self.assertFalse(gate.needs_host_code_checks(["docs/BUILD.md", "test/contracts/test_contracts.py", ".github/workflows/build.yml"]))
         self.assertTrue(gate.needs_host_code_checks(["test/test_logic.cpp"]))
+        self.assertTrue(gate.needs_host_code_checks(["scripts/host-test-lib.sh"]))
         self.assertTrue(gate.needs_host_code_checks(["main/www/ui.html"]))
 
         self.assertFalse(gate.needs_ulp_bridge(["main/provisioning.cpp", "main/diagnostics.cpp"]))
         self.assertTrue(gate.needs_ulp_bridge(["main/ota.cpp"]))
         self.assertTrue(gate.needs_ulp_bridge(["main/ulp/mailbox.hpp"]))
-        self.assertTrue(gate.needs_ulp_bridge(["version.txt", "partitions.csv"]))
+        self.assertTrue(gate.needs_ulp_bridge(["version.txt"]))
+        self.assertTrue(gate.needs_ulp_bridge(["scripts/product-ulp-contract.py"]))
+        self.assertIn(
+            "tier-3 full+ulp-bridge",
+            gate.format_pr_checklist(HEAD_SHA, ["scripts/ota-artifact.py"], ulp_bridge_checked=True),
+        )
 
         self.assertFalse(gate.needs_heap_review(["main/logic/hcp_rtu.hpp", "main/logic/garage_state.hpp"]))
         self.assertTrue(gate.needs_heap_review(["main/logic/mcp.hpp"]))

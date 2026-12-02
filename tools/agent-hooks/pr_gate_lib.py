@@ -31,6 +31,9 @@ FIRMWARE_EXACT = {
     "scripts/check-target-build.py",
     "scripts/check-wifi-policy-link.py",
     "scripts/check-product-ulp.py",
+    "scripts/check-ulp-poc.py",
+    "scripts/product-ulp-contract.py",
+    "scripts/check-managed-lock.py",
     "scripts/check-rtc-abi.py",
     "scripts/fetch-components.py",
     "scripts/prepare-ulp-handoff.py",
@@ -83,6 +86,8 @@ HEAP_GLOBS = (
 )
 
 HOST_CODE_SCRIPTS = {
+    "scripts/host-test-lib.sh",
+    "scripts/check-sanitizer-tripwires.py",
     "scripts/run-mock-tests.sh",
     "scripts/run-runtime-integration-tests.sh",
     "scripts/run-sanitizer-tests.sh",
@@ -91,6 +96,7 @@ HOST_CODE_SCRIPTS = {
 HOST_CODE_SUFFIXES = (".cpp", ".hpp", ".h", ".c", ".mjs", ".js", ".html")
 
 ULP_BRIDGE_EXACT = {
+    "version.txt",
     "partitions.csv",
     "sdkconfig.defaults",
     "esp-idf-toolchain.txt",
@@ -100,6 +106,9 @@ ULP_BRIDGE_EXACT = {
     "main/logic/ulp_continuation.hpp",
     "scripts/ci-build-ulp-bridge.sh",
     "scripts/check-product-ulp.py",
+    "scripts/check-ulp-poc.py",
+    "scripts/product-ulp-contract.py",
+    "scripts/check-managed-lock.py",
     "scripts/check-rtc-abi.py",
     "scripts/ota-artifact.py",
     "scripts/verify-ota-artifact.py",
@@ -112,6 +121,7 @@ ULP_BRIDGE_PREFIXES = (
     "main/hcp_ulp",
     "main/ulp_",
     "main/ota",
+    "patches/",
     "profiles/",
     "scripts/prepare-ulp-",
 )
@@ -137,14 +147,14 @@ def is_firmware_relevant(paths: Iterable[str]) -> bool:
             if path.startswith("main/") and path.endswith(".md"):
                 continue
             return True
-        if path.startswith("dependencies.lock"):
+        if path.startswith(("dependencies.lock", "patches/")):
             return True
     return False
 
 
 def needs_host_code_checks(paths: Iterable[str]) -> bool:
     normalized = [normalize_path(p) for p in paths if normalize_path(p)]
-    if is_firmware_relevant(normalized):
+    if is_firmware_relevant(normalized) or needs_ulp_bridge(normalized):
         return True
     for path in normalized:
         if path.startswith("test/") and not path.startswith("test/contracts/"):
@@ -236,7 +246,7 @@ def format_pr_checklist(
     ulp_bridge_checked: bool = False,
 ) -> str:
     files = [normalize_path(p) for p in changed_files if normalize_path(p)]
-    if ulp_bridge_checked and firmware_checked:
+    if ulp_bridge_checked:
         mode = "tier-3 full+ulp-bridge"
     elif firmware_checked:
         mode = "tier-2 firmware+ulp"
@@ -411,11 +421,18 @@ def verify_receipt(repo_root: Path, expected_head: str, changed_files: Iterable[
             False,
             f"local check receipt is for {data.get('head_sha')}, expected HEAD {expected_head}; rerun scripts/check-local.sh",
         )
-    if needs_host_code_checks(changed_files) and "sanitizers_checked" in data and not bool(data.get("sanitizers_checked")):
-        return (
-            False,
-            "host-code/firmware files changed, but local receipt omitted Linux sanitizers; rerun scripts/check-local.sh",
-        )
+    if needs_host_code_checks(changed_files):
+        if "sanitizers_checked" in data:
+            sanitizers_ok = bool(data.get("sanitizers_checked"))
+        else:
+            suites = data.get("suites")
+            suite_ok = isinstance(suites, list) and "sanitizers-linux" in suites
+            sanitizers_ok = suite_ok or bool(data.get("firmware_checked"))
+        if not sanitizers_ok:
+            return (
+                False,
+                "host-code/firmware files changed, but local receipt omitted Linux sanitizers; rerun scripts/check-local.sh",
+            )
     if is_firmware_relevant(changed_files) and not bool(data.get("firmware_checked")):
         return (
             False,
