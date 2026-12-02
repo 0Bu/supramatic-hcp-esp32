@@ -39,13 +39,13 @@ EDIT_TOOLS = {
     "write_to_file",
 }
 
-SHELL_META_RE = re.compile(r"(?:&&|\|\||[&;|><`\r\n]|\$\(|\$\{)")
+SHELL_META_RE = re.compile(r"(?:&&|\|\||[&;|><()`\r\n]|\$\(|\$\{(?:IFS\}|(?![A-Za-z_][A-Za-z0-9_]*\})))")
 SECRET_FILE_RE = re.compile(
-    r"(?:^|/)(?:[^/]*\.(?:pem|key|p12)|nvs[^/]*\.bin|coredump[^/]*\.bin|[^/]*(?:ota_signing_key|project-ota-key)[^/]*)$",
+    r"(?:^|/)(?:[^/]*\.(?:pem|key|p12)|[^/]*(?:nvs|coredump)[^/]*\.bin|[^/]*(?:ota_signing_key|project-ota-key)[^/]*)$",
     re.IGNORECASE,
 )
 MUTATING_HTTP_ROUTE_RE = re.compile(
-    r"(?:/ota(?!/status\b)(?:[/?#\s'\"&]|$)|/motion(?:[/?#\s'\"]|$)|/door-name(?:[/?#\s'\"]|$)|/unpair(?:[/?#\s'\"]|$)|/matter/(?:unpair|open)(?:[/?#\s'\"]|$)|/pairing-code(?:[/?#\s'\"]|$))",
+    r"(?:/ota(?!(?:/status|/stable/status)\b)(?:[/?#\s'\"&]|$)|/motion(?:[/?#\s'\"]|$)|/door-name(?:[/?#\s'\"]|$)|/unpair(?:[/?#\s'\"]|$)|/matter/(?:unpair|open)(?:[/?#\s'\"]|$)|/pairing-code(?:[/?#\s'\"]|$))",
     re.IGNORECASE,
 )
 MUTATING_HTTP_CLIENT_RE = re.compile(
@@ -60,7 +60,7 @@ PR_GATE_CHAIN_RE = re.compile(
 )
 DEBUG_ULP_MUTATION_RE = re.compile(r"/debug/ulp/(?:restart|flash|migration)\b", re.IGNORECASE)
 HTTP_POST_FLAG_RE = re.compile(
-    r"-X\s*(?:POST|PUT|DELETE)|--(?:request|method)(?:=|\s+)(?:POST|PUT|DELETE)|--json|--data|--post-data|--post-file|-d\b|requests\.(?:post|put|delete)|\bhttp\s+(?:--?[A-Za-z0-9_-]+\s+)*(?:POST|PUT|DELETE)\b",
+    r"-X\s*(?:POST|PUT|DELETE)|--(?:request|method)(?:=|\s+)(?:POST|PUT|DELETE)|--json|--data|--post-data|--post-file|-d\b|-F\b|--form\b|--form-string\b|-T\b|--upload-file\b|\bdata\s*=|\bmethod\s*=\s*['\"](?:POST|PUT|DELETE)|\.request\(\s*['\"](?:POST|PUT|DELETE)|requests\.(?:post|put|delete)|\bhttp\s+(?:--?[A-Za-z0-9_-]+\s+)*(?:POST|PUT|DELETE)\b",
     re.IGNORECASE,
 )
 
@@ -144,28 +144,49 @@ def _tokens_for_single_command(cmd: str) -> list[str] | None:
         return None
 
 
-def _strip_env_prefix(tokens: list[str]) -> list[str]:
-    idx = 0
-    while idx < len(tokens):
-        tok = tokens[idx]
+def _strip_env_prefix(tokens: list[str], expand_split_string: bool = False) -> list[str]:
+    remaining = list(tokens)
+    while remaining:
+        tok = remaining[0]
         if ENV_ASSIGN_RE.match(tok):
-            idx += 1
+            remaining.pop(0)
             continue
         if Path(tok).name == "env":
-            idx += 1
-            while idx < len(tokens):
-                arg = tokens[idx]
+            remaining.pop(0)
+            while remaining:
+                arg = remaining[0]
                 if arg in {"-i", "--ignore-environment", "-0", "--null"}:
-                    idx += 1
-                elif arg in {"-u", "--unset", "-C", "--chdir"} and idx + 1 < len(tokens):
-                    idx += 2
-                elif arg.startswith(("--unset=", "--chdir=")) or ENV_ASSIGN_RE.match(arg):
-                    idx += 1
+                    remaining.pop(0)
+                elif arg in {"-u", "--unset", "-C", "--chdir"} and len(remaining) > 1:
+                    del remaining[:2]
+                elif arg.startswith(("--unset=", "--chdir=")) or (
+                    arg.startswith(("-u", "-C")) and len(arg) > 2
+                ) or ENV_ASSIGN_RE.match(arg):
+                    remaining.pop(0)
+                elif expand_split_string and (
+                    arg in {"-S", "--split-string"}
+                    or arg.startswith("--split-string=")
+                    or (arg.startswith("-S") and len(arg) > 2)
+                ):
+                    if arg in {"-S", "--split-string"} and len(remaining) > 1:
+                        raw_split = remaining[1]
+                        del remaining[:2]
+                    elif arg.startswith("--split-string="):
+                        raw_split = arg.split("=", 1)[1]
+                        remaining.pop(0)
+                    else:
+                        raw_split = arg[2:]
+                        remaining.pop(0)
+                    try:
+                        extra = shlex.split(raw_split)
+                    except ValueError:
+                        extra = raw_split.split()
+                    remaining = extra + remaining
                 else:
                     break
             continue
         break
-    return tokens[idx:]
+    return remaining
 
 
 def _matches_repo_script(script_arg: str, cwd: Path, repo_root: Path, rel_script: str) -> bool:
@@ -193,15 +214,64 @@ def is_unchained_sign_ota(cmd: str, cwd: Path, repo_root: Path) -> bool:
     return bool(target and _matches_repo_script(target, cwd, repo_root, "scripts/sign-ota.sh"))
 
 
-def is_unchained_deploy_ota(cmd: str, cwd: Path, repo_root: Path) -> bool:
+def _is_unchained_repo_python_script(cmd: str, cwd: Path, repo_root: Path, rel_script: str) -> bool:
     tokens = _tokens_for_single_command(cmd)
     if not tokens:
         return False
     target = _executed_script(tokens, set(), prefix_match="python")
-    return bool(target and _matches_repo_script(target, cwd, repo_root, "scripts/deploy-ota.py"))
+    return bool(target and _matches_repo_script(target, cwd, repo_root, rel_script))
 
 
-def _split_shell_segments(cmd: str) -> list[str]:
+def is_unchained_deploy_ota(cmd: str, cwd: Path, repo_root: Path) -> bool:
+    return _is_unchained_repo_python_script(cmd, cwd, repo_root, "scripts/deploy-ota.py")
+
+
+def _extract_command_subst(cmd: str, start: int) -> tuple[str, int, bool]:
+    """Extract the inner text of $(...) starting at the '$'."""
+    idx = start + 2
+    paren_depth = 1
+    quote: str | None = None
+    escaped = False
+    while idx < len(cmd):
+        ch = cmd[idx]
+        if escaped:
+            escaped = False
+            idx += 1
+            continue
+        if ch == "\\" and quote != "'":
+            escaped = True
+            idx += 1
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            idx += 1
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            idx += 1
+            continue
+        if cmd.startswith("$(", idx):
+            paren_depth += 1
+            idx += 2
+            continue
+        if ch == "(":
+            paren_depth += 1
+            idx += 1
+            continue
+        if ch == ")":
+            paren_depth -= 1
+            if paren_depth == 0:
+                return cmd[start + 2 : idx], idx + 1, True
+            idx += 1
+            continue
+        idx += 1
+    return cmd[start + 2 :], len(cmd), False
+
+
+def _split_shell_segments(cmd: str, depth: int = 0) -> list[str]:
+    if depth > 4:
+        return [cmd.strip()] if cmd.strip() else []
     segments: list[str] = []
     buf: list[str] = []
     quote: str | None = None
@@ -218,6 +288,34 @@ def _split_shell_segments(cmd: str) -> list[str]:
             buf.append(ch)
             escaped = True
             idx += 1
+            continue
+        if quote != "'" and cmd.startswith("$(", idx):
+            inner, next_idx, closed = _extract_command_subst(cmd, idx)
+            if closed:
+                segments.extend(_split_shell_segments(inner, depth + 1))
+                idx = next_idx
+            else:
+                segments.append(cmd[idx:].strip())
+                break
+            continue
+        if quote != "'" and ch == "`":
+            end_idx = idx + 1
+            tick_escaped = False
+            while end_idx < len(cmd):
+                tch = cmd[end_idx]
+                if tick_escaped:
+                    tick_escaped = False
+                elif tch == "\\":
+                    tick_escaped = True
+                elif tch == "`":
+                    break
+                end_idx += 1
+            if end_idx < len(cmd):
+                segments.extend(_split_shell_segments(cmd[idx + 1 : end_idx], depth + 1))
+                idx = end_idx + 1
+            else:
+                segments.append(cmd[idx:].strip())
+                break
             continue
         if quote is not None:
             buf.append(ch)
@@ -250,17 +348,49 @@ def _split_shell_segments(cmd: str) -> list[str]:
 
 
 def _strip_command_wrappers(tokens: list[str]) -> list[str]:
-    stripped = _strip_env_prefix(tokens)
+    stripped = _strip_env_prefix(tokens, expand_split_string=True)
     while stripped:
         head = Path(stripped[0]).name
-        if head in {"time", "nice", "nohup", "command", "builtin"}:
+        if head in {"time", "nice", "nohup", "command", "builtin", "exec"}:
             idx = 1
             while idx < len(stripped) and stripped[idx].startswith("-"):
-                if stripped[idx] in {"-n", "-p", "--adjustment"} and idx + 1 < len(stripped):
+                if stripped[idx] in {"-n", "-p", "--adjustment", "-a"} and idx + 1 < len(stripped):
                     idx += 2
                 else:
                     idx += 1
-            stripped = _strip_env_prefix(stripped[idx:])
+            stripped = _strip_env_prefix(stripped[idx:], expand_split_string=True)
+            continue
+        if head == "sudo":
+            idx = 1
+            while idx < len(stripped):
+                tok = stripped[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok in {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"} and idx + 1 < len(stripped):
+                    idx += 2
+                    continue
+                if tok.startswith("-"):
+                    idx += 1
+                    continue
+                break
+            stripped = _strip_env_prefix(stripped[idx:], expand_split_string=True)
+            continue
+        if head == "xargs":
+            idx = 1
+            while idx < len(stripped):
+                tok = stripped[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok in {"-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "-J", "-R"} and idx + 1 < len(stripped):
+                    idx += 2
+                    continue
+                if tok.startswith("-"):
+                    idx += 1
+                    continue
+                break
+            stripped = _strip_env_prefix(stripped[idx:], expand_split_string=True)
             continue
         if head == "timeout":
             idx = 1
@@ -271,7 +401,7 @@ def _strip_command_wrappers(tokens: list[str]) -> list[str]:
                     idx += 1
             if idx < len(stripped):
                 idx += 1  # skip duration
-            stripped = _strip_env_prefix(stripped[idx:])
+            stripped = _strip_env_prefix(stripped[idx:], expand_split_string=True)
             continue
         if head in {"agy-filter", "ai-filter"}:
             idx = 1
@@ -284,7 +414,7 @@ def _strip_command_wrappers(tokens: list[str]) -> list[str]:
                 else:
                     break
             if idx < len(stripped) and stripped[idx] == "run" and idx + 1 < len(stripped):
-                stripped = _strip_env_prefix(stripped[idx + 1 :])
+                stripped = _strip_env_prefix(stripped[idx + 1 :], expand_split_string=True)
                 continue
         break
     return stripped
@@ -304,6 +434,10 @@ def _segment_invokes_script(segment: str, script_name: str, depth: int = 0) -> b
     head = Path(stripped[0]).name
     if head == script_name:
         return True
+    if head == "eval":
+        return _is_script_invocation(" ".join(stripped[1:]), script_name, depth + 1)
+    if head in {"source", "."}:
+        return len(stripped) > 1 and Path(stripped[1]).name == script_name
     if head in {"bash", "sh", "zsh", "dash"}:
         idx = 1
         while idx < len(stripped):
@@ -319,7 +453,14 @@ def _segment_invokes_script(segment: str, script_name: str, depth: int = 0) -> b
             idx += 1
         return False
     if head.startswith("python"):
-        return any(Path(tok).name == script_name for tok in stripped[1:])
+        for idx, tok in enumerate(stripped[1:], start=1):
+            if tok == "-c" and idx + 1 < len(stripped) and script_name in stripped[idx + 1]:
+                return True
+            if tok.startswith("-c") and len(tok) > 2 and script_name in tok[2:]:
+                return True
+            if Path(tok).name == script_name:
+                return True
+        return False
     return False
 
 
@@ -361,7 +502,7 @@ def guard_shell_command(cmd: str, cwd: Path, repo_root: Path) -> str | None:
     if re.search(r"SUPRAMATIC_OTA_KEY|ota_signing_key|project-ota-key", cmd, re.IGNORECASE):
         return "private OTA signing key access is allowed only via unchained scripts/sign-ota.sh <key-path> ..."
     if re.search(
-        r"(?:^|[\s'\"=/])(?:[^/\s'\"]*/)*[^/\s'\"]*\.(?:pem|key|p12)\b|(?:^|[\s'\"=/])(?:nvs|coredump)[^/\s'\"]*\.bin\b",
+        r"(?:^|[\s'\"=/<])(?:[^/\s'\"]*/)*[^/\s'\"]*\.(?:pem|key|p12)\b|(?:^|[\s'\"=/<])(?:[^/\s'\"]*/)*[^/\s'\"]*(?:nvs|coredump)[^/\s'\"]*\.bin\b",
         cmd,
         re.IGNORECASE,
     ):
@@ -369,12 +510,21 @@ def guard_shell_command(cmd: str, cwd: Path, repo_root: Path) -> str | None:
 
     if re.search(r"\besptool(?:\.py)?\b", cmd) and re.search(r"\berase[_-]flash\b|\berase[_-]region\b", cmd):
         return "esptool erase_flash / erase_region is blocked to protect Wi-Fi, Matter, and HomeKit NVS"
-    if re.search(r"\besptool(?:\.py)?\b", cmd) and re.search(r"\bwrite[_-]flash\b", cmd) and re.search(
-        r"\b0x0*(?:9000|20000|30000|50000)\b", cmd, re.IGNORECASE
+    if (
+        re.search(r"\besptool(?:\.py)?\b", cmd)
+        and re.search(r"\bwrite[_-]flash\b", cmd)
+        and re.search(
+            r"(?:\b0x0*(?:0|8000|9000|20000|22000|30000|50000|60000)\b|\b(?:32768|36864|131072|139264|196608|327680|393216)\b|(?:^|\s)0\s+\S+\.bin\b)",
+            cmd,
+            re.IGNORECASE,
+        )
     ):
-        return "direct esptool write_flash to NVS/otadata/Matter/factory_data offsets is blocked; use scripts/serve-installer.py"
+        return "direct esptool write_flash to bootloader/partition/NVS/otadata/Matter/factory_data/coredump offsets is blocked; use scripts/serve-installer.py"
 
-    if re.search(r"(?:>|>>|\btee\b|\bsed\s+-i\b|\bperl\s+-i\b|\bpython3?\b|\bmv\b|\bcp\b|\brm\b)[^\n]*\bpartitions\.csv\b", cmd):
+    if not _is_unchained_repo_python_script(cmd, cwd, repo_root, "scripts/check-web-installer-plan.py") and re.search(
+        r"(?:>|>>|\btee\b|\bsed\s+-i\b|\bperl\s+-i\b|\bpython3?\b|\bmv\b|\bcp\b|\brm\b|\bdd\b|\bnode\b)[\s\S]*\bpartitions\.csv\b",
+        cmd,
+    ):
         return "modifying partitions.csv from shell is blocked without explicit migration approval"
 
     if is_unchained_deploy_ota(cmd, cwd, repo_root):
@@ -391,9 +541,9 @@ def guard_shell_command(cmd: str, cwd: Path, repo_root: Path) -> str | None:
     return None
 
 
-def _parse_git_invocation(tokens: list[str]) -> tuple[str, list[str], Path | None] | None:
+def _parse_git_invocation(tokens: list[str]) -> tuple[str, list[str], list[Path]] | None:
     idx = 1
-    repo_override: Path | None = None
+    repo_overrides: list[Path] = []
     value_flags = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
     while idx < len(tokens):
         tok = tokens[idx]
@@ -402,8 +552,15 @@ def _parse_git_invocation(tokens: list[str]) -> tuple[str, list[str], Path | Non
             break
         if tok in value_flags and idx + 1 < len(tokens):
             if tok == "-C":
-                repo_override = Path(tokens[idx + 1])
+                repo_overrides.append(Path(tokens[idx + 1]))
             idx += 2
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            repo_overrides.append(Path(tok[2:]))
+            idx += 1
+            continue
+        if tok.startswith("-c") and len(tok) > 2:
+            idx += 1
             continue
         if tok.startswith(("--git-dir=", "--work-tree=", "--namespace=", "--super-prefix=", "--config-env=")):
             idx += 1
@@ -411,8 +568,17 @@ def _parse_git_invocation(tokens: list[str]) -> tuple[str, list[str], Path | Non
         if tok.startswith("-"):
             idx += 1
             continue
-        return tok, tokens[idx + 1 :], repo_override
+        return tok, tokens[idx + 1 :], repo_overrides
     return None
+
+
+def _resolve_git_target_root(cwd: Path, repo_root: Path, overrides: list[Path]) -> Path:
+    if not overrides:
+        return repo_root
+    current = cwd
+    for ov in overrides:
+        current = ov if ov.is_absolute() else (current / ov)
+    return resolve_repo_root(current.resolve(strict=False))
 
 
 def _parse_gh_invocation(tokens: list[str]) -> tuple[list[str], list[str]]:
@@ -441,9 +607,29 @@ def _parse_gh_invocation(tokens: list[str]) -> tuple[list[str], list[str]]:
     return sub_parts, global_repos
 
 
+def _extract_git_push_positionals(sub_tokens: list[str]) -> list[str]:
+    positionals: list[str] = []
+    value_flags = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
+    idx = 0
+    while idx < len(sub_tokens):
+        tok = sub_tokens[idx]
+        if tok == "--":
+            positionals.extend(sub_tokens[idx + 1 :])
+            break
+        if tok in value_flags and idx + 1 < len(sub_tokens):
+            idx += 2
+            continue
+        if not tok.startswith("-"):
+            positionals.append(tok)
+        idx += 1
+    return positionals
+
+
 def check_git_push(sub_tokens: list[str], repo_root: Path) -> str | None:
     if "--dry-run" in sub_tokens or "--help" in sub_tokens or "-h" in sub_tokens:
         return None
+    if "--all" in sub_tokens or "--mirror" in sub_tokens:
+        return "git push --all / --mirror is blocked; push the verified HEAD branch explicitly"
     if (
         "--force" in sub_tokens
         or any(re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", t) for t in sub_tokens)
@@ -451,10 +637,14 @@ def check_git_push(sub_tokens: list[str], repo_root: Path) -> str | None:
         or any(t.startswith("--force-with-lease") for t in sub_tokens)
     ):
         return "force-pushing is blocked; keep history linear"
-    positionals = [t for t in sub_tokens if not t.startswith("-")]
+    positionals = _extract_git_push_positionals(sub_tokens)
     for pos in positionals:
         if pos.startswith("+"):
             return "force-pushing (+refspec) is blocked; keep history linear"
+    is_delete = "--delete" in sub_tokens or any(re.fullmatch(r"-[A-Za-z]*d[A-Za-z]*", t) for t in sub_tokens)
+    for spec in positionals[1:]:
+        if spec in {":main", ":refs/heads/main"} or (is_delete and spec in {"main", "refs/heads/main"}):
+            return "deleting main on remote is blocked"
 
     status = run_git(repo_root, "status", "--porcelain", "--untracked-files=no")
     if status.returncode == 0 and status.stdout.strip():
@@ -463,6 +653,16 @@ def check_git_push(sub_tokens: list[str], repo_root: Path) -> str | None:
     if head.returncode != 0 or not head.stdout.strip():
         return "cannot resolve git HEAD for push verification"
     head_sha = head.stdout.strip()
+    if not is_delete:
+        for spec in positionals[1:]:
+            if spec.startswith(":"):
+                continue
+            src = spec.split(":", 1)[0]
+            if not src:
+                continue
+            src_res = run_git(repo_root, "rev-parse", "--verify", f"{src}^{{commit}}")
+            if src_res.returncode != 0 or src_res.stdout.strip() != head_sha:
+                return f"pushed refspec source '{src}' does not match verified HEAD {head_sha[:12]}; verify that commit first"
     changed = collect_changed_files(repo_root)
     ok, msg = verify_receipt(repo_root, head_sha, changed)
     if not ok:
@@ -470,35 +670,43 @@ def check_git_push(sub_tokens: list[str], repo_root: Path) -> str | None:
     return None
 
 
+def _read_pr_body_file(raw_path: str, cwd: Path) -> tuple[str | None, str | None]:
+    if raw_path == "-":
+        return None, "gh pr create --body-file - is not allowed; pass a regular file path"
+    body_path = Path(raw_path)
+    if not body_path.is_absolute():
+        body_path = (cwd / body_path).resolve(strict=False)
+    if not body_path.is_file():
+        return None, f"--body-file not found: {body_path}"
+    return body_path.read_text(encoding="utf-8"), None
+
+
 def _extract_pr_body_from_tokens(tokens: list[str], cwd: Path) -> tuple[str | None, str | None]:
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
-        if tok == "--body" and idx + 1 < len(tokens):
+        if tok in {"--body", "-b"} and idx + 1 < len(tokens):
             return tokens[idx + 1], None
         if tok.startswith("--body="):
             return tok.split("=", 1)[1], None
-        if tok == "--body-file" and idx + 1 < len(tokens):
-            body_path = Path(tokens[idx + 1])
-            if not body_path.is_absolute():
-                body_path = (cwd / body_path).resolve(strict=False)
-            if not body_path.is_file():
-                return None, f"--body-file not found: {body_path}"
-            return body_path.read_text(encoding="utf-8"), None
+        if tok.startswith("-b") and len(tok) > 2:
+            return tok[2:], None
+        if tok in {"--body-file", "-F"} and idx + 1 < len(tokens):
+            return _read_pr_body_file(tokens[idx + 1], cwd)
         if tok.startswith("--body-file="):
-            body_path = Path(tok.split("=", 1)[1])
-            if not body_path.is_absolute():
-                body_path = (cwd / body_path).resolve(strict=False)
-            if not body_path.is_file():
-                return None, f"--body-file not found: {body_path}"
-            return body_path.read_text(encoding="utf-8"), None
+            return _read_pr_body_file(tok.split("=", 1)[1], cwd)
+        if tok.startswith("-F") and len(tok) > 2:
+            return _read_pr_body_file(tok[2:], cwd)
         idx += 1
-    return None, "gh pr create requires --body or --body-file containing SHA-bound local check and review stamps"
+    return None, "gh pr create requires --body/-b or --body-file/-F containing SHA-bound local check and review stamps"
 
 
-def check_gh_pr_create(tokens: list[str], cwd: Path, repo_root: Path) -> str | None:
+def check_gh_pr_create(tokens: list[str], global_repos: list[str], cwd: Path, repo_root: Path) -> str | None:
     if "--help" in tokens or "-h" in tokens:
         return None
+    for repo_arg in global_repos:
+        if repo_arg not in {"0Bu/supramatic-hcp-esp32", "github.com/0Bu/supramatic-hcp-esp32"}:
+            return f"unexpected --repo target {repo_arg}"
     body, err = _extract_pr_body_from_tokens(tokens, cwd)
     if err:
         return err
@@ -546,7 +754,10 @@ def _is_readonly_gh_api(tokens: list[str]) -> bool:
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
-        if tok in {"-X", "--method"}:
+        if tok == "--":
+            idx += 1
+            continue
+        if tok == "--method":
             if idx + 1 >= len(tokens) or tokens[idx + 1].upper() != "GET":
                 return False
             idx += 2
@@ -556,15 +767,32 @@ def _is_readonly_gh_api(tokens: list[str]) -> bool:
                 return False
             idx += 1
             continue
-        if tok.startswith("-X") and len(tok) > 2:
-            if tok[2:].upper() != "GET":
-                return False
-            idx += 1
-            continue
-        if tok in {"-f", "-F", "--field", "--raw-field", "--input"} or tok.startswith(
-            ("--field=", "--raw-field=", "--input=", "-f", "-F")
-        ):
+        if tok in {"--field", "--raw-field", "--input"} or tok.startswith(("--field=", "--raw-field=", "--input=")):
             return False
+        if tok in {"--header", "--jq", "--template", "--hostname", "--cache", "--preview"}:
+            idx += 2
+            continue
+        if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+            pos = 1
+            consumed_next = False
+            while pos < len(tok):
+                ch = tok[pos]
+                if ch in {"f", "F"}:
+                    return False
+                if ch == "X":
+                    method = tok[pos + 1 :] if pos + 1 < len(tok) else (tokens[idx + 1] if idx + 1 < len(tokens) else "")
+                    if pos + 1 == len(tok):
+                        consumed_next = True
+                    if method.upper() != "GET":
+                        return False
+                    break
+                if ch in {"H", "q", "t"}:
+                    if pos + 1 == len(tok):
+                        consumed_next = True
+                    break
+                pos += 1
+            idx += 2 if consumed_next else 1
+            continue
         idx += 1
     joined = " ".join(tokens)
     if re.search(r"\bgraphql\b|/pulls/\d+/merge\b|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest", joined):
@@ -581,6 +809,56 @@ def _check_gh_api_segment(tokens: list[str]) -> str | None:
     return "mutating or chained non-GET gh api invocations are blocked"
 
 
+def _check_shell_wrapper_payload(payload: str, depth: int = 0) -> str | None:
+    if depth > 4:
+        return "nested shell wrapper depth exceeded; run git push and gh pr directly"
+    segments = _split_shell_segments(payload)
+    if not segments:
+        if PR_GATE_CHAIN_RE.search(payload) or re.search(r"\b(?:git|gh)\b", payload):
+            return "git push, gh pr, and gh api commands must not run inside shell wrappers"
+        return None
+    for seg in segments:
+        try:
+            seg_tokens = _strip_command_wrappers(shlex.split(seg))
+        except ValueError:
+            if PR_GATE_CHAIN_RE.search(seg) or re.search(r"\b(?:git|gh)\b", seg):
+                return "unparseable git/gh invocation inside shell wrapper is blocked"
+            continue
+        if not seg_tokens:
+            continue
+        seg_bin = Path(seg_tokens[0]).name
+        if seg_bin in {"bash", "sh", "zsh", "dash", "eval", "source", "."}:
+            err = _check_shell_wrapper_payload(" ".join(seg_tokens[1:]), depth + 1)
+            if err:
+                return err
+            continue
+        if seg_bin == "git":
+            parsed = _parse_git_invocation(seg_tokens)
+            if parsed and parsed[0] == "push":
+                return "git push commands must not run inside shell wrappers"
+            continue
+        if seg_bin == "gh":
+            sub_parts, _ = _parse_gh_invocation(seg_tokens)
+            if sub_parts in (["pr", "create"], ["pr", "merge"]):
+                return "gh pr commands must not run inside shell wrappers"
+            if sub_parts[:1] == ["api"]:
+                return "gh api must not run inside shell wrappers"
+    return None
+
+
+def _extract_shell_c_payloads(stripped: list[str]) -> list[str]:
+    payloads: list[str] = []
+    idx = 1
+    while idx < len(stripped):
+        tok = stripped[idx]
+        if re.fullmatch(r"-[A-Za-z]*c", tok) and idx + 1 < len(stripped):
+            payloads.append(stripped[idx + 1])
+            idx += 2
+            continue
+        idx += 1
+    return payloads or ([" ".join(stripped[1:])] if len(stripped) > 1 else [])
+
+
 def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
     if not cmd:
         return None
@@ -592,16 +870,34 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
             try:
                 seg_tokens = _strip_command_wrappers(shlex.split(seg))
             except ValueError:
-                if re.search(r"\bgh\b[^\n]*\bapi\b", seg):
-                    return "mutating or unparseable gh api chain is blocked"
+                if PR_GATE_CHAIN_RE.search(seg) or re.search(r"\b(?:git|gh)\b", seg):
+                    return "mutating or unparseable git/gh invocation is blocked"
                 continue
             if not seg_tokens:
                 continue
             seg_bin = Path(seg_tokens[0]).name
-            if seg_bin in {"bash", "sh", "zsh", "dash"} and re.search(r"\bgh\b[^\n]*\bapi\b", seg):
-                return "gh api must not run inside shell wrappers when chained"
+            if seg_bin in {"bash", "sh", "zsh", "dash"}:
+                for payload in _extract_shell_c_payloads(seg_tokens):
+                    err = _check_shell_wrapper_payload(payload)
+                    if err:
+                        return err
+                if re.search(r"\bgh\b[^\n]*\bapi\b", seg):
+                    return "gh api must not run inside shell wrappers when chained"
+                continue
+            if seg_bin in {"eval", "source", "."}:
+                err = _check_shell_wrapper_payload(" ".join(seg_tokens[1:]))
+                if err:
+                    return err
+                continue
+            if seg_bin == "git":
+                parsed = _parse_git_invocation(seg_tokens)
+                if parsed and parsed[0] == "push":
+                    return "git push and gh pr commands must be direct and unchained"
+                continue
             if seg_bin == "gh":
                 sub_parts, _ = _parse_gh_invocation(seg_tokens)
+                if sub_parts in (["pr", "create"], ["pr", "merge"]):
+                    return "git push and gh pr commands must be direct and unchained"
                 if sub_parts[:1] == ["api"]:
                     err = _check_gh_api_segment(seg_tokens)
                     if err:
@@ -614,6 +910,10 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
     bin_name = Path(stripped[0]).name
 
     if bin_name in {"bash", "sh", "zsh", "dash"}:
+        for payload in _extract_shell_c_payloads(stripped):
+            err = _check_shell_wrapper_payload(payload)
+            if err:
+                return err
         joined = " ".join(stripped[1:])
         if PR_GATE_CHAIN_RE.search(joined):
             return "git push and gh pr commands must not run inside shell wrappers"
@@ -621,20 +921,20 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
             return "gh api must not run inside shell wrappers"
         return None
 
+    if bin_name in {"eval", "source", "."}:
+        return _check_shell_wrapper_payload(" ".join(stripped[1:]))
+
     if bin_name == "git":
         parsed = _parse_git_invocation(stripped)
         if parsed and parsed[0] == "push":
-            target_root = repo_root
-            if parsed[2] is not None:
-                override = parsed[2] if parsed[2].is_absolute() else (cwd / parsed[2])
-                target_root = resolve_repo_root(override.resolve(strict=False))
+            target_root = _resolve_git_target_root(cwd, repo_root, parsed[2])
             return check_git_push(parsed[1], target_root)
         return None
 
     if bin_name == "gh":
         sub_parts, global_repos = _parse_gh_invocation(stripped)
         if sub_parts == ["pr", "create"]:
-            return check_gh_pr_create(stripped, cwd, repo_root)
+            return check_gh_pr_create(stripped, global_repos, cwd, repo_root)
         if sub_parts == ["pr", "merge"]:
             return check_gh_pr_merge(stripped, global_repos)
         if sub_parts[:1] == ["api"]:
@@ -653,6 +953,19 @@ def find_clang_format_18() -> str | None:
     return None
 
 
+def _is_formattable_first_party_path(rel: Path) -> bool:
+    if rel.suffix not in {".cpp", ".hpp", ".h", ".c"} or not rel.parts:
+        return False
+    if rel.parts[0] in {"main", "test"}:
+        return True
+    return (
+        len(rel.parts) >= 3
+        and rel.parts[0] == "spikes"
+        and rel.parts[1] in {"ulp-hcp", "hcp-startup-capture", "hcp-reference-capture"}
+        and rel.parts[2] == "main"
+    )
+
+
 def handle_post_format(args: dict[str, Any], repo_root: Path) -> int:
     raw_path = file_path_from_args(args)
     if raw_path:
@@ -661,12 +974,12 @@ def handle_post_format(args: dict[str, Any], repo_root: Path) -> int:
             target = (repo_root / target).resolve(strict=False)
         else:
             target = target.resolve(strict=False)
-        if target.is_file() and target.suffix in {".cpp", ".hpp", ".h"}:
+        if target.is_file():
             try:
                 rel = target.relative_to(repo_root.resolve(strict=False))
             except ValueError:
                 rel = None
-            if rel and rel.parts and rel.parts[0] in {"main", "test"}:
+            if rel and _is_formattable_first_party_path(rel):
                 fmt = find_clang_format_18()
                 if fmt:
                     subprocess.run([fmt, "-i", str(target)], capture_output=True, check=False)

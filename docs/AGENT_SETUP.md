@@ -61,9 +61,9 @@ gh pr merge <nr> --match-head-commit <40-hex-head-sha> --squash
 ## Safety Hooks
 
 `.agents/hooks.json` enforces fail-closed guards without slowing down normal editing:
-- **`pre-tool-guards`** (`PreToolUse`): blocks reading/copying `*.pem`, `*.key`, `*.p12`, raw NVS/coredump binaries, or `SUPRAMATIC_OTA_KEY`; blocks edits to `partitions.csv`; blocks `esptool erase_flash` and NVS-offset writes; blocks raw HTTP mutations to `/ota`, `/motion`, `/door-name`, `/unpair`, `/matter/*`, `/pairing-code`, `POST /syslog`, and `POST /debug/ulp/{restart,flash,migration}`. Allows unchained `scripts/sign-ota.sh` and `scripts/deploy-ota.py` invocations as well as read-only `/status`, `/ota/status`, `/debug/ulp*`, `/session`, `/syslog`, and `POST /mcp`.
+- **`pre-tool-guards`** (`PreToolUse`): blocks reading/copying `*.pem`, `*.key`, `*.p12`, raw NVS/coredump binaries, or `SUPRAMATIC_OTA_KEY`; blocks edits to `partitions.csv`; blocks `esptool erase_flash` and NVS-offset writes; blocks raw HTTP mutations to `/ota`, `/motion`, `/door-name`, `/unpair`, `/matter/*`, `/pairing-code`, `POST /syslog`, and `POST /debug/ulp/{restart,flash,migration}`. Allows unchained `scripts/sign-ota.sh` and `scripts/deploy-ota.py` invocations as well as read-only `/status`, `/ota/status`, `/ota/stable/status`, `/debug/ulp*`, `/session`, `/syslog`, and `POST /mcp`.
 - **`pr-gates`** (`PreToolUse` on `run_command`): verifies the local HEAD-SHA receipt (including sanitizer, firmware, and ULP-bridge tier requirements) before `git push`, verifies required PR stamps before `gh pr create`, allows read-only `gh api` GET queries (including `| jq` pipes) while blocking mutating/GraphQL API calls, and enforces `--match-head-commit <sha> --squash` on `gh pr merge`.
-- **`cpp-format`** (`PostToolUse` on file edits): automatically runs `clang-format-18 -i` on edited `.cpp`/`.hpp`/`.h` files under `main/` and `test/`.
+- **`cpp-format`** (`PostToolUse` on file edits): automatically runs `clang-format-18 -i` on edited `.cpp`/`.hpp`/`.h`/`.c` files under `main/`, `test/`, and `spikes/{ulp-hcp,hcp-startup-capture,hcp-reference-capture}/main`.
 
 Verify all hooks and gate rules at any time with:
 
