@@ -10,7 +10,8 @@ references in `dependencies.lock.json` (ESP HomeKit SDK), `esp-idf-toolchain.txt
 (ESP Component Registry).
 
 ```sh
-scripts/check-local.sh
+scripts/check-local.sh          # automatic Tier 1 / Tier 2 / Tier 3 by changed files
+scripts/check-local.sh --full   # force all host, sanitizer, 3-profile SDK & ULP bridge builds
 ```
 
 Individual gates:

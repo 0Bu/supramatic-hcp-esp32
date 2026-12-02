@@ -82,23 +82,41 @@ HEAP_GLOBS = (
     "profiles/*/sdkconfig.defaults",
 )
 
-HYGIENE_ALLOWLIST_PREFIXES = (
-    "test/",
-    "prototypes/",
-    "tools/agent-hooks/",
+HOST_CODE_SCRIPTS = {
+    "scripts/run-mock-tests.sh",
+    "scripts/run-runtime-integration-tests.sh",
+    "scripts/run-sanitizer-tests.sh",
+}
+
+HOST_CODE_SUFFIXES = (".cpp", ".hpp", ".h", ".c", ".mjs", ".js", ".html")
+
+ULP_BRIDGE_EXACT = {
+    "partitions.csv",
+    "sdkconfig.defaults",
+    "esp-idf-toolchain.txt",
+    "esp-matter-toolchain.txt",
+    "security/ota-public-key.txt",
+    "main/logic/ota_policy.hpp",
+    "main/logic/ulp_continuation.hpp",
+    "scripts/ci-build-ulp-bridge.sh",
+    "scripts/check-product-ulp.py",
+    "scripts/check-rtc-abi.py",
+    "scripts/ota-artifact.py",
+    "scripts/verify-ota-artifact.py",
+    "scripts/sign-ota.sh",
+    "scripts/ulp-owner-contract.py",
+}
+
+ULP_BRIDGE_PREFIXES = (
+    "main/ulp/",
+    "main/hcp_ulp",
+    "main/ulp_",
+    "main/ota",
+    "profiles/",
+    "scripts/prepare-ulp-",
 )
 
-PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 CONFLICT_RE = re.compile(r"^(?:<{7}(?: |\t|$)|={7}$|>{7}(?: |\t|$))")
-PRIVATE_IPV4_RE = re.compile(
-    r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"
-)
-MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b")
-PLACEHOLDER_MACS = {
-    "00:00:00:00:00:00",
-    "ff:ff:ff:ff:ff:ff",
-}
-PLACEHOLDER_MAC_RE = re.compile(r"^02:00:00:00:00:[0-9a-f]{2}$")
 
 
 def normalize_path(path: str) -> str:
@@ -118,6 +136,32 @@ def is_firmware_relevant(paths: Iterable[str]) -> bool:
         if path.startswith(FIRMWARE_PREFIXES):
             if path.startswith("main/") and path.endswith(".md"):
                 continue
+            return True
+        if path.startswith("dependencies.lock"):
+            return True
+    return False
+
+
+def needs_host_code_checks(paths: Iterable[str]) -> bool:
+    normalized = [normalize_path(p) for p in paths if normalize_path(p)]
+    if is_firmware_relevant(normalized):
+        return True
+    for path in normalized:
+        if path.startswith("test/") and not path.startswith("test/contracts/"):
+            return True
+        if path.endswith(HOST_CODE_SUFFIXES):
+            return True
+        if path in HOST_CODE_SCRIPTS or (path.startswith("scripts/test-") and path.endswith(".sh")):
+            return True
+    return False
+
+
+def needs_ulp_bridge(paths: Iterable[str]) -> bool:
+    for raw in paths:
+        path = normalize_path(raw)
+        if not path:
+            continue
+        if path in ULP_BRIDGE_EXACT or path.startswith(ULP_BRIDGE_PREFIXES):
             return True
         if path.startswith("dependencies.lock"):
             return True
@@ -184,10 +228,22 @@ def validate_pr_body(body: str, head_sha: str, changed_files: Iterable[str]) -> 
 
 
 def format_pr_checklist(
-    head_sha: str, changed_files: Iterable[str], *, firmware_checked: bool = False
+    head_sha: str,
+    changed_files: Iterable[str],
+    *,
+    firmware_checked: bool = False,
+    sanitizers_checked: bool = False,
+    ulp_bridge_checked: bool = False,
 ) -> str:
     files = [normalize_path(p) for p in changed_files if normalize_path(p)]
-    mode = "host + firmware" if firmware_checked else "host-only"
+    if ulp_bridge_checked and firmware_checked:
+        mode = "tier-3 full+ulp-bridge"
+    elif firmware_checked:
+        mode = "tier-2 firmware+ulp"
+    elif sanitizers_checked:
+        mode = "tier-2 host+sanitizers"
+    else:
+        mode = "tier-1 docs/contracts"
     lines = [
         f"- [x] `$local-checks` passed ({mode}) @ {head_sha}",
         f"- [ ] `$project-review` clean @ {head_sha}",
@@ -242,21 +298,9 @@ def collect_changed_files(repo_root: Path, base_ref: str | None = None) -> list[
 
 
 def _scan_line_for_hygiene(path: str, lineno: int | str, text: str) -> list[str]:
-    findings: list[str] = []
-    if PRIVATE_KEY_RE.search(text):
-        findings.append(f"{path}:{lineno}: private key block detected")
     if CONFLICT_RE.match(text):
-        findings.append(f"{path}:{lineno}: merge conflict marker detected")
-    if not path.startswith(HYGIENE_ALLOWLIST_PREFIXES):
-        for match in PRIVATE_IPV4_RE.finditer(text):
-            findings.append(
-                f"{path}:{lineno}: private LAN IPv4 {match.group(0)} (use RFC 5737 192.0.2.x or loopback)"
-            )
-        for match in MAC_RE.finditer(text):
-            mac = match.group(0).lower()
-            if mac not in PLACEHOLDER_MACS and not PLACEHOLDER_MAC_RE.match(mac):
-                findings.append(f"{path}:{lineno}: hardware MAC/BSSID {match.group(0)}")
-    return findings
+        return [f"{path}:{lineno}: merge conflict marker detected"]
+    return []
 
 
 def scan_unified_diff(diff_text: str) -> list[str]:
@@ -327,14 +371,23 @@ def write_receipt(
     firmware_required: bool,
     firmware_checked: bool,
     suites: list[str],
+    *,
+    host_code_required: bool | None = None,
+    sanitizers_checked: bool | None = None,
+    ulp_bridge_required: bool | None = None,
+    ulp_bridge_checked: bool | None = None,
 ) -> Path:
     path = receipt_path(repo_root)
     payload = {
         "schema": 1,
         "head_sha": head_sha,
         "base_ref": base_ref,
+        "host_code_required": firmware_required if host_code_required is None else host_code_required,
+        "sanitizers_checked": firmware_checked if sanitizers_checked is None else sanitizers_checked,
         "firmware_required": firmware_required,
         "firmware_checked": firmware_checked,
+        "ulp_bridge_required": firmware_required if ulp_bridge_required is None else ulp_bridge_required,
+        "ulp_bridge_checked": firmware_checked if ulp_bridge_checked is None else ulp_bridge_checked,
         "suites": suites,
         "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
@@ -358,11 +411,23 @@ def verify_receipt(repo_root: Path, expected_head: str, changed_files: Iterable[
             False,
             f"local check receipt is for {data.get('head_sha')}, expected HEAD {expected_head}; rerun scripts/check-local.sh",
         )
+    if needs_host_code_checks(changed_files) and "sanitizers_checked" in data and not bool(data.get("sanitizers_checked")):
+        return (
+            False,
+            "host-code/firmware files changed, but local receipt omitted Linux sanitizers; rerun scripts/check-local.sh",
+        )
     if is_firmware_relevant(changed_files) and not bool(data.get("firmware_checked")):
         return (
             False,
             "firmware-relevant files changed, but local receipt recorded host-only checks; rerun scripts/check-local.sh --firmware",
         )
+    if needs_ulp_bridge(changed_files):
+        bridge_ok = data.get("ulp_bridge_checked") if "ulp_bridge_checked" in data else data.get("firmware_checked")
+        if not bool(bridge_ok):
+            return (
+                False,
+                "ULP/OTA/profile/toolchain files changed, but local receipt omitted ULP bridge checks; rerun scripts/check-local.sh --full",
+            )
     return True, "local check receipt verified"
 
 
@@ -376,6 +441,8 @@ def main() -> int:
     parser.add_argument("--print-checklist", action="store_true")
     parser.add_argument("--head", default="")
     parser.add_argument("--firmware-checked", choices=("true", "false"), default="false")
+    parser.add_argument("--sanitizers-checked", choices=("true", "false"), default="false")
+    parser.add_argument("--ulp-bridge-checked", choices=("true", "false"), default="false")
     parser.add_argument("--suites", default="")
     args = parser.parse_args()
 
@@ -400,7 +467,9 @@ def main() -> int:
             json.dumps(
                 {
                     "changed_files": changed,
+                    "host_code_checks": needs_host_code_checks(changed),
                     "firmware_relevant": is_firmware_relevant(changed),
+                    "ulp_bridge_required": needs_ulp_bridge(changed),
                     "motion_audit": needs_motion_audit(changed),
                     "heap_review": needs_heap_review(changed),
                     "required_stamps": required_stamps(changed),
@@ -421,6 +490,10 @@ def main() -> int:
             is_firmware_relevant(changed),
             args.firmware_checked == "true",
             suites,
+            host_code_required=needs_host_code_checks(changed),
+            sanitizers_checked=(args.sanitizers_checked == "true"),
+            ulp_bridge_required=needs_ulp_bridge(changed),
+            ulp_bridge_checked=(args.ulp_bridge_checked == "true"),
         )
         print(f"receipt: wrote {out}")
         return 0
@@ -432,6 +505,8 @@ def main() -> int:
                 head,
                 changed,
                 firmware_checked=(args.firmware_checked == "true"),
+                sanitizers_checked=(args.sanitizers_checked == "true"),
+                ulp_bridge_checked=(args.ulp_bridge_checked == "true"),
             )
         )
         return 0

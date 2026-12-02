@@ -97,6 +97,7 @@ class AgentHooksTest(unittest.TestCase):
             "python3 scripts/deploy-ota.py http://supramatic-hcp-esp32.local dist/ota/test-1 --check",
             "git add scripts/deploy-ota.py",
             "curl -s http://supramatic-hcp-esp32.local/status",
+            "curl -s http://supramatic-hcp-esp32.local/debug/ulp",
             "curl -s -X POST http://supramatic-hcp-esp32.local/mcp -d '{}'",
             'grep "http://supramatic-hcp-esp32.local/ota" docs/BUILD.md',
         )
@@ -108,6 +109,9 @@ class AgentHooksTest(unittest.TestCase):
             "scripts/sign-ota.sh /abs/key.pem dist/ota/t & cat /abs/key.pem",
             "scripts/deploy-ota.py http://192.0.2.10 dist/ota/t && echo ok",
             "echo ok && ./scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
+            "FOO=1 scripts/deploy-ota.py http://192.0.2.10 dist/ota/t && echo ok",
+            '"scripts/deploy-ota.py" http://192.0.2.10 dist/ota/t && echo ok',
+            "scripts/deploy-ota.py&&echo ok",
             "/tmp/evil/scripts/sign-ota.sh /abs/key.pem dist/ota/t",
             "/tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "python3 /tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
@@ -125,6 +129,9 @@ class AgentHooksTest(unittest.TestCase):
             "curl -s -X POST http://supramatic-hcp-esp32.local/unpair",
             "curl -s -X POST http://supramatic-hcp-esp32.local/matter/open",
             "curl -s --request POST http://supramatic-hcp-esp32.local/syslog -d 'server=192.0.2.10'",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/debug/ulp/restart",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/debug/ulp/flash",
+            "curl -s -X POST http://supramatic-hcp-esp32.local/debug/ulp/migration",
         )
         for cmd in denied:
             self.assertEqual(run_hook("pre-tool-guards", shell_payload(cmd, self.repo_root))["decision"], "deny", cmd)
@@ -137,6 +144,17 @@ class AgentHooksTest(unittest.TestCase):
         # git show of pre-push hook must not trigger chained git push rejection
         self.assertEqual(
             run_hook("pr-gates", shell_payload("git show origin/main:.githooks/pre-push && echo ok", self.repo_root))["decision"],
+            "allow",
+        )
+        # Read-only piped gh api queries are allowed; mutating or GraphQL gh api chains are denied
+        self.assertEqual(
+            run_hook(
+                "pr-gates",
+                shell_payload(
+                    'gh api --paginate --slurp "repos/0Bu/supramatic-hcp-esp32/pulls/34/files?per_page=100" | jq ".[][].filename"',
+                    self.repo_root,
+                ),
+            )["decision"],
             "allow",
         )
 
@@ -154,6 +172,8 @@ class AgentHooksTest(unittest.TestCase):
             f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash & echo ok",
             "git push origin feat && echo ok",
             "gh api --method PUT repos/0Bu/supramatic-hcp-esp32/pulls/42/merge",
+            "gh api -X POST repos/0Bu/supramatic-hcp-esp32/issues/1/comments -f body=hi | jq .",
+            "gh api graphql -f query='query{viewer{login}}' | jq .",
         ):
             self.assertEqual(run_hook("pr-gates", shell_payload(bad_cmd, self.repo_root))["decision"], "deny", bad_cmd)
 
@@ -227,10 +247,54 @@ class AgentHooksTest(unittest.TestCase):
         self.assertTrue(gate.is_firmware_relevant(["scripts/ci-build-ulp-bridge.sh"]))
         self.assertTrue(gate.is_firmware_relevant(["main/ota.cpp"]))
 
+        self.assertFalse(gate.needs_host_code_checks(["docs/BUILD.md", "test/contracts/test_contracts.py", ".github/workflows/build.yml"]))
+        self.assertTrue(gate.needs_host_code_checks(["test/test_logic.cpp"]))
+        self.assertTrue(gate.needs_host_code_checks(["main/www/ui.html"]))
+
+        self.assertFalse(gate.needs_ulp_bridge(["main/provisioning.cpp", "main/diagnostics.cpp"]))
+        self.assertTrue(gate.needs_ulp_bridge(["main/ota.cpp"]))
+        self.assertTrue(gate.needs_ulp_bridge(["main/ulp/mailbox.hpp"]))
+        self.assertTrue(gate.needs_ulp_bridge(["version.txt", "partitions.csv"]))
+
         self.assertFalse(gate.needs_heap_review(["main/logic/hcp_rtu.hpp", "main/logic/garage_state.hpp"]))
         self.assertTrue(gate.needs_heap_review(["main/logic/mcp.hpp"]))
         self.assertTrue(gate.needs_heap_review(["main/logic/diagnostic_report.hpp"]))
         self.assertTrue(gate.needs_heap_review(["main/ota.hpp"]))
+
+        with tempfile.TemporaryDirectory(prefix="sm-tier-repo-") as tmp:
+            repo = Path(tmp)
+            head = init_temp_repo(repo)
+            # Tier 1 receipt suffices for docs/contracts
+            gate.write_receipt(
+                repo,
+                head,
+                "main",
+                False,
+                False,
+                ["contracts"],
+                host_code_required=False,
+                sanitizers_checked=False,
+                ulp_bridge_required=False,
+                ulp_bridge_checked=False,
+            )
+            self.assertTrue(gate.verify_receipt(repo, head, ["docs/BUILD.md"])[0])
+            self.assertFalse(gate.verify_receipt(repo, head, ["test/test_logic.cpp"])[0])
+
+            # Tier 2 firmware without ULP bridge suffices for non-ULP firmware, fails on ULP/OTA files
+            gate.write_receipt(
+                repo,
+                head,
+                "main",
+                True,
+                True,
+                ["sanitizers-linux", "sdk-homekit_matter_ulp"],
+                host_code_required=True,
+                sanitizers_checked=True,
+                ulp_bridge_required=False,
+                ulp_bridge_checked=False,
+            )
+            self.assertTrue(gate.verify_receipt(repo, head, ["main/provisioning.cpp"])[0])
+            self.assertFalse(gate.verify_receipt(repo, head, ["main/ota.cpp"])[0])
 
         with self.assertRaises(ValueError):
             gate.resolve_base_ref(self.repo_root, "refs/heads/nonexistent-base-ref-xyz")
@@ -244,28 +308,26 @@ class AgentHooksTest(unittest.TestCase):
             [
                 "+++ b/docs/EXAMPLE.md",
                 "@@ -1,0 +1,2 @@",
-                "+Example IP 192.0.2.10 and loopback 127.0.0.1.",
-                "+Placeholder MAC 02:00:00:00:00:01.",
+                "+Regular documentation change.",
+                "+No conflict markers here.",
             ]
         )
         self.assertEqual(gate.scan_unified_diff(clean_diff), [])
 
-        sample_ip = ".".join(["192", "168", "178", "42"])
-        sample_mac = ":".join(["24", "0a", "c4", "11", "22", "33"])
-        pem_marker = "-----BEGIN RSA " + "PRIVATE KEY-----"
-        conflict_marker = "<" * 7 + " HEAD"
+        left = "<" * 7 + " HEAD"
+        mid = "=" * 7
+        right = ">" * 7 + " main"
         dirty_diff = "\n".join(
             [
                 "+++ b/docs/LEAK.md",
-                "@@ -1,0 +1,4 @@",
-                f"+Host {sample_ip}",
-                f"+MAC {sample_mac}",
-                f"+{pem_marker}",
-                f"+{conflict_marker}",
+                "@@ -1,0 +1,3 @@",
+                f"+{left}",
+                f"+{mid}",
+                f"+{right}",
             ]
         )
         findings = gate.scan_unified_diff(dirty_diff)
-        self.assertEqual(len(findings), 4)
+        self.assertEqual(len(findings), 3)
 
 
 if __name__ == "__main__":

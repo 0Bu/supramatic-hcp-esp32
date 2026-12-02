@@ -56,7 +56,12 @@ ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 EXECUTOR_PREFIX_RE = re.compile(r"(?:^|[;&|\s])(?:(?:ba|z|da)?sh|python3?(?:\.\d+)?|env)\b")
 PR_GATE_CHAIN_RE = re.compile(
     r"\bgit(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\s+)\S+|--[a-z-]+))*\s+push\b"
-    r"|\bgh(?:\s+(?:-R\s*\S+|--repo(?:=|\s+)\S+))*\s+(?:pr\s+(?:create|merge)|api)\b"
+    r"|\bgh(?:\s+(?:-R\s*\S+|--repo(?:=|\s+)\S+))*\s+pr\s+(?:create|merge)\b"
+)
+DEBUG_ULP_MUTATION_RE = re.compile(r"/debug/ulp/(?:restart|flash|migration)\b", re.IGNORECASE)
+HTTP_POST_FLAG_RE = re.compile(
+    r"-X\s*(?:POST|PUT|DELETE)|--request(?:=|\s+)(?:POST|PUT|DELETE)|--json|--data|-d\b|requests\.(?:post|put|delete)",
+    re.IGNORECASE,
 )
 
 
@@ -196,13 +201,60 @@ def is_unchained_deploy_ota(cmd: str, cwd: Path, repo_root: Path) -> bool:
     return bool(target and _matches_repo_script(target, cwd, repo_root, "scripts/deploy-ota.py"))
 
 
-def _is_script_invocation(cmd: str, script_name: str) -> bool:
-    tokens = _tokens_for_single_command(cmd)
-    if tokens is None:
+def _split_shell_segments(cmd: str) -> list[str]:
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    idx = 0
+    while idx < len(cmd):
+        ch = cmd[idx]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            idx += 1
+            continue
+        if ch == "\\" and quote != "'":
+            buf.append(ch)
+            escaped = True
+            idx += 1
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            idx += 1
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            buf.append(ch)
+            idx += 1
+            continue
+        if cmd.startswith(("&&", "||"), idx):
+            if buf:
+                segments.append("".join(buf))
+                buf.clear()
+            idx += 2
+            continue
+        if ch in {";", "|", "&", "\n", "\r", "(", ")"}:
+            if buf:
+                segments.append("".join(buf))
+                buf.clear()
+            idx += 1
+            continue
+        buf.append(ch)
+        idx += 1
+    if buf:
+        segments.append("".join(buf))
+    return [seg.strip() for seg in segments if seg.strip()]
+
+
+def _segment_invokes_script(segment: str, script_name: str) -> bool:
+    try:
+        tokens = shlex.split(segment)
+    except ValueError:
         escaped = re.escape(script_name)
-        if re.search(rf"(?:^|[;&|(\n\r])\s*(?:[^\s'\";&|]+/)?{escaped}(?:\s|$)", cmd):
-            return True
-        return bool(re.search(rf"(?:^|[;&|\s'\"/]){escaped}\b", cmd) and EXECUTOR_PREFIX_RE.search(cmd))
+        return bool(re.search(rf"(?:^|[\s'\"/]){escaped}(?:$|[\s'\";&|])", segment))
     stripped = _strip_env_prefix(tokens)
     if not stripped:
         return False
@@ -212,6 +264,13 @@ def _is_script_invocation(cmd: str, script_name: str) -> bool:
     if head in {"bash", "sh", "zsh", "dash"} or head.startswith("python"):
         return any(Path(tok).name == script_name for tok in stripped[1:])
     return False
+
+
+def _is_script_invocation(cmd: str, script_name: str) -> bool:
+    tokens = _tokens_for_single_command(cmd)
+    if tokens is None:
+        return any(_segment_invokes_script(seg, script_name) for seg in _split_shell_segments(cmd))
+    return _segment_invokes_script(cmd, script_name)
 
 
 def guard_file_tool(tool_name: str, args: dict[str, Any], repo_root: Path) -> str | None:
@@ -266,12 +325,10 @@ def guard_shell_command(cmd: str, cwd: Path, repo_root: Path) -> str | None:
 
     if MUTATING_HTTP_CLIENT_RE.search(cmd) and MUTATING_HTTP_ROUTE_RE.search(cmd):
         return "raw HTTP mutations to /ota, /motion, /door-name, /unpair, /matter/*, or /pairing-code are blocked; use scripts/deploy-ota.py for authorized LAN OTA"
-    if MUTATING_HTTP_CLIENT_RE.search(cmd) and re.search(r"/syslog\b", cmd) and re.search(
-        r"-X\s*POST|--request(?:=|\s+)POST|--json|--data|-d\b|requests\.post",
-        cmd,
-        re.IGNORECASE,
-    ):
+    if MUTATING_HTTP_CLIENT_RE.search(cmd) and re.search(r"/syslog\b", cmd) and HTTP_POST_FLAG_RE.search(cmd):
         return "raw HTTP POST to /syslog is blocked unless explicitly authorized"
+    if MUTATING_HTTP_CLIENT_RE.search(cmd) and DEBUG_ULP_MUTATION_RE.search(cmd) and HTTP_POST_FLAG_RE.search(cmd):
+        return "raw HTTP mutations to /debug/ulp/{restart,flash,migration} are blocked unless explicitly authorized"
     return None
 
 
@@ -428,13 +485,70 @@ def check_gh_pr_merge(tokens: list[str], global_repos: list[str]) -> str | None:
     return None
 
 
+def _is_readonly_gh_api(tokens: list[str]) -> bool:
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in {"-X", "--method"}:
+            if idx + 1 >= len(tokens) or tokens[idx + 1].upper() != "GET":
+                return False
+            idx += 2
+            continue
+        if tok.startswith("--method="):
+            if tok.split("=", 1)[1].upper() != "GET":
+                return False
+            idx += 1
+            continue
+        if tok.startswith("-X") and len(tok) > 2:
+            if tok[2:].upper() != "GET":
+                return False
+            idx += 1
+            continue
+        if tok in {"-f", "-F", "--field", "--raw-field", "--input"} or tok.startswith(
+            ("--field=", "--raw-field=", "--input=", "-f", "-F")
+        ):
+            return False
+        idx += 1
+    joined = " ".join(tokens)
+    if re.search(r"\bgraphql\b|/pulls/\d+/merge\b|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest", joined):
+        return False
+    return True
+
+
+def _check_gh_api_segment(tokens: list[str]) -> str | None:
+    if _is_readonly_gh_api(tokens):
+        return None
+    joined = " ".join(tokens)
+    if re.search(r"/pulls/\d+/merge\b|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest", joined):
+        return "gh api merge/auto-merge mutations are blocked; use canonical gh pr merge <nr> --match-head-commit <sha> --squash"
+    return "mutating or chained non-GET gh api invocations are blocked"
+
+
 def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
     if not cmd:
         return None
     tokens = _tokens_for_single_command(cmd)
     if tokens is None:
         if PR_GATE_CHAIN_RE.search(cmd):
-            return "git push and gh pr/api commands must be direct and unchained"
+            return "git push and gh pr commands must be direct and unchained"
+        for seg in _split_shell_segments(cmd):
+            try:
+                seg_tokens = _strip_env_prefix(shlex.split(seg))
+            except ValueError:
+                if re.search(r"\bgh\b[^\n]*\bapi\b", seg):
+                    return "mutating or unparseable gh api chain is blocked"
+                continue
+            if not seg_tokens:
+                continue
+            seg_bin = Path(seg_tokens[0]).name
+            if seg_bin in {"bash", "sh", "zsh", "dash"} and re.search(r"\bgh\b[^\n]*\bapi\b", seg):
+                return "gh api must not run inside shell wrappers when chained"
+            if seg_bin == "gh":
+                sub_parts, _ = _parse_gh_invocation(seg_tokens)
+                if sub_parts[:1] == ["api"]:
+                    err = _check_gh_api_segment(seg_tokens)
+                    if err:
+                        return err
         return None
 
     stripped = _strip_env_prefix(tokens)
@@ -445,7 +559,7 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
     if bin_name in {"bash", "sh", "zsh", "dash"}:
         joined = " ".join(stripped[1:])
         if PR_GATE_CHAIN_RE.search(joined):
-            return "git push and gh pr/api commands must not run inside shell wrappers"
+            return "git push and gh pr commands must not run inside shell wrappers"
         return None
 
     if bin_name == "git":

@@ -11,9 +11,10 @@ Read-only check covering both automated patterns and human prose in diffs, commi
 
 ## Checks
 
-1. Run the automated diff and publication hygiene scanners:
-   - `python3 tools/agent-hooks/pr_gate_lib.py --check-hygiene`
-   - `python3 scripts/check-publication.py --index`
+1. Run the automated publication privacy and merge-conflict hygiene scanners:
+   - `python3 scripts/check-publication.py --index --show-paths`
+   - `python3 scripts/check-publication.py --history HEAD --exclude origin/main --show-paths` (when unpushed commits exist)
+   - `python3 tools/agent-hooks/pr_gate_lib.py --check-hygiene` (merge-conflict scan across diffs and untracked text files)
 2. Inspect commit messages (`git log main..HEAD`) and planned PR title/body:
    - All project documentation, comments, commit messages, and PR descriptions must be in English.
    - Reject real LAN IPv4 addresses outside RFC 5737 documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) and loopback (`127.0.0.1`).

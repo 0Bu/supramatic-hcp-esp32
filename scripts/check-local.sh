@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Unified local pre-push gate for supramatic-hcp-esp32.
+# Unified tiered local pre-push gate for supramatic-hcp-esp32.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
 firmware_mode=auto
+ulp_bridge_mode=auto
 base_ref=""
 write_receipt=true
 skip_sanitizers=false
@@ -16,8 +17,14 @@ while [ "$#" -gt 0 ]; do
             firmware_mode=yes
             shift
             ;;
+        --full)
+            firmware_mode=yes
+            ulp_bridge_mode=yes
+            shift
+            ;;
         --host-only)
             firmware_mode=no
+            ulp_bridge_mode=no
             shift
             ;;
         --base)
@@ -36,19 +43,24 @@ while [ "$#" -gt 0 ]; do
             ;;
         -h|--help)
             cat <<'EOF'
-Usage: scripts/check-local.sh [--firmware | --host-only] [--base <ref>] [--no-receipt] [--skip-sanitizers]
+Usage: scripts/check-local.sh [--host-only | --firmware | --full] [--base <ref>] [--no-receipt] [--skip-sanitizers]
 
-Runs all local verification gates before pushing:
-  1. git diff --check
-  2. Publication privacy & diff hygiene (check-publication.py + pr_gate_lib.py)
-  3. Dependency pin check (fetch-components.py --check)
-  4. Contract tests (scripts/run-contract-tests.sh)
-  5. C++ formatting check (clang-format-18)
-  6. Host mock/logic tests (scripts/run-mock-tests.sh)
-  7. Runtime integration tests (scripts/run-runtime-integration-tests.sh)
-  8. Linux sanitizer tests (native on Linux, scripts/idf-docker.sh on macOS)
-  9. Antigravity hook selftests (tools/agent-hooks/selftest.sh)
- 10. Pinned Docker SDK builds + ULP bridge (auto-detected on firmware changes, or --firmware)
+Runs tiered local verification gates before pushing:
+  Tier 1 (always):
+    1. git diff --check
+    2. Publication privacy (index + unpushed history) & conflict hygiene
+    3. Pinned component integrity (auto-fetches .cache/vendor when missing)
+    4. Contract tests (scripts/run-contract-tests.sh)
+    5. Antigravity hook selftests (tools/agent-hooks/selftest.sh)
+  Tier 2 (auto when host/UI/firmware code changes, or with --firmware/--full):
+    6. C++ formatting check (clang-format-18)
+    7. Host logic/mock tests (scripts/run-mock-tests.sh)
+    8. Runtime integration tests (scripts/run-runtime-integration-tests.sh)
+    9. Linux sanitizers (ASan/UBSan/LSan via scripts/idf-docker.sh on macOS)
+  Tier 2 Firmware (auto when firmware files change, or with --firmware/--full):
+   10. Pinned Docker SDK builds: bus_only, homekit, and product homekit_matter (--transport ulp)
+  Tier 3 ULP Bridge (auto on ULP/OTA/profile/partition/toolchain changes, or with --full):
+   11. UART homekit_matter build + scripts/ci-build-ulp-bridge.sh
 EOF
             exit 0
             ;;
@@ -64,82 +76,132 @@ if [ -z "${CLANG_FORMAT:-}" ] && command -v clang-format-18 >/dev/null 2>&1; the
 fi
 
 base_args=()
+resolved_base=""
 if [ -n "$base_ref" ]; then
     base_args=(--base "$base_ref")
+    resolved_base="$base_ref"
+elif git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    resolved_base="origin/main"
+elif git rev-parse --verify --quiet main >/dev/null 2>&1; then
+    resolved_base="main"
 fi
 
 suites=()
 
-echo "==> [1/10] Whitespace & diff markers"
+echo "==> [Tier 1: 1/5] Whitespace & diff markers"
 git diff --check
 suites+=("diff-check")
 
-echo "==> [2/10] Publication privacy & diff hygiene"
-python3 scripts/check-publication.py --index
+echo "==> [Tier 1: 2/5] Publication privacy (index + history) & conflict hygiene"
+python3 scripts/check-publication.py --index --show-paths
+if [ -n "$resolved_base" ] && [ "$(git rev-list --count "${resolved_base}..HEAD")" -gt 0 ]; then
+    python3 scripts/check-publication.py --history HEAD --exclude "$resolved_base" --show-paths
+fi
 python3 tools/agent-hooks/pr_gate_lib.py --check-hygiene ${base_args[@]+"${base_args[@]}"}
 suites+=("hygiene")
 
-echo "==> [3/10] Pinned component integrity"
+echo "==> [Tier 1: 3/5] Pinned component integrity"
 if [ ! -f "$root/.cache/vendor/esp-homekit-sdk/components/homekit/esp_hap_core/CMakeLists.txt" ]; then
-    echo "check-local: .cache/vendor/esp-homekit-sdk missing; run 'python3 scripts/fetch-components.py' first" >&2
-    exit 2
+    echo "check-local: fetching pinned vendor components into .cache/vendor"
+    python3 scripts/fetch-components.py
 fi
 python3 scripts/fetch-components.py --check
 suites+=("vendor-pins")
 
-echo "==> [4/10] Contract tests"
+echo "==> [Tier 1: 4/5] Contract tests"
 scripts/run-contract-tests.sh
 suites+=("contracts")
 
-echo "==> [5/10] C++ formatting (clang-format-18)"
-scripts/run-format-check.sh
-suites+=("format")
-
-echo "==> [6/10] Host logic & mock tests"
-scripts/run-mock-tests.sh
-suites+=("mock-tests")
-
-echo "==> [7/10] Runtime integration tests"
-scripts/run-runtime-integration-tests.sh
-suites+=("runtime-integration")
-
-echo "==> [8/10] Sanitizer tests (ASan/UBSan/LSan)"
-if [ "$skip_sanitizers" = true ]; then
-    echo "check-local: sanitizers skipped (--skip-sanitizers); push receipt disabled" >&2
-elif [ "$(uname -s)" = Linux ]; then
-    scripts/run-sanitizer-tests.sh
-    suites+=("sanitizers-linux")
-else
-    if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-        echo "check-local: Docker is required on $(uname -s) to run Linux ASan/UBSan/LSan via scripts/idf-docker.sh (start Docker/Colima, or pass --skip-sanitizers for a non-receipt dry run)" >&2
-        exit 2
-    fi
-    scripts/idf-docker.sh scripts/run-sanitizer-tests.sh
-    suites+=("sanitizers-linux")
-fi
-
-echo "==> [9/10] Antigravity hook selftests"
+echo "==> [Tier 1: 5/5] Antigravity hook selftests"
 tools/agent-hooks/selftest.sh
 suites+=("hook-selftest")
 
-firmware_needed="$(python3 tools/agent-hooks/pr_gate_lib.py --classify ${base_args[@]+"${base_args[@]}"} | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin)["firmware_relevant"] else "no")')"
+classify_json="$(python3 tools/agent-hooks/pr_gate_lib.py --classify ${base_args[@]+"${base_args[@]}"})"
+read -r host_code_needed firmware_needed ulp_bridge_needed <<<"$(
+    printf '%s' "$classify_json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(
+    "yes" if d["host_code_checks"] else "no",
+    "yes" if d["firmware_relevant"] else "no",
+    "yes" if d["ulp_bridge_required"] else "no",
+)'
+)"
+
+run_host_code="$host_code_needed"
 run_firmware="$firmware_needed"
+run_ulp_bridge="$ulp_bridge_needed"
+
 if [ "$firmware_mode" = yes ]; then
+    run_host_code=yes
     run_firmware=yes
 elif [ "$firmware_mode" = no ]; then
     run_firmware=no
+    run_ulp_bridge=no
+fi
+
+if [ "$ulp_bridge_mode" = yes ]; then
+    run_host_code=yes
+    run_firmware=yes
+    run_ulp_bridge=yes
+elif [ "$ulp_bridge_mode" = no ]; then
+    run_ulp_bridge=no
+fi
+
+sanitizers_checked=false
+if [ "$run_host_code" = yes ]; then
+    echo "==> [Tier 2: 1/4] C++ formatting (clang-format-18)"
+    scripts/run-format-check.sh
+    suites+=("format")
+
+    echo "==> [Tier 2: 2/4] Host logic & mock tests"
+    scripts/run-mock-tests.sh
+    suites+=("mock-tests")
+
+    echo "==> [Tier 2: 3/4] Runtime integration tests"
+    scripts/run-runtime-integration-tests.sh
+    suites+=("runtime-integration")
+
+    echo "==> [Tier 2: 4/4] Sanitizer tests (ASan/UBSan/LSan)"
+    if [ "$skip_sanitizers" = true ]; then
+        echo "check-local: sanitizers skipped (--skip-sanitizers); push receipt disabled" >&2
+    elif [ "$(uname -s)" = Linux ]; then
+        scripts/run-sanitizer-tests.sh
+        suites+=("sanitizers-linux")
+        sanitizers_checked=true
+    else
+        if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+            echo "check-local: Docker is required on $(uname -s) to run Linux ASan/UBSan/LSan via scripts/idf-docker.sh (start Docker/Colima, or pass --skip-sanitizers for a non-receipt dry run)" >&2
+            exit 2
+        fi
+        scripts/idf-docker.sh scripts/run-sanitizer-tests.sh
+        suites+=("sanitizers-linux")
+        sanitizers_checked=true
+    fi
+else
+    echo "==> [Tier 2] Host C++/UI/runtime & sanitizer suites skipped (only docs, contracts, CI, or agent config changed)"
 fi
 
 firmware_checked=false
 if [ "$run_firmware" = yes ]; then
-    echo "==> [10/10] Pinned Docker SDK builds (bus_only, homekit, homekit_matter, ulp_bridge)"
+    echo "==> [Tier 2 Firmware] Pinned Docker SDK builds (bus_only, homekit, homekit_matter --transport ulp)"
     scripts/idf-docker.sh scripts/ci-build-all.sh
-    scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter
-    bash scripts/ci-build-ulp-bridge.sh
-    suites+=("sdk-bus_only" "sdk-homekit" "sdk-homekit_matter" "sdk-ulp_bridge")
+    scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter
+    suites+=("sdk-bus_only" "sdk-homekit" "sdk-homekit_matter_ulp")
     firmware_checked=true
 else
-    echo "==> [10/10] Pinned Docker SDK builds skipped (no firmware changes; pass --firmware to force)"
+    echo "==> [Tier 2 Firmware] Pinned Docker SDK builds skipped (no firmware changes; pass --firmware to force)"
+fi
+
+ulp_bridge_checked=false
+if [ "$run_ulp_bridge" = yes ]; then
+    echo "==> [Tier 3 Full] UART homekit_matter & ULP bridge verification (ci-build-ulp-bridge.sh)"
+    scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter
+    bash scripts/ci-build-ulp-bridge.sh
+    suites+=("sdk-homekit_matter" "sdk-ulp_bridge")
+    ulp_bridge_checked=true
+else
+    echo "==> [Tier 3 Full] ULP bridge & UART homekit_matter builds skipped (pass --full to force)"
 fi
 
 head_sha="$(git rev-parse HEAD)"
@@ -153,7 +215,9 @@ if [ "$write_receipt" = true ]; then
             --write-receipt \
             --head "$head_sha" \
             ${base_args[@]+"${base_args[@]}"} \
+            --sanitizers-checked "$sanitizers_checked" \
             --firmware-checked "$firmware_checked" \
+            --ulp-bridge-checked "$ulp_bridge_checked" \
             --suites "$suites_csv"
     fi
 fi
@@ -164,4 +228,6 @@ python3 tools/agent-hooks/pr_gate_lib.py \
     --print-checklist \
     --head "$head_sha" \
     ${base_args[@]+"${base_args[@]}"} \
-    --firmware-checked "$firmware_checked"
+    --sanitizers-checked "$sanitizers_checked" \
+    --firmware-checked "$firmware_checked" \
+    --ulp-bridge-checked "$ulp_bridge_checked"

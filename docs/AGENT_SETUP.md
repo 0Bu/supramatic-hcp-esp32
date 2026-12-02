@@ -23,17 +23,21 @@ Run all verification locally before pushing:
 scripts/check-local.sh
 ```
 
-`scripts/check-local.sh` executes in order:
-1. `git diff --check`
-2. Publication privacy and diff hygiene (`scripts/check-publication.py --index` + `pr_gate_lib.py --check-hygiene`)
-3. Pinned component verification (`scripts/fetch-components.py --check`)
-4. Contract tests (`scripts/run-contract-tests.sh`)
-5. C++ formatting (`clang-format-18`, `scripts/run-format-check.sh`)
-6. Host logic/mock tests (`scripts/run-mock-tests.sh`)
-7. Runtime integration tests (`scripts/run-runtime-integration-tests.sh`)
-8. Linux sanitizers (`scripts/run-sanitizer-tests.sh` directly on Linux, or via `scripts/idf-docker.sh` on macOS for ASan/UBSan/LSan)
-9. Antigravity hook selftests (`tools/agent-hooks/selftest.sh`)
-10. Pinned Docker SDK builds (`bus_only`, `homekit`, `homekit_matter`, and `scripts/ci-build-ulp-bridge.sh`; automatically enabled when firmware paths change, excluding `main/*.md` docs; override with `--firmware` or `--host-only`)
+`scripts/check-local.sh` uses three automatic tiers based on changed paths (override with `--host-only`, `--firmware`, or `--full`):
+1. **Tier 1 (always)**:
+   - `git diff --check`
+   - Publication privacy (`scripts/check-publication.py --index` plus `--history HEAD --exclude origin/main` when commits exist ahead of base) and merge-conflict scan (`pr_gate_lib.py --check-hygiene`)
+   - Pinned component verification (`scripts/fetch-components.py --check`, auto-fetching into `.cache/vendor` when missing)
+   - Contract tests (`scripts/run-contract-tests.sh`)
+   - Antigravity hook selftests (`tools/agent-hooks/selftest.sh`)
+2. **Tier 2 (automatic on host C++/JS/UI or firmware changes, or with `--firmware` / `--full`)**:
+   - C++ formatting (`clang-format-18`, `scripts/run-format-check.sh`)
+   - Host logic/mock tests (`scripts/run-mock-tests.sh`)
+   - Runtime integration tests (`scripts/run-runtime-integration-tests.sh`)
+   - Linux sanitizers (`scripts/run-sanitizer-tests.sh` directly on Linux, or via `scripts/idf-docker.sh` on macOS for ASan/UBSan/LSan)
+   - On firmware changes (unless `--host-only`, or forced with `--firmware`/`--full`): pinned Docker SDK builds for `bus_only`, `homekit`, and product `homekit_matter --transport ulp` (leaving `build/homekit_matter_ulp` ready for `$ota`)
+3. **Tier 3 (automatic on ULP/OTA/profile/partition/toolchain/lock changes, or with `--full`, unless `--host-only`)**:
+   - UART `homekit_matter` SDK build and resident bridge qualification (`scripts/ci-build-ulp-bridge.sh`)
 
 When the worktree is clean, `scripts/check-local.sh` writes a HEAD-SHA receipt to `<git-dir>/supramatic-local-checks.json` and prints the PR checklist for that exact commit.
 
@@ -57,8 +61,8 @@ gh pr merge <nr> --match-head-commit <40-hex-head-sha> --squash
 ## Safety Hooks
 
 `.agents/hooks.json` enforces fail-closed guards without slowing down normal editing:
-- **`pre-tool-guards`** (`PreToolUse`): blocks reading/copying `*.pem`, `*.key`, `*.p12`, raw NVS/coredump binaries, or `SUPRAMATIC_OTA_KEY`; blocks edits to `partitions.csv`; blocks `esptool erase_flash` and NVS-offset writes; blocks raw HTTP mutations to `/ota`, `/motion`, `/door-name`, `/unpair`, `/matter/*`, `/pairing-code`, and `POST /syslog`. Allows unchained `scripts/sign-ota.sh` and `scripts/deploy-ota.py` invocations as well as read-only `/status`, `/ota/status`, `/session`, `/syslog`, and `POST /mcp`.
-- **`pr-gates`** (`PreToolUse` on `run_command`): verifies the local HEAD-SHA receipt before `git push`, verifies required PR stamps before `gh pr create`, and enforces `--match-head-commit <sha> --squash` on `gh pr merge`.
+- **`pre-tool-guards`** (`PreToolUse`): blocks reading/copying `*.pem`, `*.key`, `*.p12`, raw NVS/coredump binaries, or `SUPRAMATIC_OTA_KEY`; blocks edits to `partitions.csv`; blocks `esptool erase_flash` and NVS-offset writes; blocks raw HTTP mutations to `/ota`, `/motion`, `/door-name`, `/unpair`, `/matter/*`, `/pairing-code`, `POST /syslog`, and `POST /debug/ulp/{restart,flash,migration}`. Allows unchained `scripts/sign-ota.sh` and `scripts/deploy-ota.py` invocations as well as read-only `/status`, `/ota/status`, `/debug/ulp*`, `/session`, `/syslog`, and `POST /mcp`.
+- **`pr-gates`** (`PreToolUse` on `run_command`): verifies the local HEAD-SHA receipt (including sanitizer, firmware, and ULP-bridge tier requirements) before `git push`, verifies required PR stamps before `gh pr create`, allows read-only `gh api ... | jq` queries while blocking mutating/chained API calls, and enforces `--match-head-commit <sha> --squash` on `gh pr merge`.
 - **`cpp-format`** (`PostToolUse` on file edits): automatically runs `clang-format-18 -i` on edited `.cpp`/`.hpp`/`.h` files under `main/` and `test/`.
 
 Verify all hooks and gate rules at any time with:
