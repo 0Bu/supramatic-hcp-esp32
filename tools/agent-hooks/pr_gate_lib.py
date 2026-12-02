@@ -87,6 +87,7 @@ HEAP_GLOBS = (
 )
 
 HOST_CODE_SCRIPTS = {
+    ".clang-format",
     "scripts/host-test-lib.sh",
     "scripts/check-sanitizer-tripwires.py",
     "scripts/run-mock-tests.sh",
@@ -94,6 +95,7 @@ HOST_CODE_SCRIPTS = {
     "scripts/run-sanitizer-tests.sh",
     "scripts/run-format-check.sh",
     "scripts/extract-hap-bulk-read.py",
+    "scripts/run-ulp-poc.py",
 }
 
 HOST_CODE_SUFFIXES = (".cpp", ".hpp", ".h", ".c", ".mjs", ".js", ".html")
@@ -286,11 +288,11 @@ def resolve_base_ref(repo_root: Path, requested: str | None = None) -> str | Non
         if res.returncode != 0:
             raise ValueError(f"unknown base ref: {requested}")
         return requested
-    for ref in ("origin/main", "main", "HEAD~1"):
+    for ref in ("origin/main", "main"):
         res = run_git(repo_root, "rev-parse", "--verify", "--quiet", ref)
         if res.returncode == 0:
             return ref
-    return None
+    raise ValueError("cannot resolve origin/main or main; pass --base <ref>")
 
 
 def collect_changed_files(repo_root: Path, base_ref: str | None = None) -> list[str]:

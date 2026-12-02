@@ -8,6 +8,7 @@ cd "$root"
 firmware_mode=auto
 ulp_bridge_mode=auto
 base_ref=""
+base_ref_set=false
 write_receipt=true
 skip_sanitizers=false
 
@@ -29,7 +30,9 @@ while [ "$#" -gt 0 ]; do
             ;;
         --base)
             [ "$#" -ge 2 ] || { echo "check-local: --base requires a ref" >&2; exit 2; }
+            [ -n "$2" ] || { echo "check-local: --base cannot be empty" >&2; exit 2; }
             base_ref="$2"
+            base_ref_set=true
             shift 2
             ;;
         --no-receipt)
@@ -77,13 +80,16 @@ fi
 
 base_args=()
 resolved_base=""
-if [ -n "$base_ref" ]; then
+if [ "$base_ref_set" = "true" ]; then
     base_args=(--base "$base_ref")
     resolved_base="$base_ref"
 elif git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
     resolved_base="origin/main"
 elif git rev-parse --verify --quiet main >/dev/null 2>&1; then
     resolved_base="main"
+else
+    echo "check-local: cannot resolve origin/main or main; pass --base <ref>" >&2
+    exit 2
 fi
 
 suites=()
