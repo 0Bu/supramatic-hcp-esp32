@@ -10,7 +10,8 @@ references in `dependencies.lock.json` (ESP HomeKit SDK), `esp-idf-toolchain.txt
 (ESP Component Registry).
 
 ```sh
-scripts/check-local.sh
+scripts/check-local.sh          # automatic Tier 1 / Tier 2 / Tier 3 by changed files
+scripts/check-local.sh --full   # force all host, sanitizer, 3-profile SDK & ULP bridge builds
 ```
 
 Individual gates:
@@ -44,7 +45,7 @@ key must match the [project trust anchor](../security/README.md).
 ```sh
 scripts/sign-ota.sh /absolute/private/project-key.pem dist/ota/unique \
   --profile homekit_matter --build-dir build/homekit_matter_ulp
-scripts/idf-docker.sh python3 scripts/verify-ota-artifact.py dist/ota/unique
+scripts/matter-docker.sh python3 scripts/verify-ota-artifact.py dist/ota/unique
 python3 scripts/serve-installer.py --profile homekit_matter \
   --build-dir build/homekit_matter_ulp --artifact-dir dist/ota/unique
 ```

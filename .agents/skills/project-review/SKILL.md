@@ -14,6 +14,7 @@ Perform an independent, strictly **read-only** review of the candidate head agai
 1. Inspect the exact scope:
    - Run `git status -sb`, `git rev-parse HEAD`, and `git diff --stat main...HEAD` (plus any staged/unstaged changes if pre-commit).
 2. Check correctness, contracts, and documentation drift:
+   - When delegating to read-only reviewers (`tools: [read_file]`), always pass the `git diff --stat main...HEAD` output, exact changed file paths, and key line ranges so they inspect targets directly instead of scanning the repository.
    - Delegate or inspect with `doc_drift_checker` when docs, UI (`main/www/ui.html`), HTTP/MCP routes, or `AGENTS.md` changed.
    - Delegate or inspect with `build_contract_reviewer` when `CMakeLists.txt`, `profiles/`, `partitions.csv`, `scripts/`, `dependencies.lock*`, or `.github/workflows/` changed.
    - Verify pure decisions stay in `main/logic/` with host test + sanitizer coverage.

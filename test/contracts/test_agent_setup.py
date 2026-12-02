@@ -111,6 +111,15 @@ class AgentSetupContracts(unittest.TestCase):
             self.assertEqual(fm["name"].strip('"\''), name)
             self.assertTrue(fm["description"])
 
+        ota_text = (ROOT / ".agents/skills/ota/SKILL.md").read_text(encoding="utf-8")
+        usb_text = (ROOT / ".agents/skills/usb-flash/SKILL.md").read_text(encoding="utf-8")
+        review_text = (ROOT / ".agents/skills/project-review/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("scripts/matter-docker.sh python3 scripts/verify-ota-artifact.py", ota_text)
+        self.assertNotIn("scripts/idf-docker.sh python3 scripts/verify-ota-artifact.py", ota_text)
+        self.assertIn("scripts/matter-docker.sh python3 scripts/verify-ota-artifact.py", usb_text)
+        self.assertNotIn("scripts/idf-docker.sh python3 scripts/verify-ota-artifact.py", usb_text)
+        self.assertIn("git diff --stat", review_text)
+
 
 if __name__ == "__main__":
     unittest.main()
