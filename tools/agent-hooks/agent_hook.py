@@ -155,6 +155,9 @@ def _strip_env_prefix(tokens: list[str], expand_split_string: bool = False) -> l
             remaining.pop(0)
             while remaining:
                 arg = remaining[0]
+                if arg == "--":
+                    remaining.pop(0)
+                    break
                 if arg in {"-i", "--ignore-environment", "-0", "--null"}:
                     remaining.pop(0)
                 elif arg in {"-u", "--unset", "-C", "--chdir"} and len(remaining) > 1:
@@ -182,6 +185,8 @@ def _strip_env_prefix(tokens: list[str], expand_split_string: bool = False) -> l
                     except ValueError:
                         extra = raw_split.split()
                     remaining = extra + remaining
+                elif arg.startswith("-"):
+                    remaining.pop(0)
                 else:
                     break
             continue
@@ -351,10 +356,16 @@ def _strip_command_wrappers(tokens: list[str]) -> list[str]:
     stripped = _strip_env_prefix(tokens, expand_split_string=True)
     while stripped:
         head = Path(stripped[0]).name
+        if head == "{":
+            stripped = _strip_env_prefix(stripped[1:], expand_split_string=True)
+            continue
         if head in {"time", "nice", "nohup", "command", "builtin", "exec"}:
             idx = 1
             while idx < len(stripped) and stripped[idx].startswith("-"):
-                if stripped[idx] in {"-n", "-p", "--adjustment", "-a"} and idx + 1 < len(stripped):
+                if stripped[idx] == "--":
+                    idx += 1
+                    break
+                if stripped[idx] in {"-n", "-p", "--adjustment", "-a", "-f", "-o", "--format", "--output"} and idx + 1 < len(stripped):
                     idx += 2
                 else:
                     idx += 1
@@ -395,6 +406,9 @@ def _strip_command_wrappers(tokens: list[str]) -> list[str]:
         if head == "timeout":
             idx = 1
             while idx < len(stripped) and stripped[idx].startswith("-"):
+                if stripped[idx] == "--":
+                    idx += 1
+                    break
                 if stripped[idx] in {"-s", "--signal", "-k", "--kill-after"} and idx + 1 < len(stripped):
                     idx += 2
                 else:
@@ -607,22 +621,31 @@ def _parse_gh_invocation(tokens: list[str]) -> tuple[list[str], list[str]]:
     return sub_parts, global_repos
 
 
-def _extract_git_push_positionals(sub_tokens: list[str]) -> list[str]:
+def _extract_git_push_positionals(sub_tokens: list[str]) -> tuple[list[str], bool]:
     positionals: list[str] = []
-    value_flags = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
+    has_repo_flag = False
+    value_flags = {"-o", "--push-option", "--receive-pack", "--exec"}
     idx = 0
     while idx < len(sub_tokens):
         tok = sub_tokens[idx]
         if tok == "--":
             positionals.extend(sub_tokens[idx + 1 :])
             break
+        if tok == "--repo" and idx + 1 < len(sub_tokens):
+            has_repo_flag = True
+            idx += 2
+            continue
+        if tok.startswith("--repo="):
+            has_repo_flag = True
+            idx += 1
+            continue
         if tok in value_flags and idx + 1 < len(sub_tokens):
             idx += 2
             continue
         if not tok.startswith("-"):
             positionals.append(tok)
         idx += 1
-    return positionals
+    return positionals, has_repo_flag
 
 
 def check_git_push(sub_tokens: list[str], repo_root: Path) -> str | None:
@@ -637,12 +660,13 @@ def check_git_push(sub_tokens: list[str], repo_root: Path) -> str | None:
         or any(t.startswith("--force-with-lease") for t in sub_tokens)
     ):
         return "force-pushing is blocked; keep history linear"
-    positionals = _extract_git_push_positionals(sub_tokens)
+    positionals, has_repo_flag = _extract_git_push_positionals(sub_tokens)
     for pos in positionals:
         if pos.startswith("+"):
             return "force-pushing (+refspec) is blocked; keep history linear"
+    refspecs = positionals if has_repo_flag else positionals[1:]
     is_delete = "--delete" in sub_tokens or any(re.fullmatch(r"-[A-Za-z]*d[A-Za-z]*", t) for t in sub_tokens)
-    for spec in positionals[1:]:
+    for spec in refspecs:
         if spec in {":main", ":refs/heads/main"} or (is_delete and spec in {"main", "refs/heads/main"}):
             return "deleting main on remote is blocked"
 
@@ -654,7 +678,7 @@ def check_git_push(sub_tokens: list[str], repo_root: Path) -> str | None:
         return "cannot resolve git HEAD for push verification"
     head_sha = head.stdout.strip()
     if not is_delete:
-        for spec in positionals[1:]:
+        for spec in refspecs:
             if spec.startswith(":"):
                 continue
             src = spec.split(":", 1)[0]
@@ -827,7 +851,13 @@ def _check_shell_wrapper_payload(payload: str, depth: int = 0) -> str | None:
         if not seg_tokens:
             continue
         seg_bin = Path(seg_tokens[0]).name
-        if seg_bin in {"bash", "sh", "zsh", "dash", "eval", "source", "."}:
+        if seg_bin in {"bash", "sh", "zsh", "dash"}:
+            for inner_payload in _extract_shell_c_payloads(seg_tokens):
+                err = _check_shell_wrapper_payload(inner_payload, depth + 1)
+                if err:
+                    return err
+            continue
+        if seg_bin in {"eval", "source", "."}:
             err = _check_shell_wrapper_payload(" ".join(seg_tokens[1:]), depth + 1)
             if err:
                 return err
