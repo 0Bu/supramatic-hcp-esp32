@@ -115,6 +115,7 @@ class AgentHooksTest(unittest.TestCase):
             'bash -c "scripts/deploy-ota.py http://192.0.2.10 dist/ota/t"',
             "time scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "agy-filter run python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
+            "agy-filter --backend openai run python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "/tmp/evil/scripts/sign-ota.sh /abs/key.pem dist/ota/t",
             "/tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "python3 /tmp/evil/scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
@@ -180,6 +181,11 @@ class AgentHooksTest(unittest.TestCase):
             "gh api -X POST repos/0Bu/supramatic-hcp-esp32/issues/1/comments -f body=hi",
             "gh api -X POST repos/0Bu/supramatic-hcp-esp32/issues/1/comments -f body=hi | jq .",
             "gh api graphql -f query='query{viewer{login}}' | jq .",
+            'bash -c "gh api -X POST repos/0Bu/supramatic-hcp-esp32/issues/1/comments -f body=hi"',
+            "time git push --force origin feat",
+            "agy-filter run gh pr merge 42 --admin",
+            "timeout 60 gh pr create --title T --body none",
+            "agy-filter --backend openai run gh api -X POST repos/0Bu/supramatic-hcp-esp32/issues/1/comments -f body=hi",
             f"gh pr merge 42 --match-head-commit {HEAD_SHA} --squash --admin=true",
         ):
             self.assertEqual(run_hook("pr-gates", shell_payload(bad_cmd, self.repo_root))["decision"], "deny", bad_cmd)
@@ -258,6 +264,8 @@ class AgentHooksTest(unittest.TestCase):
         self.assertFalse(gate.needs_host_code_checks(["docs/BUILD.md", "test/contracts/test_contracts.py", ".github/workflows/build.yml"]))
         self.assertTrue(gate.needs_host_code_checks(["test/test_logic.cpp"]))
         self.assertTrue(gate.needs_host_code_checks(["scripts/host-test-lib.sh"]))
+        self.assertTrue(gate.needs_host_code_checks(["scripts/run-format-check.sh"]))
+        self.assertTrue(gate.needs_host_code_checks(["scripts/extract-hap-bulk-read.py"]))
         self.assertTrue(gate.needs_host_code_checks(["main/www/ui.html"]))
 
         self.assertFalse(gate.needs_ulp_bridge(["main/provisioning.cpp", "main/diagnostics.cpp"]))
@@ -265,6 +273,7 @@ class AgentHooksTest(unittest.TestCase):
         self.assertTrue(gate.needs_ulp_bridge(["main/ulp/mailbox.hpp"]))
         self.assertTrue(gate.needs_ulp_bridge(["version.txt"]))
         self.assertTrue(gate.needs_ulp_bridge(["scripts/product-ulp-contract.py"]))
+        self.assertTrue(gate.needs_ulp_bridge(["scripts/ota_version.py"]))
         self.assertIn(
             "tier-3 full+ulp-bridge",
             gate.format_pr_checklist(HEAD_SHA, ["scripts/ota-artifact.py"], ulp_bridge_checked=True),

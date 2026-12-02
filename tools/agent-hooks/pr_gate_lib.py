@@ -36,6 +36,7 @@ FIRMWARE_EXACT = {
     "scripts/check-managed-lock.py",
     "scripts/check-rtc-abi.py",
     "scripts/fetch-components.py",
+    "scripts/ota_version.py",
     "scripts/prepare-ulp-handoff.py",
     "scripts/prepare-ulp-resident.py",
     "scripts/ulp-owner-contract.py",
@@ -91,6 +92,8 @@ HOST_CODE_SCRIPTS = {
     "scripts/run-mock-tests.sh",
     "scripts/run-runtime-integration-tests.sh",
     "scripts/run-sanitizer-tests.sh",
+    "scripts/run-format-check.sh",
+    "scripts/extract-hap-bulk-read.py",
 }
 
 HOST_CODE_SUFFIXES = (".cpp", ".hpp", ".h", ".c", ".mjs", ".js", ".html")
@@ -114,6 +117,7 @@ ULP_BRIDGE_EXACT = {
     "scripts/verify-ota-artifact.py",
     "scripts/sign-ota.sh",
     "scripts/ulp-owner-contract.py",
+    "scripts/ota_version.py",
 }
 
 ULP_BRIDGE_PREFIXES = (

@@ -273,9 +273,19 @@ def _strip_command_wrappers(tokens: list[str]) -> list[str]:
                 idx += 1  # skip duration
             stripped = _strip_env_prefix(stripped[idx:])
             continue
-        if head in {"agy-filter", "ai-filter"} and len(stripped) > 2 and stripped[1] == "run":
-            stripped = _strip_env_prefix(stripped[2:])
-            continue
+        if head in {"agy-filter", "ai-filter"}:
+            idx = 1
+            while idx < len(stripped) and stripped[idx] != "run":
+                tok = stripped[idx]
+                if tok in {"--backend", "--model", "--timeout", "-q", "--question"} and idx + 1 < len(stripped):
+                    idx += 2
+                elif tok.startswith("-"):
+                    idx += 1
+                else:
+                    break
+            if idx < len(stripped) and stripped[idx] == "run" and idx + 1 < len(stripped):
+                stripped = _strip_env_prefix(stripped[idx + 1 :])
+                continue
         break
     return stripped
 
@@ -580,7 +590,7 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
             return "git push and gh pr commands must be direct and unchained"
         for seg in _split_shell_segments(cmd):
             try:
-                seg_tokens = _strip_env_prefix(shlex.split(seg))
+                seg_tokens = _strip_command_wrappers(shlex.split(seg))
             except ValueError:
                 if re.search(r"\bgh\b[^\n]*\bapi\b", seg):
                     return "mutating or unparseable gh api chain is blocked"
@@ -598,7 +608,7 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
                         return err
         return None
 
-    stripped = _strip_env_prefix(tokens)
+    stripped = _strip_command_wrappers(tokens)
     if not stripped:
         return None
     bin_name = Path(stripped[0]).name
@@ -607,6 +617,8 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
         joined = " ".join(stripped[1:])
         if PR_GATE_CHAIN_RE.search(joined):
             return "git push and gh pr commands must not run inside shell wrappers"
+        if re.search(r"\bgh\b[^\n]*\bapi\b", joined):
+            return "gh api must not run inside shell wrappers"
         return None
 
     if bin_name == "git":
