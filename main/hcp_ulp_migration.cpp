@@ -497,6 +497,23 @@ int      response(httpd_req_t* req, int status, const char* message) {
     const auto sent = httpd_resp_send(req, message, HTTPD_RESP_USE_STRLEN);
     return status >= 400 ? ESP_FAIL : sent;
 }
+bool apply_same_baseline(m::Receipt& r, const m::Receipt& prior,
+                         const uint8_t active_sha[32]) noexcept {
+    // Enforce the same-kernel baseline only when transitioning to the candidate
+    // slot after a confirmed same-kernel proof, never across a fresh same-kernel trial.
+    if (r.target_index != r.source_index && m::passed(prior) && prior.owner_confirmed &&
+        prior.target_cookie == r.source_cookie &&
+        !std::memcmp(prior.source_sha, prior.target_sha, 32) &&
+        !std::memcmp(prior.target_sha, active_sha, 32)) {
+        const bool regressed = r.source_gap_ticks > prior.source_gap_ticks;
+        r.source_gap_ticks   = prior.source_gap_ticks;
+        if (regressed) {
+            r.error = 15;
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace
 void initialize() {
     if (initialized.exchange(true)) return;
@@ -542,11 +559,7 @@ void run_pending(UlpHcpBus& bus) {
     r.tick_hz          = *reinterpret_cast<volatile uint32_t*>(0x50000000U +
                                                                ulp::active_contract().shared_offset + 12);
     r.source_gap_ticks = old.transport.ulp.max_status_gap_ticks;
-    if (m::passed(prior) && prior.owner_confirmed && prior.target_cookie == r.source_cookie &&
-        !std::memcmp(prior.target_sha, ulp::active_contract().binary_sha, 32)) {
-        if (r.source_gap_ticks > prior.source_gap_ticks) r.error = 15;
-        r.source_gap_ticks = prior.source_gap_ticks;
-    }
+    (void)apply_same_baseline(r, prior, ulp::active_contract().binary_sha);
     std::memcpy(r.source_sha, ulp::active_contract().binary_sha, 32);
     const auto& target = ulp::resident_image(r.target_index);
     std::memcpy(r.target_sha, target.contract.binary_sha, 32);
