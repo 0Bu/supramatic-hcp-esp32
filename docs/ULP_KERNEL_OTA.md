@@ -11,11 +11,26 @@ scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp \
 Use `--resident-role candidate` if that bundle's candidate is currently
 active. The build outputs `build/homekit_matter_ulp_bridge`.
 
-For an authorized development trial, use `/debug/ulp/migration` to qualify
-the same-kernel handoff before trying the candidate. The sole worker switches
-during an RTU idle interval with neutral UART coverage. Confirmation requires
-fresh matching replies and operator confirmation of the normal drive display.
-An invalid retained journal inhibits motion.
+For an authorized development trial, use `/debug/ulp/migration` (via
+`scripts/ulp-migration.py`) to qualify the same-kernel handoff before trying the
+candidate. The sole worker switches during an RTU idle interval with neutral
+UART coverage. Confirmation requires fresh matching replies and operator
+confirmation of the normal drive display (`confirm` after a passing `same` or
+`candidate` trial; `recover` after a failed trial). An invalid retained journal
+inhibits motion.
+
+```sh
+python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local status
+python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local same
+python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local confirm --nonce <8-hex> --confirm-drive NORMAL_NO_07
+python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local candidate
+python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local confirm --nonce <8-hex> --confirm-drive NORMAL_NO_07
+python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local recover --nonce <8-hex> --confirm-drive NORMAL_NO_07
+```
+
+Pass `--connect 192.0.2.10` to connect directly to a device IP while keeping the
+origin `Host` and `Origin` headers, `--timeout <seconds>` to override the
+30-second trial poll window, or `--json` for raw receipt JSON output.
 
 After activation, earn fresh restart and scratch-flash proofs before the next
 [OTA](OTA.md).

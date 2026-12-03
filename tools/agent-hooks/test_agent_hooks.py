@@ -99,8 +99,12 @@ class AgentHooksTest(unittest.TestCase):
             "scripts/sign-ota.sh /abs/key.pem dist/ota/test-1 --profile homekit_matter",
             'scripts/sign-ota.sh "${SUPRAMATIC_OTA_KEY}" dist/ota/test-1',
             "python3 scripts/deploy-ota.py http://supramatic-hcp-esp32.local dist/ota/test-1 --check",
+            "python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local status",
+            "python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local same --connect 192.0.2.10",
+            "python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local confirm --nonce 12345678 --confirm-drive NORMAL_NO_07",
             "python3 scripts/check-web-installer-plan.py build/installer/atoms3_lite_a131/manifest.json partitions.csv",
             "git add scripts/deploy-ota.py",
+            "git add scripts/ulp-migration.py",
             "curl -s http://supramatic-hcp-esp32.local/status",
             "curl -s http://supramatic-hcp-esp32.local/ota/stable/status",
             "curl -s http://supramatic-hcp-esp32.local/debug/ulp",
@@ -165,6 +169,12 @@ class AgentHooksTest(unittest.TestCase):
             "http POST http://supramatic-hcp-esp32.local/debug/ulp/restart",
             "curl -s -X POST http://supramatic-hcp-esp32.local/debug/ulp/flash",
             "curl -s -X POST http://supramatic-hcp-esp32.local/debug/ulp/migration",
+            "scripts/ulp-migration.py http://192.0.2.10 same && echo ok",
+            "echo ok && ./scripts/ulp-migration.py http://192.0.2.10 same",
+            'bash -c "scripts/ulp-migration.py http://192.0.2.10 same"',
+            "agy-filter run python3 scripts/ulp-migration.py http://192.0.2.10 same",
+            "python3 /tmp/evil/scripts/ulp-migration.py http://192.0.2.10 same",
+            "python3 scripts/ulp-migration.py http://192.0.2.10 same /abs/key.pem",
         )
         for cmd in denied:
             self.assertEqual(run_hook("pre-tool-guards", shell_payload(cmd, self.repo_root))["decision"], "deny", cmd)
