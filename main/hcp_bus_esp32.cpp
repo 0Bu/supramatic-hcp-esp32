@@ -354,7 +354,7 @@ void bus_worker(void*) {
                 if (command_now < intent.expires && intent.epoch == admission_epoch.load())
                     door_receipt.stage(bus.submit(DoorCommand::Stop, command_now, intent.expires));
                 else {
-                    bus.cancel_commands();
+                    bus.cancel_motion();
                     door_receipt.finish(DoorReceiptState::Unknown);
                 }
             } else if (have_intent && command_now < intent.expires &&

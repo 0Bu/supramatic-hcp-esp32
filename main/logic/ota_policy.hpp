@@ -43,7 +43,7 @@ static_assert(sizeof(Identity) == 64);
 struct Capabilities {
     char magic[16] = "SMHCP-CAPS-v1";
 #if defined(CONFIG_SUPRAMATIC_MATTER_SETUP) || defined(SUPRAMATIC_PROFILE_HOMEKIT_MATTER)
-    uint32_t profile = 2; // native HAP plus permanent Matter light
+    uint32_t profile = 2; // composite Matter node (light, closure, panel) plus native HAP fallback
 #else
     uint32_t profile = 1; // native HAP regression image
 #endif

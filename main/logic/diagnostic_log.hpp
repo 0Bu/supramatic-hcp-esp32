@@ -31,7 +31,8 @@ public:
         entry.uptime_ms = uptime_ms;
         // Reject whole lines containing likely secrets rather than retaining a partial value.
         const bool secret = contains(line, "password") || contains(line, "token") ||
-                            contains(line, "x-hm:") || contains(line, "private key");
+                            contains(line, "x-hm:") || contains(line, "mt:") ||
+                            contains(line, "private key");
         if (secret) line = "[redacted]";
         size_t size = line.size();
         while (size && (line[size - 1] == '\n' || line[size - 1] == '\r')) --size;

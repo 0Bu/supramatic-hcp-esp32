@@ -86,7 +86,7 @@ bool disconnected_during_upload{}, ota_abort_fails{};
 const unsigned* expected_stable_close{};
 #endif
 unsigned begins{}, writes{}, ends{}, aborts{}, selections{}, confirmations{}, rollbacks{},
-    restarts{}, stops{};
+    restarts{}, stops{}, deletes{};
 unsigned               delay_calls{}, release_management_after_delays{};
 size_t                 fake_free_internal = 128000, fake_largest_internal = 64000;
 size_t                 fake_recovered_free = 128000, fake_recovered_largest = 64000;
@@ -245,6 +245,10 @@ esp_err_t esp_timer_stop(esp_timer_handle_t) {
     ++stops;
     return ESP_OK;
 }
+esp_err_t esp_timer_delete(esp_timer_handle_t) {
+    ++deletes;
+    return ESP_OK;
+}
 #ifdef SUPRAMATIC_HCP_ULP
 void refresh_ulp() {
     if (!observation.transport.ulp.enabled) return;
@@ -365,7 +369,8 @@ void reset(bool preserve_ticket = false) {
     authorization    = true;
     bus_during = timeout_during = lose_at_end = write_fail = begin_fail = end_fail = boot_fail =
         confirm_fail = timer_fail = check_lock = false;
-    begins = writes = ends = aborts = selections = confirmations = rollbacks = restarts = stops = 0;
+    begins = writes = ends = aborts = selections = confirmations = rollbacks = restarts = stops =
+        deletes                                                                         = 0;
     delay_calls = release_management_after_delays = 0;
     fake_free_internal = fake_recovered_free = 128000;
     fake_largest_internal = fake_recovered_largest = 64000;
@@ -927,7 +932,7 @@ int main() {
     for (uint64_t t = 1250; t < 31000; t += 250) healthy_tick(t);
     assert(confirmations == 0);
     healthy_tick(31000);
-    assert(confirmations == 1 && !ota::pending.load() && stops == 1);
+    assert(confirmations == 1 && !ota::pending.load() && stops == 1 && deletes == 1);
     // A real native confirmation error must survive the restart as a failed attempt.
     reset();
     headers["X-OTA-Mode"] = "development";

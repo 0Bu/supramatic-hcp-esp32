@@ -221,6 +221,14 @@ esp_err_t light_command_cb(const chip::app::ConcreteCommandPath& path, chip::TLV
     return ESP_ERR_NOT_FINISHED;
 }
 bool create_light(esp_matter::node_t* node) {
+    auto cleanup = [node]() {
+        if (light_endpoint) {
+            (void)esp_matter::endpoint::destroy(node, light_endpoint);
+            light_endpoint    = nullptr;
+            light_endpoint_id = 0;
+        }
+        return false;
+    };
     esp_matter::endpoint::on_off_light::config_t light_config{};
     light_config.on_off.on_off = false;
     light_endpoint             = esp_matter::endpoint::on_off_light::create(
@@ -233,10 +241,12 @@ bool create_light(esp_matter::node_t* node) {
                           chip::app::Clusters::OnOff::Commands::Toggle::Id}) {
         auto* command = esp_matter::command::get(onoff, id, esp_matter::COMMAND_FLAG_ACCEPTED);
         if (!command || (esp_matter::command::get_flags(command) & esp_matter::COMMAND_FLAG_CUSTOM))
-            return false;
+            return cleanup();
         esp_matter::command::set_user_callback(command, light_command_cb);
     }
-    return chip::app::AttributeAccessInterfaceRegistry::Instance().Register(&light_read_access);
+    if (!chip::app::AttributeAccessInterfaceRegistry::Instance().Register(&light_read_access))
+        return cleanup();
+    return true;
 }
 
 void report_light_reachable(bool reachable) {
@@ -801,7 +811,7 @@ bool shared_mdns_hostname(char* output, size_t capacity) {
     return chip::DeviceLayer::ConfigurationMgr().GetPrimaryMACAddress(mac) == CHIP_NO_ERROR &&
            chip::Dnssd::MakeHostName(output, capacity, mac) == CHIP_NO_ERROR;
 }
-bool start(bool wifi_configured, bool paired) {
+bool start(bool wifi_configured) {
     wifi_provisioned = wifi_configured;
     // An explicit full reset defers partition erasure until no CHIP task is running.
     nvs_handle_t reset_handle{};
@@ -860,26 +870,40 @@ bool start(bool wifi_configured, bool paired) {
         record_fault("node_create");
         return false;
     }
+    auto cleanup_prestart = []() {
+        chip::app::AttributeAccessInterfaceRegistry::Instance().Unregister(&light_read_access);
+        light_endpoint            = nullptr;
+        light_endpoint_id         = 0;
+        closure_endpoint          = nullptr;
+        closure_endpoint_id       = 0;
+        closure_panel_endpoint    = nullptr;
+        closure_panel_endpoint_id = 0;
+        (void)esp_matter::node::destroy();
+    };
     auto* root  = esp_matter::endpoint::get(node, 0);
     auto* basic = esp_matter::cluster::get(root, chip::app::Clusters::BasicInformation::Id);
     if (!basic || !esp_matter::cluster::basic_information::event::create_leave(basic)) {
+        cleanup_prestart();
         record_fault("leave_event_create");
         return false;
     }
     if (!create_light(node)) {
+        cleanup_prestart();
         record_fault("light_create");
         return false;
     }
     if (!create_closure(node)) {
+        cleanup_prestart();
         record_fault("closure_create");
         return false;
     }
-    running = true; // suppress project reconnects before Matter starts its network worker
     const auto started = esp_matter::start(event_cb);
     if (started != ESP_OK) {
+        cleanup_prestart();
         record_fault("stack_start", started);
         return false;
     }
+    running = true; // CHIP network/matter tasks are active; suppress project reconnects
     chip::app::DataModel::Provider::SemanticTag garage_tag{};
     garage_tag.namespaceID = kNamespaceClosure;
     garage_tag.tag         = kTagGarageDoor;
@@ -901,7 +925,7 @@ bool start(bool wifi_configured, bool paired) {
             fabrics.store(count);
             if (count != 0) {
                 commissioned.store(true);
-                credentials_dirty.store(true);
+                if (!wifi_provisioned) credentials_dirty.store(true);
             } else if (mode == Mode::Commissioning)
                 print_codes(0);
             initial_fabric_state_known.store(true);

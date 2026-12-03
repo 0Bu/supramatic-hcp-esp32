@@ -1007,7 +1007,9 @@ test("the published page checks the device first and keeps a compact framed log 
   assert.match(html, /\.installer-monitor-output\s*\{[^}]*overflow-x:auto;[^}]*white-space:pre;[^}]*overflow-wrap:normal;/s);
   assert.match(html, /\.installer-monitor-line-warning \{ color:var\(--amber\); \}/);
   // Wi-Fi and HomeKit setup happen in the device's setup network, not on this page.
-  assert.doesNotMatch(html, /type="password"|id="wifi|id="homekit|qrcode|provisioning\.mjs/);
+  const withoutLicenseFooter = html.replace(/<p class="installer-footer">[\s\S]*?<\/p>/, "");
+  assert.doesNotMatch(withoutLicenseFooter, /type="password"|id="wifi|id="homekit|qrcode|provisioning\.mjs/);
+  assert.match(html, /href="\.\/vendor\/qrcode-generator-MIT\.txt">qrcode-generator \(MIT\)<\/a>/);
   assert.match(html, /id="setup-card"[\s\S]*id="setup-title"[\s\S]*id="setup-stage"[\s\S]*id="setup-matter-qr"[\s\S]*id="setup-homekit-qr"/);
   assert.ok(html.indexOf('id="setup-card"') < html.indexOf('class="installer-log"'));
   for (const name of ['matter', 'homekit']) {

@@ -11,11 +11,13 @@ config SUPRAMATIC_HOMEKIT
         errors instead of cached end positions. Commands require fresh drive
         feedback and are executed only by the HCP bus owner on matching polls.
 config SUPRAMATIC_MATTER_SETUP
-    bool "Matter Wi-Fi commissioning followed by native HomeKit"
+    bool "Matter Wi-Fi commissioning and permanent Matter endpoints"
     default n
     depends on SUPRAMATIC_HOMEKIT
     help
-        Matter/BLE commissions Wi-Fi and remains a permanent OnOff accessory
-        for the drive lamp. Native HomeKit exposes GarageDoorOpener status and
-        open/close targets. Both adapters use the sole HCP owner.
+        Matter/BLE commissions Wi-Fi and remains commissioned as a permanent
+        composite node for the drive lamp (OnOff, EP 1), garage door
+        (Closure, EP 2), and door position panel (ClosurePanel /
+        ClosureDimension, EP 3). Native HomeKit exposes GarageDoorOpener as
+        the Apple Home fallback. All control surfaces use the sole HCP owner.
 endmenu

@@ -27,6 +27,9 @@ fi
 "${CXX:-c++}" "${flags[@]}" -DSUPRAMATIC_BOARD_ATOMS3_LITE_A131=1 \
     -I"$root/main" -I"$root/test/fakes" -I"$work" "$root/test/test_board_button.cpp" -o "$work/button"
 "$work/button"
+"${CXX:-c++}" "${flags[@]}" -DSUPRAMATIC_BOARD_ATOMS3_LITE_A131=1 -DCONFIG_SUPRAMATIC_MATTER_SETUP=1 \
+    -I"$root/main" -I"$root/test/fakes" -I"$work" "$root/test/test_board_button.cpp" -o "$work/button-matter"
+"$work/button-matter"
 # Old build defines must fail, never silently select Atom pins for a formerly different board.
 if "${CXX:-c++}" "${flags[@]}" -DSUPRAMATIC_BOARD_XIAO_BENCH=1 \
     -I"$root/main" -I"$root/test/fakes" -I"$work" -c "$root/test/test_board_button.cpp" \

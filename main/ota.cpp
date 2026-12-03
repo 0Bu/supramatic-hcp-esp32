@@ -541,7 +541,11 @@ void poll() {
             }
 #endif
             pending.store(false);
-            if (guard_timer) esp_timer_stop(guard_timer);
+            if (guard_timer) {
+                esp_timer_stop(guard_timer);
+                esp_timer_delete(guard_timer);
+                guard_timer = nullptr;
+            }
             portENTER_CRITICAL(&mux);
             current_attempt.stage = 2;
             retain_attempt();

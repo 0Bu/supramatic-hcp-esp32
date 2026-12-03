@@ -4,7 +4,12 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ "$#" -gt 0 ] || { echo 'usage: matter-docker.sh <command> [arguments...]' >&2; exit 2; }
-image="espressif/esp-matter:$(cat "$root/esp-matter-toolchain.txt")"
+pin="$(tr -d '\r\n' < "$root/esp-matter-toolchain.txt")"
+if [[ ! "$pin" =~ ^[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
+    echo 'matter-docker: expected <tag>@sha256:<64 lowercase hex>' >&2
+    exit 1
+fi
+image="espressif/esp-matter:$pin"
 cpus=1.5
 memory=1800m
 ci_build=0

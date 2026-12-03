@@ -8,7 +8,7 @@ if [ "${SUPRAMATIC_SANITIZERS:-0}" = 1 ]; then flags+=(-fsanitize=address,undefi
 "${CXX:-c++}" "${flags[@]}" -I"$root/test/fakes" -I"$root/main" \
     "$root/test/test_hcp_startup_runtime.cpp" "$root/main/hcp_bus_esp32.cpp" \
     "$root/main/hcp_bus.cpp" -o "$build_dir/startup"
-for scenario in success delayed create_failure uart_failure snapshot_failure admission_failure; do "$build_dir/startup" "$scenario"; done
+for scenario in success stop_preserves_light delayed create_failure uart_failure snapshot_failure admission_failure; do "$build_dir/startup" "$scenario"; done
 
 "${CXX:-c++}" "${flags[@]}" -DSUPRAMATIC_PROFILE_HOMEKIT=1 \
     -I"$root/test/fakes" -I"$root/main" \

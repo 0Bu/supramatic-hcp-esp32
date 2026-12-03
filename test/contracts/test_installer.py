@@ -47,8 +47,8 @@ class InstallerAssemblyTests(unittest.TestCase):
             self.assertEqual([(p["path"], p["offset"]) for p in manifest["builds"][0]["parts"]],
                              [("supramatic-hcp-esp32-web-bootloader.bin", 0),
                               ("supramatic-hcp-esp32-web-partition-table.bin", 0x8000),
-                              ("supramatic-hcp-esp32-web-ota_data_initial.bin", 0x20000),
-                              ("supramatic-hcp-esp32.bin", 0x80000)])
+                              ("supramatic-hcp-esp32.bin", 0x80000),
+                              ("supramatic-hcp-esp32-web-ota_data_initial.bin", 0x20000)])
             index = json.loads((site / "artifacts.json").read_text())
             self.assertEqual(index["manifest_sha256"], hashlib.sha256(raw).hexdigest())
             for entry in index["artifacts"]:

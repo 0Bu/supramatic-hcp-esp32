@@ -776,11 +776,20 @@ void test_bounded_parser_corpus() {
         if (!valid)
             CHECK(same_form(before, guarded.form));
         else {
-            CHECK(guarded.form.present != 0 && guarded.form.present <= 15);
+            CHECK(guarded.form.present != 0 && guarded.form.present <= 127);
             CHECK(guarded.form.ssid[32] == '\0' && guarded.form.password[64] == '\0' &&
                   guarded.form.token[32] == '\0' && guarded.form.confirm[7] == '\0');
         }
     }
+}
+
+void test_form_content_type() {
+    CHECK(form_content_type("application/x-www-form-urlencoded"));
+    CHECK(form_content_type("  application/x-www-form-urlencoded; charset=utf-8"));
+    CHECK(form_content_type("Application/X-WWW-Form-Urlencoded ; charset=UTF-8"));
+    CHECK(!form_content_type("application/x-www-form-urlencoded-extra"));
+    CHECK(!form_content_type("application/json"));
+    CHECK(!form_content_type(""));
 }
 } // namespace
 
@@ -802,6 +811,7 @@ int main() {
     test_motion_forms();
     test_http_body_reads();
     test_bounded_parser_corpus();
+    test_form_content_type();
     std::printf("provisioning logic: %u checks, %u failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

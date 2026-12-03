@@ -3,6 +3,10 @@
 set -euo pipefail
 ulimit -c 0
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ ! -f "$root/.cache/vendor/esp-homekit-sdk/components/homekit/esp_hap_core/CMakeLists.txt" ]; then
+    echo 'run-sanitizer-tests: vendor tree missing; run python3 scripts/fetch-components.py first' >&2
+    exit 2
+fi
 source "$root/scripts/host-test-lib.sh"
 build_dir="$(mktemp -d "${TMPDIR:-/tmp}/supramatic-sanitizers.XXXXXX")"
 trap 'rm -rf "$build_dir"' EXIT
@@ -32,6 +36,7 @@ SUPRAMATIC_SANITIZERS=1 "$root/scripts/test-board-button.sh"
 SUPRAMATIC_SANITIZERS=1 "$root/scripts/test-home-management.sh"
 SUPRAMATIC_SANITIZERS=1 "$root/scripts/test-ota.sh"
 SUPRAMATIC_SANITIZERS=1 "$root/scripts/test-diagnostics.sh"
+SUPRAMATIC_SANITIZERS=1 "$root/scripts/test-mcp.sh"
 SUPRAMATIC_SANITIZERS=1 "$root/scripts/test-syslog.sh"
 SUPRAMATIC_SANITIZERS=1 "$root/scripts/test-matter-handoff.sh"
 SUPRAMATIC_SANITIZERS=1 "$root/scripts/test-hap-controllers.sh"

@@ -5,7 +5,7 @@ using hap_event_t         = int;
 constexpr int HAP_SUCCESS = 0, HAP_FAIL = -1, HAP_TRANSPORT_WIFI = 1,
               HAP_CID_GARAGE_DOOR_OPENER = 4;
 constexpr int HAP_STATUS_SUCCESS = 0, HAP_STATUS_COMM_ERR = -70402,
-              HAP_STATUS_WR_ON_RDONLY  = -70404;
+              HAP_STATUS_WR_ON_RDONLY = -70404, HAP_STATUS_VAL_INVALID = -70410;
 constexpr int HAP_EVENT_CTRL_CONNECTED = 1, HAP_EVENT_CTRL_DISCONNECTED = 2;
 union hap_val_t {
     int  i;
@@ -56,3 +56,6 @@ int         hap_acc_add_serv(hap_acc_t*, hap_serv_t*);
 void        hap_add_accessory(hap_acc_t*);
 void        hap_register_event_handler(void (*)(hap_event_t, void*));
 int         hap_start();
+int         hap_stop();
+void        hap_acc_delete(hap_acc_t*);
+void        hap_serv_delete(hap_serv_t*);

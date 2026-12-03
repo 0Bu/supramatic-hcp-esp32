@@ -21,7 +21,7 @@ extern "C" {
 namespace {
 hap_acc_t   accessory;
 hap_serv_t  garage;
-unsigned    paired{}, identifies{}, reads{}, erased{};
+unsigned    paired{}, identifies{}, reads{}, erased{}, hap_stops{}, acc_deletes{}, serv_deletes{};
 int         unpair_result{};
 bool        queued{}, queue_fail{}, setup_ok = true, session_closed{};
 bool        syslog_enabled = true;
@@ -115,6 +115,13 @@ int  hap_start() {
     hap_priv.server = &garage;
     return 0;
 }
+int hap_stop() {
+    ++hap_stops;
+    hap_priv.server = nullptr;
+    return HAP_SUCCESS;
+}
+void hap_acc_delete(hap_acc_t*) { ++acc_deletes; }
+void hap_serv_delete(hap_serv_t*) { ++serv_deletes; }
 namespace supramatic {
 bool        accept_command = true;
 DoorCommand last_command   = DoorCommand::None;
@@ -136,8 +143,9 @@ bool submit_door_target(bool open, uint32_t* revision) {
 }
 GarageObservation read_hcp_observation() { return observation; }
 namespace setup {
+bool start_ok = true;
 bool initialize() { return setup_ok && hap_backend::configure("63820597", "ABCD") == ESP_OK; }
-bool start() { return true; }
+bool start() { return start_ok; }
 void poll() {}
 void authenticated_homekit_read() { ++reads; }
 void run_recovery_button() {}
@@ -168,6 +176,9 @@ void vTaskDelay(unsigned) { throw std::runtime_error("stop owner loop"); }
 void client_stop_roundtrip();
 int  main() {
     using namespace supramatic;
+    setup::start_ok = false;
+    assert(!initialize_homekit() && !hap_backend::ready() && hap_stops == 1);
+    setup::start_ok = true;
     assert(initialize_homekit() && hap_backend::ready());
     assert(std::strcmp(supramatic::hap_backend::serial(), "313233343536") == 0);
     event_cb(HAP_EVENT_CTRL_CONNECTED, nullptr);
@@ -270,7 +281,11 @@ int  main() {
     accept_command = false;
     assert(garage.write(&data, 1, nullptr, nullptr) == HAP_FAIL && status == HAP_STATUS_COMM_ERR);
     data.val.i = 2;
-    assert(garage.write(&data, 1, nullptr, nullptr) == HAP_FAIL);
+    assert(garage.write(&data, 1, nullptr, nullptr) == HAP_FAIL &&
+            status == HAP_STATUS_VAL_INVALID);
+    data.val.i = -1;
+    assert(garage.write(&data, 1, nullptr, nullptr) == HAP_FAIL &&
+            status == HAP_STATUS_VAL_INVALID);
     refresh_homekit();
     if (queued) drain();
     clock_us += 200000;
@@ -289,6 +304,13 @@ int  main() {
     unpair_result = 1;
     assert(hap_backend::unpair() != ESP_OK && hap_backend::paired() == 2);
     // A timed-out request keeps static storage alive and fails closed, rather than reusing it.
+    hap_backend::storage_fault.store(true);
+    assert(hap_backend::set_code("13572468") == ESP_ERR_TIMEOUT ||
+            hap_backend::set_code("13572468") == ESP_FAIL);
+    if (queued) drain();
+    assert(hap_backend::storage_fault.load());
+    assert(std::strcmp(hap_priv.setup_code, "638-20-597") == 0);
+    hap_backend::storage_fault.store(false);
     unpair_result = 0;
     assert(hap_backend::unpair() == ESP_ERR_TIMEOUT && hap_backend::storage_fault);
     assert(hap_backend::unpair() == ESP_ERR_INVALID_STATE);

@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import time
 from urllib import error, parse, request
@@ -34,7 +35,9 @@ def number(value: object, maximum: int = (1 << 64) - 1, nullable: bool = False) 
     return value
 
 
-def fields(document: dict, names: tuple[str, ...], maximum: int = (1 << 32) - 1) -> dict:
+def fields(document: object, names: tuple[str, ...], maximum: int = (1 << 32) - 1) -> dict:
+    if not isinstance(document, dict):
+        raise ValueError("invalid diagnostics group")
     return {name: number(document[name], maximum) for name in names}
 
 
@@ -55,6 +58,8 @@ def select_report(document: object) -> dict:
     ):
         raise ValueError("invalid reset reason")
     hcp = document["hcp"]
+    if not isinstance(hcp, dict):
+        raise ValueError("invalid hcp diagnostics group")
     result = {name: document[name] for name in ("schema", "version", "board", "elf_sha256", "reset_reason")}
     result.update(
         uptime_ms=number(document["uptime_ms"]),
@@ -219,10 +224,10 @@ class Observations:
 
 
 def positive(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number) or number <= 0:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0:
         raise argparse.ArgumentTypeError("must be finite and positive")
-    return number
+    return parsed
 
 
 def main() -> int:
@@ -244,6 +249,12 @@ def main() -> int:
         parser.error(str(exc))
     observations = Observations(args.expect_elf)
     interrupted = False
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+
+    def handle_sigterm(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, handle_sigterm)
     started = time.monotonic()
     with os.fdopen(fd, "w", encoding="utf-8") as output:
         def emit(document):
@@ -254,11 +265,14 @@ def main() -> int:
                   started_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
                   duration_s=args.duration, interval_s=args.interval, timeout_s=args.timeout))
         try:
-            while time.monotonic() - started < args.duration:
+            while True:
                 before = time.monotonic()
+                remaining = args.duration - (before - started)
+                if remaining <= 0:
+                    break
                 record = dict(type="sample", elapsed_ms=round((before - started) * 1000))
                 try:
-                    report = fetch_report(url, min(args.timeout, args.duration - (before - started)))
+                    report = fetch_report(url, min(args.timeout, remaining))
                     events = observations.observe(report)
                     record.update(observation=report, events=events)
                 except error.HTTPError as exc:
@@ -273,10 +287,13 @@ def main() -> int:
                 if observations.summary["identity_mismatches"]:
                     break
                 remaining = started + args.duration - time.monotonic()
-                if remaining > 0:
-                    time.sleep(min(args.interval, remaining))
+                if remaining <= 0:
+                    break
+                time.sleep(min(args.interval, remaining))
         except KeyboardInterrupt:
             interrupted = True
+        finally:
+            signal.signal(signal.SIGTERM, previous_sigterm)
         summary = dict(type="summary", **observations.summary,
                        elapsed_ms=round((time.monotonic() - started) * 1000), interrupted=interrupted)
         emit(summary)

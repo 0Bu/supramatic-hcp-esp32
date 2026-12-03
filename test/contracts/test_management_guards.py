@@ -28,6 +28,22 @@ class ManagementGuards(unittest.TestCase):
         self.assertIn("view.matter_window_open", block)
         self.assertIn("return error(req, 409", block)
 
+    def test_ota_motion_and_matter_post_routes_keep_guards(self):
+        handle = PROVISIONING[PROVISIONING.index("esp_err_t handle(httpd_req_t* req) {") :]
+        fault = handle.index('if (view.fault) return error(req, 503, "Storage unavailable");')
+        origin = handle.index("if (!request_origin_allowed(req, view))")
+        ota_pos = handle.index('if (std::strcmp(req->uri, "/ota") == 0')
+        motion_pos = handle.index('if (std::strcmp(req->uri, "/motion") == 0)')
+        self.assertLess(fault, origin)
+        self.assertLess(origin, ota_pos)
+        self.assertLess(origin, motion_pos)
+        motion_block = handle[motion_pos : handle.index('const bool unpair', motion_pos)]
+        self.assertIn("setup::form_content_type", motion_block)
+        self.assertIn("X-Setup-Token", motion_block)
+        self.assertIn("token_equal(view.lan_token", motion_block)
+        for route in ('"/matter/unpair"', '"/matter/open"'):
+            self.assertIn(route, handle)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,6 +27,7 @@ PARTS = {
 }
 ESPTOOL_JS_VERSION = "0.7.1"
 ESPTOOL_JS_BUNDLE_SHA256 = "d6a4b0b7c9b747a7370cfa976164a962f56332d5faa7c3b45cdb95a2a8b1d456"
+FLASH_ORDER = {0x0: 0, 0x8000: 1, 0x80000: 2, 0x20000: 3}
 
 
 def esptool_assets(version):
@@ -119,7 +120,7 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
         "name": "supramatic-hcp-esp32", "version": description["project_version"], "board": board,
         "new_install_prompt_erase": True, "firmware_profile": profile,
         "provenance": {"app_sha256": hashlib.sha256(files[APP]).hexdigest()},
-        "builds": [{"chipFamily": "ESP32-S3", "parts": sorted(parts, key=lambda part: part["offset"])}],
+        "builds": [{"chipFamily": "ESP32-S3", "parts": sorted(parts, key=lambda part: FLASH_ORDER.get(part["offset"], 99))}],
     }
     raw_manifest = (json.dumps(manifest, separators=(",", ":")) + "\n").encode()
     index = {"schema_version": 1, "manifest_sha256": hashlib.sha256(raw_manifest).hexdigest(),
@@ -206,7 +207,10 @@ def main():
         print(f"static installer {manifest['version']} for {args.board} in {site}")
         return
     site = ROOT / "build" / "installer" / args.board
-    manifest = assemble(args.board, build, site, artifact_dir=args.artifact_dir, profile=args.profile)
+    try:
+        manifest = assemble(args.board, build, site, artifact_dir=args.artifact_dir, profile=args.profile)
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Installer assembly failed: {error}\n")
     print(f"installer: {manifest['version']} for {args.board} in {site.relative_to(ROOT)}")
     if args.no_serve:
         return

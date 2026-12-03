@@ -90,6 +90,8 @@ struct GarageObservation {
 
 static_assert(std::is_trivially_copyable<GarageSnapshot>::value,
               "The runtime publishes a bounded snapshot without owning heap storage");
+static_assert(std::is_trivially_copyable<GarageObservation>::value,
+              "GarageObservation must remain trivially copyable");
 
 // Share this repeated 64-bit check in the small LP image, outside bit sampling.
 #ifdef SUPRAMATIC_ULP_CORE

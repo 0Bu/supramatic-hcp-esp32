@@ -119,6 +119,22 @@ class OtaArtifact(unittest.TestCase):
     def test_truncated_metadata_is_rejected(self):
         with self.assertRaises(ValueError):module.image_info(self.image()[:351])
 
+    def test_sign_ota_rejects_relative_and_in_repo_keys(self):
+        script = ROOT / 'scripts/sign-ota.sh'
+        in_repo = ROOT / 'README.md'
+        for key_arg in ('relative-key.pem', str(in_repo)):
+            res = subprocess.run(['bash', str(script), key_arg, 'dist/ota/test'],
+                                 cwd=ROOT, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+
+    def test_verify_ota_artifact_handles_user_errors_cleanly(self):
+        script = ROOT / 'scripts/verify-ota-artifact.py'
+        res = subprocess.run(['python3', str(script), '/tmp'],
+                             cwd=ROOT, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('OTA verification failed:', res.stderr)
+        self.assertNotIn('Traceback', res.stderr)
+
     def test_ulp_requires_distinct_retention_and_complete_code_identity(self):
         data = self.image()
         data[288:352] = module.ULP_IDENTITY

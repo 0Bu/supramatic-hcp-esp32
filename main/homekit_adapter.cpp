@@ -138,7 +138,9 @@ int write(hap_write_data_t data[], int count, void*, void*) {
     for (int i = 0; i < count; ++i) {
         auto& item   = data[i];
         *item.status = HAP_STATUS_WR_ON_RDONLY;
-        if (item.hc == target && item.val.i >= 0 && item.val.i <= 1) {
+        if (item.hc == target && (item.val.i < 0 || item.val.i > 1)) {
+            *item.status = HAP_STATUS_VAL_INVALID;
+        } else if (item.hc == target && item.val.i >= 0 && item.val.i <= 1) {
             const auto observation = read_hcp_observation();
             const auto now         = static_cast<uint64_t>(esp_timer_get_time());
             const auto before      = value_mapper.update(observation, now);
@@ -200,7 +202,8 @@ esp_err_t apply_code(const char* code) {
 void manage(void*) {
     auto result = ESP_FAIL;
     if (management.kind == Management::Code) {
-        if (!hap_get_paired_controller_count()) result = apply_code(management.code);
+        if (!hap_backend::storage_fault.load() && !hap_get_paired_controller_count())
+            result = apply_code(management.code);
     } else {
         // No success is published until each controller deletion has committed and read back.
         result = hap_remove_all_controllers() == HAP_SUCCESS ? ESP_OK : ESP_FAIL;
@@ -300,21 +303,37 @@ bool initialize_homekit() {
     acc.identify_routine = identify;
     auto* accessory      = hap_acc_create(&acc);
     garage               = hap_serv_garage_door_opener_create(4, 1, false);
-    if (!accessory || !garage) return false;
+    auto cleanup_unadded = [&]() {
+        if (garage) {
+            hap_serv_delete(garage);
+            garage = nullptr;
+        }
+        if (accessory) hap_acc_delete(accessory);
+        return false;
+    };
+    if (!accessory || !garage) return cleanup_unadded();
     current     = hap_serv_get_char_by_uuid(garage, HAP_CHAR_UUID_CURRENT_DOOR_STATE);
     target      = hap_serv_get_char_by_uuid(garage, HAP_CHAR_UUID_TARGET_DOOR_STATE);
     obstruction = hap_serv_get_char_by_uuid(garage, HAP_CHAR_UUID_OBSTRUCTION_DETECTED);
-    if (!current || !target || !obstruction) return false;
+    if (!current || !target || !obstruction) return cleanup_unadded();
     hap_serv_set_read_cb(garage, read);
     hap_serv_set_write_cb(garage, write);
     refresh(nullptr);
-    if (hap_acc_add_serv(accessory, garage) != HAP_SUCCESS) return false;
+    if (hap_acc_add_serv(accessory, garage) != HAP_SUCCESS) return cleanup_unadded();
     hap_add_accessory(accessory);
     hap_register_event_handler(event);
-    if (hap_start() != HAP_SUCCESS || hap_backend::storage_fault.load()) return false;
+    if (hap_start() != HAP_SUCCESS || hap_backend::storage_fault.load()) {
+        hap_stop();
+        return false;
+    }
     controllers.store(hap_get_paired_controller_count());
     running.store(true);
-    return setup::start();
+    if (!setup::start()) {
+        running.store(false);
+        hap_stop();
+        return false;
+    }
+    return true;
 }
 void run_homekit() {
     status_led::start();

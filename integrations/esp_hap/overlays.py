@@ -147,8 +147,11 @@ def apply(root, pin):
         after += '            else\n                ' + before
         replace(ip, before, after)
     # Freeze the native registry graph to the product dependency inventory.
+    idf_version = pin.get('idf', '')
+    if not idf_version or any(ch not in '0123456789.' for ch in idf_version):
+        raise ValueError('invalid IDF pin version')
     (core / 'idf_component.yml').write_text(
-        'dependencies:\n  idf: "==5.5.5"\n' + ''.join(
+        f'dependencies:\n  idf: "=={idf_version}"\n' + ''.join(
             f'  espressif/{name}:\n    version: "=={pin[name]}"\n'
             for name in ('json_generator', 'json_parser', 'libsodium', 'mdns')))
     # Archive sources must report the SDK pin rather than an enclosing checkout's git HEAD.

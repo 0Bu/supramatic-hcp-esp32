@@ -190,6 +190,7 @@ int main(int argc, char** argv) {
         assert(image_reads == 0 && summaries == 0);
     sdk_log("I (100) wifi: station password=must-not-appear\n");
     sdk_log("I (100) wifi: message containing ) homekit: must-not-appear\n");
+    sdk_log("I (100) matter: onboarding MT:Y.K9042C00KA0648G00 mt-secret\n");
     sdk_log("E (100) homekit: safe error %d\n", 42);
     sdk_log("E (101) matter: State persistence failed; no erase or restart\n");
     sample_owner_stack();
@@ -206,6 +207,8 @@ int main(int argc, char** argv) {
         assert(headers["Cache-Control"] == "no-store" &&
                headers["X-Content-Type-Options"] == "nosniff");
         assert(response.find("must-not-appear") == std::string::npos);
+        assert(response.find("mt-secret") == std::string::npos);
+        assert(response.find("Y.K9042C00KA0648G00") == std::string::npos);
         assert(response.find("safe error 42") != std::string::npos);
         assert(response.find("matter: State persistence failed") != std::string::npos);
         assert(response.find("{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"content\":[{\"type\":"

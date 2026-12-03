@@ -6,7 +6,19 @@ if [ "$#" -lt 2 ]; then echo 'usage: sign-ota.sh /absolute/private-key.pem relat
 key="$1"
 output="$2"
 shift 2
+case "$key" in
+    /*) ;;
+    *) echo 'Signing key must be an absolute path' >&2; exit 2 ;;
+esac
 [ -f "$key" ] || { echo 'Signing key is not a regular file' >&2; exit 1; }
+canonical_root="$(cd "$root" && pwd -P)"
+canonical_key="$(cd "$(dirname "$key")" && printf '%s/%s\n' "$(pwd -P)" "$(basename "$key")")"
+case "$canonical_key" in
+    "$canonical_root"|"$canonical_root"/*)
+        echo 'Signing key must be outside the repository' >&2
+        exit 1
+        ;;
+esac
 profile=homekit_matter
 next_profile=false
 for argument in "$@"; do

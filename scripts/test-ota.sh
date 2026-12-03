@@ -9,6 +9,9 @@ if [ "${SUPRAMATIC_SANITIZERS:-0}" = 1 ]; then flags+=(-fsanitize=address,undefi
 "${CXX:-c++}" "${flags[@]}" -I"$root/main" "$root/test/test_ota_policy.cpp" -o "$work/policy"
 "$work/policy"
 
+"${CXX:-c++}" "${flags[@]}" -DCONFIG_SUPRAMATIC_MATTER_SETUP=1 -I"$root/main" "$root/test/test_ota_policy.cpp" -o "$work/policy-matter"
+"$work/policy-matter"
+
 "${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$root/test/fakes" "$root/test/test_ota_runtime.cpp" -o "$work/runtime"
 "$work/runtime"
 

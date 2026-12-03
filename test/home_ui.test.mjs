@@ -740,10 +740,11 @@ test('normal dashboard polling and stable OTA never call diagnostics', async()=>
 });
 
 test('WLAN exposes the IP and a valid mDNS name in its tooltip without a popup',async()=>{
- for(const hostname of ['supramatic-hcp-esp32-ABCDEF123456.local','<script>','',undefined]){
+ for(const hostname of ['supramatic-hcp-esp32.local','supramatic-hcp-esp32-ABCDEF123456.local','<script>','',undefined]){
   const ui=loadUi((path,options,fallback)=>path==='/status'?ok({...status,hostname}):fallback(path));
   await settle();
-  assert.equal(ui.element('homeAddress').textContent,hostname==='supramatic-hcp-esp32-ABCDEF123456.local'?hostname:'');
+  const validHost=hostname==='supramatic-hcp-esp32.local'||hostname==='supramatic-hcp-esp32-ABCDEF123456.local';
+  assert.equal(ui.element('homeAddress').textContent,validHost?hostname:'');
   assert.ok(ui.element('wifi').textContent.includes(status.ip));
   await ui.fire('settingWifi:click');
   assert.equal(ui.element('settingsDialog').open,false);
@@ -823,9 +824,10 @@ test('Matter: a closed commissioning window offers reopening instead of a dead Q
   path === '/status'
    ? ok({ ...status, matter: 'commissioning', matter_window_open: false })
    : path === '/matter/pairing'
-    ? ok({ error: 'Commissioning window is closed' }, 409)
+    ? rejected(409, 'Commissioning window is closed')
     : fallback(path));
  await settle();
+ assert.ok(!ui.paths().includes('/matter/pairing'));
  assert.equal(ui.element('matterPairing').hidden, true);
  assert.equal(ui.element('matterCode').textContent, '—');
  assert.equal(ui.element('matterQr').innerHTML, '');

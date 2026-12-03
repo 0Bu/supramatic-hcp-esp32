@@ -17,6 +17,8 @@ namespace {
 
 static esp_err_t send_json_str(httpd_req_t* req, const char* json_str, int status_code = 200) {
     httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     if (status_code == 413) {
         httpd_resp_set_status(req, "413 Payload Too Large");
     } else if (status_code == 503) {
@@ -38,8 +40,12 @@ template <size_t N> esp_err_t send_built(httpd_req_t* req, const char (&body)[N]
 esp_err_t handle_get(httpd_req_t* req) {
     httpd_resp_set_status(req, "405 Method Not Allowed");
     httpd_resp_set_hdr(req, "Allow", "POST");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, "{\"error\":\"use POST (stateless MCP, no SSE stream)\"}");
+    const esp_err_t sent =
+        httpd_resp_sendstr(req, "{\"error\":\"use POST (stateless MCP, no SSE stream)\"}");
+    return req->content_len != 0 ? ESP_FAIL : sent;
 }
 
 esp_err_t handle_post(httpd_req_t* req) {

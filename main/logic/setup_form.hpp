@@ -229,6 +229,22 @@ inline bool parse_motion_form(std::string_view body, MotionForm& out) noexcept {
     return true;
 }
 
+inline bool form_content_type(std::string_view value) noexcept {
+    constexpr std::string_view expected = "application/x-www-form-urlencoded";
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+        value.remove_prefix(1);
+    if (value.size() < expected.size()) return false;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        char c = value[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+        if (c != expected[i]) return false;
+    }
+    value.remove_prefix(expected.size());
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+        value.remove_prefix(1);
+    return value.empty() || value.front() == ';';
+}
+
 inline bool parse_position_percent(std::string_view value, uint8_t& out_pct) noexcept {
     if (value.empty() || value.size() > 3) return false;
     if (value.size() > 1 && value[0] == '0') return false;

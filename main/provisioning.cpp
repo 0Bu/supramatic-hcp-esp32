@@ -318,21 +318,48 @@ void advance_station_restart(uint64_t now) {
 // boot after a partial erase regenerates a code and verifier rather than mixing old and new.
 // Nothing restarts after a failed erase: setup fails closed until a new hold retries.
 bool erase_setup_storage() {
-    bool erased = matter_setup::erase();
-    if (hap_backend::erase() != ESP_OK) erased = false;
-    for (const char* name : {"sm_setup", "SRP", "HAP", "CHAR", "WIFI", "OTA"}) {
+    auto erase_namespace = [](const char* name, bool require_empty_readback) -> bool {
         nvs_handle_t handle{};
         esp_err_t    result = nvs_open(name, NVS_READWRITE, &handle);
         if (result == ESP_OK) {
             result = nvs_erase_all(handle);
             if (result == ESP_OK) result = nvs_commit(handle);
+            if (result == ESP_OK && require_empty_readback) {
+                size_t used{};
+                result = nvs_get_used_entry_count(handle, &used);
+                if (result == ESP_OK && used != 0) result = ESP_ERR_INVALID_STATE;
+            }
             nvs_close(handle);
         }
         if (result != ESP_OK) {
             diagnostics::print("SETUP_RESET namespace=%s error=%s\n", name,
                                esp_err_to_name(result));
-            erased = false;
+            return false;
         }
+        return true;
+    };
+    bool erased = erase_namespace("sm_setup", true);
+    if (!matter_setup::erase()) erased = false;
+    if (hap_backend::erase() != ESP_OK) erased = false;
+    for (const char* name : {"SRP", "HAP", "CHAR", "WIFI", "OTA"}) {
+        nvs_handle_t ro_handle{};
+        esp_err_t    probe = nvs_open(name, NVS_READONLY, &ro_handle);
+        if (probe == ESP_ERR_NVS_NOT_FOUND) continue;
+        if (probe != ESP_OK) {
+            diagnostics::print("SETUP_RESET namespace=%s error=%s\n", name, esp_err_to_name(probe));
+            erased = false;
+            continue;
+        }
+        size_t used{};
+        probe = nvs_get_used_entry_count(ro_handle, &used);
+        nvs_close(ro_handle);
+        if (probe != ESP_OK) {
+            diagnostics::print("SETUP_RESET namespace=%s error=%s\n", name, esp_err_to_name(probe));
+            erased = false;
+            continue;
+        }
+        if (used == 0) continue;
+        if (!erase_namespace(name, true)) erased = false;
     }
     return erased;
 }
@@ -509,15 +536,14 @@ bool lan_ui(httpd_req_t* req, const View& view) {
            httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK &&
            lan_host_allowed(std::string_view(host, host_size), view.ip, view.hostname);
 }
-// Origin is optional; when a browser sends one it must name this device over plain HTTP.
+// Origin is optional; when a browser sends one (including empty) it must name this device over
+// plain HTTP.
 bool request_origin_allowed(httpd_req_t* req, const View& view) {
     char       origin[128]{};
-    const auto length = httpd_req_get_hdr_value_len(req, "Origin");
-    if (length == 0) return true;
-    if (length >= sizeof(origin) ||
-        httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK)
-        return false;
-    return lan_origin_allowed(true, std::string_view(origin, length), view.ip, view.hostname);
+    const auto status = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+    if (status == ESP_ERR_NOT_FOUND) return true;
+    if (status != ESP_OK) return false;
+    return lan_origin_allowed(true, std::string_view(origin), view.ip, view.hostname);
 }
 esp_err_t reply(httpd_req_t* req, int status, const char* body) {
     const char* line = status == 200   ? "200 OK"
@@ -827,7 +853,7 @@ esp_err_t handle(httpd_req_t* req) {
             const auto type_len = httpd_req_get_hdr_value_len(req, "Content-Type");
             if (type_len >= sizeof(type) ||
                 httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
-                std::strcmp(type, "application/x-www-form-urlencoded") != 0)
+                !setup::form_content_type(type))
                 return error(req, 415, "Expected URL-encoded form");
             if (req->content_len == 0 || req->content_len > FORM_BODY_MAX)
                 return error(req, 413, "Invalid body length");
@@ -924,7 +950,7 @@ esp_err_t handle(httpd_req_t* req) {
         const auto       type_length = httpd_req_get_hdr_value_len(req, "Content-Type");
         if (type_length >= sizeof(type) ||
             httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
-            std::strcmp(type, "application/x-www-form-urlencoded") != 0)
+            !setup::form_content_type(type))
             return error(req, 415, "Expected URL-encoded form");
         if (req->content_len == 0 || req->content_len > FORM_BODY_MAX)
             return error(req, 413, "Invalid body length");
@@ -1220,7 +1246,7 @@ bool start() {
     trial_started    = now_ms();
     next_checkpoint  = trial_started + 30'000;
     diagnostics::trace_memory("before_matter");
-    if (!matter_setup::start(config.active.ssid[0] != 0, hap_backend::paired() != 0)) return false;
+    if (!matter_setup::start(config.active.ssid[0] != 0)) return false;
     diagnostics::trace_memory("after_matter");
     // BLE commissioning needs modem sleep for radio coexistence. Native HAP prefers low latency.
     if (!wifi::set_sleep(matter_setup::owns_network()))
@@ -1235,7 +1261,8 @@ void authenticated_homekit_read() { homekit_read_confirmed = true; }
 void poll() {
     if (!initialized) return;
     poll_hcp_diagnostics();
-    publish_control_fault(storage_fault || hap_backend::storage_fault.load());
+    publish_control_fault(storage_fault || hap_backend::storage_fault.load() ||
+                          std::strcmp(matter_setup::state(), "error") == 0);
     const auto now = now_ms();
     (void)ensure_http_server();
     ota::poll();
@@ -1248,7 +1275,8 @@ void poll() {
     }
     poll_button(now);
     {
-        // Share upstream's upload/configuration guard; never hand off or reboot during OTA.
+        // Share upstream's upload/configuration guard; keep matter_setup::poll() paused during
+        // OTA probation to preserve internal heap headroom for the 3-endpoint Matter node.
         const ota::ManagementGuard management(true);
         if (management && !ota::busy()) {
             Credentials matter_credentials{};

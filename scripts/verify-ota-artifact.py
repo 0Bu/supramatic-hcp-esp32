@@ -12,12 +12,7 @@ spec = importlib.util.spec_from_file_location('ota_artifact', ROOT/'scripts/ota-
 artifact = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(artifact)
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--resident-only', action='store_true',
-                        help='allow an older app-signed ULP bundle for resident import only')
-    parser.add_argument('directory', type=Path)
-    args = parser.parse_args()
+def verify(args):
     directory = args.directory.resolve()
     if not directory.is_relative_to(ROOT):
         raise ValueError('OTA bundle must be inside this checkout')
@@ -78,6 +73,18 @@ def main():
     subprocess.run(['espsecure.py', 'verify_signature', '--version', '2', '--keyfile',
                     str(ROOT/'security/ota-public-key.txt'), str(directory/name)], check=True)
     print(f'OTA bundle verified: {info["version"]}, {info["sha256"]}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--resident-only', action='store_true',
+                        help='allow an older app-signed ULP bundle for resident import only')
+    parser.add_argument('directory', type=Path)
+    args = parser.parse_args()
+    try:
+        verify(args)
+    except Exception as exc:
+        raise SystemExit(f'OTA verification failed: {exc}') from exc
 
 if __name__ == '__main__':
     main()
