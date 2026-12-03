@@ -12,6 +12,13 @@
 #if defined(SUPRAMATIC_PROFILE_HOMEKIT) && !defined(CONFIG_SUPRAMATIC_HOMEKIT)
 #error "Profile/config mismatch: homekit"
 #endif
+#if defined(CONFIG_SUPRAMATIC_MATTER_SETUP) &&                                                     \
+    (!defined(SUPRAMATIC_PROFILE_HOMEKIT) || !defined(SUPRAMATIC_PROFILE_HOMEKIT_MATTER))
+#error "Profile/config mismatch: homekit_matter required for CONFIG_SUPRAMATIC_MATTER_SETUP"
+#endif
+#if defined(SUPRAMATIC_PROFILE_HOMEKIT_MATTER) && !defined(CONFIG_SUPRAMATIC_MATTER_SETUP)
+#error "Profile/config mismatch: homekit_matter requires CONFIG_SUPRAMATIC_MATTER_SETUP"
+#endif
 #if CONFIG_SUPRAMATIC_HOMEKIT
 #include "homekit_adapter.hpp"
 #include "diagnostics.hpp"

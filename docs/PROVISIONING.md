@@ -11,10 +11,12 @@
    remains available while unpaired. Matter stays commissioned.
 
 Open `http://supramatic-hcp-esp32.local/` or the station IP. Settings manages
-HomeKit pairing, code rotation and Syslog. After the last Matter fabric is
-removed, Settings can reopen Matter setup with saved Wi-Fi and HomeKit intact.
-Select the garage card name to rename it. Select the product name at the
-bottom of the card for diagnostics and the release source. Dragging the garage
+HomeKit pairing, code rotation, Matter pairing or unpairing, and Syslog. After
+the last Matter fabric is removed, Settings can reopen Matter setup with saved
+Wi-Fi and HomeKit intact. Select the garage card name to rename it, or select the
+firmware version at the bottom to check for stable updates; read-only diagnostics
+use `POST /mcp`, `GET /ota/status`, `GET /debug/ulp*`, and UDP Syslog. Dragging
+the garage
 door vertically targets an intermediate percentage (`0..100` integer on
 `POST /motion` with `command=position&position=<pct>`, strict URL-encoded form
 without leading zeros; `<= 3%` snaps to `close`, `>= 97%` snaps to `open`),

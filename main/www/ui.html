@@ -997,7 +997,7 @@ function render(){
  text('matter',s?matter:t('unreachable'));
  text('matterDetail',s?.matter==='active'?t('driveLightConnected'):s?matter:t('unreachable'));
  attribute('settingMatter','data-active',String(s?.matter==='active'));
- text('homeAddress',s?.connected&&typeof s.hostname==='string'&&/^supramatic-hcp-esp32-[a-z0-9-]+\.local$/i.test(s.hostname)?
+ text('homeAddress',s?.connected&&typeof s.hostname==='string'&&/^supramatic-hcp-esp32(?:-[a-z0-9-]+)?\.local$/i.test(s.hostname)?
   s.hostname:'');
  showPairing();
  showMatter();
@@ -1134,7 +1134,7 @@ function refresh(force=false){
       nextPair=data;
      }catch(error){if(error.status!==409)throw error;}
     }
-    if(state.matter==='commissioning'){
+    if(state.matter==='commissioning'&&state.matter_window_open){
      try{
       const data=await api('/matter/pairing',{headers:{'X-Setup-Token':session.token}});
       if(typeof data.code==='string'&&typeof data.payload==='string')nextMatter=data;

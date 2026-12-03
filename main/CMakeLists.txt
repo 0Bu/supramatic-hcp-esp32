@@ -120,6 +120,7 @@ if(active_transport STREQUAL "ulp")
     target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 if(active_profile STREQUAL "homekit_matter")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE SUPRAMATIC_PROFILE_HOMEKIT_MATTER=1)
     # ESP-Matter relaxes SDK warnings globally; retain the native project-unit checks.
     target_compile_options(${COMPONENT_LIB} PRIVATE
         -Wmissing-field-initializers

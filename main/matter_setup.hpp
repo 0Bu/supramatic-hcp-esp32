@@ -9,7 +9,7 @@ namespace supramatic::matter_setup {
 #if CONFIG_SUPRAMATIC_MATTER_SETUP
 bool        shared_mdns_hostname(char* output, size_t capacity);
 bool        repair_network(bool dhcp_only);
-bool        start(bool wifi_configured, bool paired);
+bool        start(bool wifi_configured);
 void        probe();
 bool        owns_network();
 bool        http_start_ready();
@@ -29,7 +29,7 @@ bool        get_pairing_codes(char* qr, size_t qr_cap, char* manual, size_t manu
 #else
 inline void        probe() {}
 inline bool        repair_network(bool) { return false; }
-inline bool        start(bool, bool) { return true; }
+inline bool        start(bool) { return true; }
 inline bool        owns_network() { return false; }
 inline bool        http_start_ready() { return true; }
 inline bool        take_credentials(setup::Credentials&) { return false; }

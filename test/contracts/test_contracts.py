@@ -64,6 +64,9 @@ class BuildContracts(unittest.TestCase):
         self.assertNotEqual(pin.split(":")[-1], "0" * 64)
         actual = subprocess.check_output(["bash", str(ROOT / "scripts/idf-version.sh"), "--image"], text=True)
         self.assertEqual(actual.strip(), f"espressif/idf:{pin}")
+        matter_pin = (ROOT / "esp-matter-toolchain.txt").read_text().strip()
+        self.assertRegex(matter_pin, r"^[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
+        self.assertNotEqual(matter_pin.split(":")[-1], "0" * 64)
 
     def test_partition_layout(self):
         partition_contract((ROOT / "partitions.csv").read_text())

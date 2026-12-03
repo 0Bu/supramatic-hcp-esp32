@@ -104,7 +104,10 @@ def prepare(component, path):
     overlay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(overlay)
     manifest = json.loads((ROOT / "dependencies.lock.json").read_text())
-    pin = {"commit": component["commit"]}
+    pin = {
+        "commit": component["commit"],
+        "idf": (ROOT / "esp-idf-toolchain.txt").read_text().strip().split("@", 1)[0].lstrip("v"),
+    }
     for name in ("json_generator", "json_parser", "libsodium", "mdns"):
         pin[name] = manifest["managed"]["espressif/" + name]
     overlay.apply(path, pin)

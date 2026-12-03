@@ -20,10 +20,18 @@ if [ "${SUPRAMATIC_SANITIZERS:-0}" = 1 ]; then flags+=(-fsanitize=address,undefi
 "$compiler" "${flags[@]}" -DCONFIG_SUPRAMATIC_HCP_RESPONDER=1 -DCONFIG_SUPRAMATIC_HOMEKIT=1 -DSUPRAMATIC_PROFILE_HOMEKIT=1 \
     "$root/test/test_startup.cpp" "$root/main/app_main.cpp" -o "$build_dir/boot_hap"
 "$build_dir/boot_hap"
+"$compiler" "${flags[@]}" -DCONFIG_SUPRAMATIC_HCP_RESPONDER=1 -DCONFIG_SUPRAMATIC_HOMEKIT=1 -DCONFIG_SUPRAMATIC_MATTER_SETUP=1 -DSUPRAMATIC_PROFILE_HOMEKIT=1 -DSUPRAMATIC_PROFILE_HOMEKIT_MATTER=1 \
+    "$root/test/test_startup.cpp" "$root/main/app_main.cpp" -o "$build_dir/boot_matter"
+"$build_dir/boot_matter"
 # The mismatched mode must fail to compile, not quietly select a default.
 if "$compiler" "${flags[@]}" -DCONFIG_SUPRAMATIC_HCP_RESPONDER=1 -DSUPRAMATIC_PROFILE_HOMEKIT=1 \
     -c "$root/main/app_main.cpp" -o "$build_dir/bad.o" >"$build_dir/bad.log" 2>&1; then
     echo 'Mismatched build profile was accepted' >&2; exit 1
 fi
 grep -q 'Profile/config mismatch' "$build_dir/bad.log"
+if "$compiler" "${flags[@]}" -DCONFIG_SUPRAMATIC_HCP_RESPONDER=1 -DCONFIG_SUPRAMATIC_HOMEKIT=1 -DCONFIG_SUPRAMATIC_MATTER_SETUP=1 -DSUPRAMATIC_PROFILE_HOMEKIT=1 \
+    -c "$root/main/app_main.cpp" -o "$build_dir/bad_matter.o" >"$build_dir/bad_matter.log" 2>&1; then
+    echo 'Mismatched matter build profile was accepted' >&2; exit 1
+fi
+grep -q 'Profile/config mismatch' "$build_dir/bad_matter.log"
 "$root/scripts/test-hap-storage.sh"

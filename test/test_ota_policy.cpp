@@ -5,9 +5,17 @@
 #include <cstring>
 using namespace supramatic;
 using namespace supramatic::ota;
+#if defined(CONFIG_SUPRAMATIC_MATTER_SETUP) || defined(SUPRAMATIC_PROFILE_HOMEKIT_MATTER)
+static_assert(supramatic::ota::heap_reserve_bytes == 48000, "matter reserve regression");
+static_assert(supramatic::ota::stream_heap_reserve_bytes == 32000,
+              "matter stream reserve regression");
+static_assert(supramatic::ota::largest_block_reserve_bytes == 16000,
+              "matter block reserve regression");
+#else
 static_assert(supramatic::ota::heap_reserve_bytes == 96000, "reserve regression");
 static_assert(supramatic::ota::stream_heap_reserve_bytes == 96000, "stream reserve regression");
 static_assert(supramatic::ota::largest_block_reserve_bytes == 64000, "reserve regression");
+#endif
 int main() {
     TransferBudget transfer{1000, 1000};
     assert(!transfer.failure(10999));
@@ -118,8 +126,8 @@ int main() {
         if (bad == 1) h.hap_ready = false;
         if (bad == 2) h.storage_fault = true;
         if (bad == 3) h.wifi_pending = true;
-        if (bad == 4) h.free_internal = 95999;
-        if (bad == 5) h.largest_internal = 63999;
+        if (bad == 4) h.free_internal = heap_reserve_bytes - 1;
+        if (bad == 5) h.largest_internal = largest_block_reserve_bytes - 1;
         if (bad == 6) h.owner_stack = 4095;
         assert(!healthy(h, bus, 1000000));
         const uint32_t expected[] = {WifiUnavailable,  HapUnavailable, StorageFault,

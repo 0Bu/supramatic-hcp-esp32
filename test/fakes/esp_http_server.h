@@ -17,6 +17,9 @@ inline constexpr int HTTPD_RESP_USE_STRLEN  = -1;
 inline constexpr int HTTPD_SOCK_ERR_TIMEOUT = -3;
 esp_err_t            httpd_resp_set_status(httpd_req_t*, const char*);
 esp_err_t            httpd_resp_send(httpd_req_t*, const char*, int);
-int                  httpd_req_recv(httpd_req_t*, char*, size_t);
+inline esp_err_t     httpd_resp_sendstr(httpd_req_t* r, const char* s) {
+    return httpd_resp_send(r, s, HTTPD_RESP_USE_STRLEN);
+}
+int httpd_req_recv(httpd_req_t*, char*, size_t);
 using httpd_handle_t = void*;
 esp_err_t httpd_queue_work(httpd_handle_t, void (*)(void*), void*);

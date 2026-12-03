@@ -1,6 +1,6 @@
 CONFIG_SUPRAMATIC_HCP_RESPONDER=y
 CONFIG_SUPRAMATIC_HOMEKIT=y
-# Setup HTTP uses the IDF default of seven sockets (+2 internal); captive DNS adds one.
+# Setup HTTP uses the IDF default of seven sockets (+2 internal).
 # Twenty provides room for the native HAP server and controller sessions.
 CONFIG_LWIP_MAX_SOCKETS=20
 

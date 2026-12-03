@@ -9,6 +9,7 @@ namespace diagnostics = supramatic::diagnostics;
 #include "logic/setup_button.hpp"
 #include "logic/status_led.hpp"
 #include "nvs.h"
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -23,11 +24,13 @@ bool                     pressed{};
 uint64_t                 clock_ms{};
 std::vector<std::string> handles, erased;
 std::string              failing; // namespace whose erase fails
-unsigned                 commits{}, closes{}, restarts{}, command_inhibits{};
+size_t                   legacy_used_entries = 1;
+unsigned                 commits{}, closes{}, restarts{}, command_inhibits{}, readbacks{};
 } // namespace
 const char* esp_err_to_name(esp_err_t) { return "ESP_FAIL"; }
 esp_err_t   nvs_open(const char* name, int mode, nvs_handle_t* handle) {
-    assert(mode == NVS_READWRITE);
+    assert(mode == NVS_READONLY || mode == NVS_READWRITE);
+    if (mode == NVS_READONLY && std::string(name) == "OTA") return ESP_ERR_NVS_NOT_FOUND;
     handles.emplace_back(name);
     *handle = static_cast<nvs_handle_t>(handles.size());
     return ESP_OK;
@@ -39,6 +42,14 @@ esp_err_t nvs_erase_all(nvs_handle_t handle) {
 }
 esp_err_t nvs_commit(nvs_handle_t) {
     ++commits;
+    return ESP_OK;
+}
+esp_err_t nvs_get_used_entry_count(nvs_handle_t handle, size_t* used) {
+    const auto& ns = handles.at(handle - 1);
+    ++readbacks;
+    *used = std::find(erased.begin(), erased.end(), ns) != erased.end() ? 0
+            : (ns == "CHAR")                                            ? legacy_used_entries
+                                                                        : 1;
     return ESP_OK;
 }
 void nvs_close(nvs_handle_t) { ++closes; }
@@ -61,6 +72,11 @@ bool busy() { return transaction_active; }
 bool try_management() { return !transaction_active; }
 void end_management() {}
 } // namespace supramatic::ota
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+namespace supramatic::matter_setup {
+bool erase() { return true; }
+} // namespace supramatic::matter_setup
+#endif
 namespace supramatic::setup {
 bool           reset_pending{};
 bool           storage_fault{};
@@ -90,7 +106,7 @@ void samples(bool down, unsigned count) {
         supramatic::setup::poll_button(clock_ms);
     }
 }
-const std::vector<std::string> all{"sm_setup", "SRP", "HAP", "CHAR", "WIFI", "OTA"};
+const std::vector<std::string> all{"sm_setup", "SRP", "HAP", "CHAR", "WIFI"};
 
 int main() {
     // A held boot strap never opens setup until released after normal boot.
@@ -112,7 +128,8 @@ int main() {
     samples(true, 98);
     assert(restarts == 0 && erased.empty() && command_inhibits == 0);
     samples(true, 1);
-    assert(restarts == 1 && erased == all && commits == all.size() && closes == handles.size());
+    assert(restarts == 1 && erased == all && commits == all.size() && closes == handles.size() &&
+           readbacks > all.size());
     assert(command_inhibits == 1);
     assert((shown == std::vector<Override>{Override::ResetArmed, Override::Resetting}));
     assert(delayed_ms >= 1000); // the reset light stays visible before the restart
@@ -145,7 +162,7 @@ int main() {
     // A failed reset hands the LED back; the fault pattern takes over.
     assert((shown ==
             std::vector<Override>{Override::ResetArmed, Override::Resetting, Override::None}));
-    assert((erased == std::vector<std::string>{"sm_setup", "SRP", "CHAR", "WIFI", "OTA"}));
+    assert((erased == std::vector<std::string>{"sm_setup", "SRP", "CHAR", "WIFI"}));
     samples(true, 300);
     assert(restarts == 2);
     samples(false, 3);

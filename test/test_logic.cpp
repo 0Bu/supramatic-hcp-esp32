@@ -425,6 +425,35 @@ void test_observations_and_freshness() {
     size = broadcast(frame, 123);
     CHECK(size == 255);
     CHECK(responder.process(frame.data(), size, output.data(), output.size(), 16000) == 0);
+
+    // 16-bit broadcast positions >= 256 with a low byte <= 200 (0x0100, 0xFF00, 0xAA64) must
+    // be rejected rather than truncated to uint8_t and accepted as valid door positions.
+    {
+        Responder range_responder;
+        for (uint16_t raw : {uint16_t{0x0100}, uint16_t{0xFF00}, uint16_t{0xAA64}}) {
+            size = broadcast(frame, 7, raw, 0x4000, 0x0010);
+            CHECK(range_responder.process(frame.data(), size, output.data(), output.size(), 1000) ==
+                  0);
+            CHECK(!range_responder.snapshot().position_valid);
+            CHECK(range_responder.snapshot().position_200 == 0);
+        }
+    }
+
+    // cancel_motion() must preserve a queued light command while retiring motion commands.
+    {
+        Responder motion_responder;
+        size = broadcast(frame, 7, 0, 0x4000, 0x0000); // Closed, light off
+        CHECK(motion_responder.process(frame.data(), size, output.data(), output.size(), 1000) ==
+              0);
+        CHECK(motion_responder.submit(DoorCommand::Open, 1500));
+        CHECK(motion_responder.submit(DoorCommand::LightOn, 1500));
+        motion_responder.cancel_motion();
+        size = request(frame);
+        CHECK(motion_responder.process(frame.data(), size, output.data(), output.size(), 2000) ==
+              21);
+        CHECK(get_u16(output.data() + 7) == 0x0800);
+        CHECK(get_u16(output.data() + 9) == 0x0200);
+    }
 }
 
 void test_mcp() {
@@ -536,6 +565,16 @@ void test_mcp() {
         const auto req   = parse_request(msg, sizeof(msg) - 1);
         CHECK(req.status == RequestStatus::InvalidParams);
         CHECK(req.error_code == kJsonRpcInvalidParams);
+        CHECK(req.id.number == 1);
+    }
+    {
+        // Oversized tool name (> 63 bytes) classifies as OversizedField
+        const char msg[] =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":"
+            "\"tool_name_that_exceeds_sixty_three_bytes_limit_0123456789abcdef01234\"}}";
+        const auto req = parse_request(msg, sizeof(msg) - 1);
+        CHECK(req.status == RequestStatus::OversizedField);
+        CHECK(req.error_code == kJsonRpcInvalidRequest);
         CHECK(req.id.number == 1);
     }
     {
@@ -705,6 +744,41 @@ void test_mcp() {
         CHECK(build_door_state_text(buf, sizeof(buf), obs, 10'000'000) > 0);
         CHECK(std::strstr(buf, "\"door_state\":\"unknown\"") != nullptr);
         CHECK(std::strstr(buf, "\"raw_state\":null") != nullptr);
+    }
+    {
+        // MAJ-16: skip_value with nested strings containing '}'/']' and distinct error classes
+        const char nested_skip[] =
+            "{\"jsonrpc\":\"2.0\",\"extra\":{\"s\":\"value with } and ] inside\"},"
+            "\"id\":7,\"method\":\"ping\"}";
+        const auto r1 = parse_request(nested_skip, sizeof(nested_skip) - 1);
+        CHECK(r1.status == RequestStatus::Valid);
+        CHECK(r1.id.kind == RpcIdKind::Number && r1.id.number == 7);
+        CHECK(r1.method == McpMethod::Ping);
+
+        const char oversized_key[] =
+            "{\"jsonrpc\":\"2.0\",\"id\":8,"
+            "\"this_key_is_definitely_longer_than_31_bytes\":1,\"method\":\"ping\"}";
+        const auto r2 = parse_request(oversized_key, sizeof(oversized_key) - 1);
+        CHECK(r2.status == RequestStatus::OversizedField);
+        CHECK(r2.id.kind == RpcIdKind::Number && r2.id.number == 8);
+
+        const char too_many[] =
+            "{\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\":5,\"k6\":6,\"k7\":7,\"k8\":8,"
+            "\"k9\":9,\"k10\":10,\"k11\":11,\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,"
+            "\"k16\":16,\"k17\":17,\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}";
+        const auto r3 = parse_request(too_many, sizeof(too_many) - 1);
+        CHECK(r3.status == RequestStatus::TooManyKeys);
+
+        const char oversized_id[] = "{\"jsonrpc\":\"2.0\",\"id\":\"01234567890123456789012345678901"
+                                    "234567890123456789012345678901234\",\"method\":\"ping\"}";
+        const auto r4             = parse_request(oversized_id, sizeof(oversized_id) - 1);
+        CHECK(r4.status == RequestStatus::InvalidId);
+
+        const char bad_param_type[] = "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\","
+                                      "\"params\":{\"name\":123}}";
+        const auto r5               = parse_request(bad_param_type, sizeof(bad_param_type) - 1);
+        CHECK(r5.status == RequestStatus::InvalidParams);
+        CHECK(r5.error_code == kJsonRpcInvalidParams);
     }
 }
 } // namespace

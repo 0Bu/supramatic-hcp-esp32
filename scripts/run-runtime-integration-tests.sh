@@ -23,6 +23,7 @@ ctest --test-dir "$build_dir" --output-on-failure -R '^(monitoring_runtime|monit
 "$root/scripts/test-home-management.sh"
 "$root/scripts/test-ota.sh"
 "$root/scripts/test-diagnostics.sh"
+"$root/scripts/test-mcp.sh"
 "$root/scripts/test-syslog.sh"
 "$root/scripts/test-matter-handoff.sh"
 "$root/scripts/test-hap-controllers.sh"

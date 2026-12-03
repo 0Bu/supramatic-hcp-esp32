@@ -6,6 +6,9 @@ namespace supramatic::board {
 #if defined(SUPRAMATIC_BOARD_XIAO_BENCH)
 #error "Unsupported legacy board selection; only AtomS3 Lite + A131 is supported"
 #endif
+#if defined(ESP_PLATFORM) && !defined(SUPRAMATIC_BOARD_ATOMS3_LITE_A131)
+#error "Unsupported board profile; only atoms3_lite_a131 is supported"
+#endif
 inline constexpr char     name[]         = "atoms3_lite_a131";
 inline constexpr char     model[]        = "AtomS3 Lite + A131";
 inline constexpr char     description[]  = "AtomS3 Lite + A131";

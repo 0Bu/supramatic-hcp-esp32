@@ -147,6 +147,9 @@ enum class RequestStatus {
     InvalidObject,
     InvalidRequest,
     DuplicateKey,
+    OversizedField,
+    TooManyKeys,
+    MalformedKey,
     InvalidId,
     InvalidVersion,
     MissingMethod,
@@ -270,22 +273,35 @@ inline bool decode_string(const char*& cur, const char* end, char* out, size_t c
     return false;
 }
 
+inline bool skip_string(const char*& cur, const char* end) noexcept {
+    if (cur >= end || *cur != '"') return false;
+    ++cur;
+    while (cur < end) {
+        const char c = *cur++;
+        if (c == '"') return true;
+        if (static_cast<unsigned char>(c) < 0x20) return false;
+        if (c == '\\') {
+            if (cur >= end) return false;
+            const char esc = *cur++;
+            if (esc == 'u') {
+                if (end - cur < 4) return false;
+                cur += 4;
+            }
+        }
+    }
+    return false;
+}
+
 inline bool skip_value(const char*& cur, const char* end) noexcept {
     skip_ws(cur, end);
     if (cur >= end) return false;
-    if (*cur == '"') {
-        char   tmp[1]{};
-        size_t len = 0;
-        return decode_string(cur, end, tmp, sizeof(tmp), len) || (cur < end && *cur == '"');
-    }
+    if (*cur == '"') return skip_string(cur, end);
     if (*cur == '{') {
         ++cur;
         int depth = 1;
         while (cur < end && depth > 0) {
             if (*cur == '"') {
-                char   tmp[1]{};
-                size_t len = 0;
-                decode_string(cur, end, tmp, sizeof(tmp), len);
+                if (!skip_string(cur, end)) return false;
             } else {
                 if (*cur == '{')
                     ++depth;
@@ -301,9 +317,7 @@ inline bool skip_value(const char*& cur, const char* end) noexcept {
         int depth = 1;
         while (cur < end && depth > 0) {
             if (*cur == '"') {
-                char   tmp[1]{};
-                size_t len = 0;
-                decode_string(cur, end, tmp, sizeof(tmp), len);
+                if (!skip_string(cur, end)) return false;
             } else {
                 if (*cur == '[')
                     ++depth;
@@ -378,34 +392,50 @@ inline McpRequest parse_request(const char* data, size_t len) noexcept {
     const auto raw_numeric_id = json::json_top_level_numeric_id(data, len);
 
     char   seen_keys[16][32]{};
-    size_t seen_count    = 0;
-    bool   duplicate_key = false;
-    size_t id_key_count  = 0;
-    bool   has_jsonrpc   = false;
-    bool   valid_jsonrpc = false;
-    bool   has_method    = false;
+    size_t seen_count       = 0;
+    bool   duplicate_key    = false;
+    bool   oversized_field  = false;
+    bool   too_many_keys    = false;
+    bool   malformed_key    = false;
+    bool   malformed_params = false;
+    size_t id_key_count     = 0;
+    bool   has_jsonrpc      = false;
+    bool   valid_jsonrpc    = false;
+    bool   has_method       = false;
     char   method_buf[64]{};
     char   tool_buf[64]{};
 
     detail::skip_ws(cur, end);
     while (cur < end && *cur != '}') {
-        char   key[32]{};
-        size_t klen = 0;
-        if (!detail::decode_string(cur, end, key, sizeof(key), klen)) {
-            duplicate_key = true;
+        if (*cur != '"') {
+            malformed_key = true;
             break;
         }
-
-        for (size_t i = 0; i < seen_count; ++i) {
-            if (std::strcmp(seen_keys[i], key) == 0) {
-                duplicate_key = true;
+        char        key[32]{};
+        size_t      klen   = 0;
+        const char* kstart = cur;
+        bool        key_ok = detail::decode_string(cur, end, key, sizeof(key), klen);
+        if (!key_ok) {
+            const char* skip_cur = kstart;
+            if (detail::skip_string(skip_cur, end)) {
+                oversized_field = true;
+                cur             = skip_cur;
+            } else {
+                malformed_key = true;
                 break;
             }
-        }
-        if (seen_count < sizeof(seen_keys) / sizeof(seen_keys[0])) {
-            std::memcpy(seen_keys[seen_count++], key, sizeof(key));
         } else {
-            duplicate_key = true;
+            for (size_t i = 0; i < seen_count; ++i) {
+                if (std::strcmp(seen_keys[i], key) == 0) {
+                    duplicate_key = true;
+                    break;
+                }
+            }
+            if (seen_count < sizeof(seen_keys) / sizeof(seen_keys[0])) {
+                std::memcpy(seen_keys[seen_count++], key, sizeof(key));
+            } else {
+                too_many_keys = true;
+            }
         }
 
         detail::skip_ws(cur, end);
@@ -413,16 +443,21 @@ inline McpRequest parse_request(const char* data, size_t len) noexcept {
         ++cur;
         detail::skip_ws(cur, end);
 
-        if (std::strcmp(key, "id") == 0) {
+        if (!key_ok) {
+            detail::skip_value(cur, end);
+        } else if (std::strcmp(key, "id") == 0) {
             ++id_key_count;
             if (cur < end && *cur == '"') {
-                size_t id_len = 0;
+                const char* vstart = cur;
+                size_t      id_len = 0;
                 if (detail::decode_string(cur, end, req.id.string, sizeof(req.id.string), id_len) &&
                     id_len <= kMaxStringIdBytes) {
                     req.id.kind   = RpcIdKind::String;
                     req.id_status = RpcIdStatus::Valid;
                 } else {
                     req.id_status = RpcIdStatus::Invalid;
+                    cur           = vstart;
+                    detail::skip_string(cur, end);
                 }
             } else if (cur < end && (*cur == '-' || (*cur >= '0' && *cur <= '9'))) {
                 if (raw_numeric_id.status == json::JsonRawNumberStatus::ValidInteger) {
@@ -440,21 +475,31 @@ inline McpRequest parse_request(const char* data, size_t len) noexcept {
         } else if (std::strcmp(key, "jsonrpc") == 0) {
             has_jsonrpc = true;
             if (cur < end && *cur == '"') {
-                char   ver[16]{};
-                size_t vlen = 0;
+                const char* vstart = cur;
+                char        ver[16]{};
+                size_t      vlen = 0;
                 if (detail::decode_string(cur, end, ver, sizeof(ver), vlen) &&
                     std::strcmp(ver, "2.0") == 0) {
                     valid_jsonrpc = true;
+                } else {
+                    cur = vstart;
+                    detail::skip_string(cur, end);
                 }
             } else {
                 detail::skip_value(cur, end);
             }
         } else if (std::strcmp(key, "method") == 0) {
             if (cur < end && *cur == '"') {
-                size_t mlen = 0;
+                const char* vstart = cur;
+                size_t      mlen   = 0;
                 if (detail::decode_string(cur, end, method_buf, sizeof(method_buf), mlen)) {
                     has_method = true;
                     req.method = mcp_method_from(method_buf);
+                } else {
+                    cur = vstart;
+                    detail::skip_string(cur, end);
+                    has_method = true;
+                    req.method = McpMethod::Unknown;
                 }
             } else {
                 detail::skip_value(cur, end);
@@ -466,29 +511,70 @@ inline McpRequest parse_request(const char* data, size_t len) noexcept {
                 size_t pkey_count = 0;
                 detail::skip_ws(cur, end);
                 while (cur < end && *cur != '}') {
-                    char   pkey[32]{};
-                    size_t pklen = 0;
-                    if (!detail::decode_string(cur, end, pkey, sizeof(pkey), pklen)) {
-                        duplicate_key = true;
+                    if (*cur != '"') {
+                        malformed_key = true;
                         break;
                     }
-                    for (size_t p = 0; p < pkey_count; ++p) {
-                        if (std::strcmp(pkey_seen[p], pkey) == 0) duplicate_key = true;
-                    }
-                    if (pkey_count < sizeof(pkey_seen) / sizeof(pkey_seen[0])) {
-                        std::memcpy(pkey_seen[pkey_count++], pkey, sizeof(pkey));
+                    char        pkey[32]{};
+                    size_t      pklen   = 0;
+                    const char* pkstart = cur;
+                    bool pkey_ok = detail::decode_string(cur, end, pkey, sizeof(pkey), pklen);
+                    if (!pkey_ok) {
+                        const char* skip_cur = pkstart;
+                        if (detail::skip_string(skip_cur, end)) {
+                            oversized_field = true;
+                            cur             = skip_cur;
+                        } else {
+                            malformed_key = true;
+                            break;
+                        }
+                    } else {
+                        for (size_t p = 0; p < pkey_count; ++p) {
+                            if (std::strcmp(pkey_seen[p], pkey) == 0) duplicate_key = true;
+                        }
+                        if (pkey_count < sizeof(pkey_seen) / sizeof(pkey_seen[0])) {
+                            std::memcpy(pkey_seen[pkey_count++], pkey, sizeof(pkey));
+                        } else {
+                            too_many_keys = true;
+                        }
                     }
                     detail::skip_ws(cur, end);
                     if (cur >= end || *cur != ':') break;
                     ++cur;
                     detail::skip_ws(cur, end);
-                    if (std::strcmp(pkey, "protocolVersion") == 0) {
-                        size_t pvlen = 0;
-                        detail::decode_string(cur, end, req.protocol_version,
-                                              sizeof(req.protocol_version), pvlen);
+                    if (!pkey_ok) {
+                        detail::skip_value(cur, end);
+                    } else if (std::strcmp(pkey, "protocolVersion") == 0) {
+                        if (cur < end && *cur == '"') {
+                            const char* vstart = cur;
+                            size_t      pvlen  = 0;
+                            if (!detail::decode_string(cur, end, req.protocol_version,
+                                                       sizeof(req.protocol_version), pvlen)) {
+                                cur = vstart;
+                                detail::skip_string(cur, end);
+                                req.protocol_version[0] = '\0';
+                                oversized_field         = true;
+                            }
+                        } else {
+                            detail::skip_value(cur, end);
+                            malformed_params = true;
+                        }
                     } else if (std::strcmp(pkey, "name") == 0) {
-                        size_t tlen = 0;
-                        detail::decode_string(cur, end, tool_buf, sizeof(tool_buf), tlen);
+                        if (cur < end && *cur == '"') {
+                            const char* vstart = cur;
+                            size_t      tlen   = 0;
+                            if (!detail::decode_string(cur, end, tool_buf, sizeof(tool_buf),
+                                                       tlen)) {
+                                cur = vstart;
+                                detail::skip_string(cur, end);
+                                tool_buf[0]     = '\0';
+                                oversized_field = true;
+                            }
+                        } else {
+                            detail::skip_value(cur, end);
+                            tool_buf[0]      = '\0';
+                            malformed_params = true;
+                        }
                     } else {
                         detail::skip_value(cur, end);
                     }
@@ -515,14 +601,42 @@ inline McpRequest parse_request(const char* data, size_t len) noexcept {
         duplicate_key = true;
     }
 
-    if (duplicate_key) {
+    auto sanitize_id = [&]() {
         if (id_key_count != 1 || req.id_status != RpcIdStatus::Valid) {
             req.id        = {};
             req.id_status = id_key_count == 0 ? RpcIdStatus::Missing : RpcIdStatus::Invalid;
         }
+    };
+
+    if (duplicate_key) {
+        sanitize_id();
         req.status        = RequestStatus::DuplicateKey;
         req.error_code    = kJsonRpcInvalidRequest;
         req.error_message = "duplicate JSON key";
+        return req;
+    }
+
+    if (malformed_key) {
+        sanitize_id();
+        req.status        = RequestStatus::MalformedKey;
+        req.error_code    = kJsonRpcInvalidRequest;
+        req.error_message = "malformed JSON key";
+        return req;
+    }
+
+    if (too_many_keys) {
+        sanitize_id();
+        req.status        = RequestStatus::TooManyKeys;
+        req.error_code    = kJsonRpcInvalidRequest;
+        req.error_message = "too many JSON keys";
+        return req;
+    }
+
+    if (oversized_field) {
+        sanitize_id();
+        req.status        = RequestStatus::OversizedField;
+        req.error_code    = kJsonRpcInvalidRequest;
+        req.error_message = "oversized JSON field";
         return req;
     }
 
@@ -575,12 +689,19 @@ inline McpRequest parse_request(const char* data, size_t len) noexcept {
 
     if (req.method == McpMethod::ToolsCall) {
         req.tool = tool_from_name(tool_buf);
-        if (!req.tool) {
+        if (malformed_params || !req.tool) {
             req.status        = RequestStatus::InvalidParams;
             req.error_code    = kJsonRpcInvalidParams;
             req.error_message = "unknown tool";
             return req;
         }
+    }
+
+    if (malformed_params) {
+        req.status        = RequestStatus::InvalidParams;
+        req.error_code    = kJsonRpcInvalidParams;
+        req.error_message = "invalid params";
+        return req;
     }
 
     req.status = RequestStatus::Valid;

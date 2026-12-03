@@ -256,7 +256,11 @@ endpoint_t* create(node_t*, config_t*, uint8_t flags, void*) {
     return &ep;
 }
 } // namespace on_off_light
-uint16_t get_id(endpoint_t* e) { return e->id; }
+uint16_t  get_id(endpoint_t* e) { return e->id; }
+esp_err_t destroy(node_t*, endpoint_t* e) {
+    if (e && endpoint_count > 1) --endpoint_count;
+    return ESP_OK;
+}
 } // namespace endpoint
 
 namespace cluster {

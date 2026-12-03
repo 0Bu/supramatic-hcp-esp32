@@ -12,6 +12,15 @@ export const stateLine = (values = {}) => {
   return `SETUP_STATE ${Object.entries(state).map(([key, value]) => `${key}=${value}`).join(' ')}`;
 };
 const ready = { matter: 'awaiting_homekit', wifi: 1, saved: 1, ready: 1 };
+const mountCard = () => {
+  const elements = new Map();
+  const document = { getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { hidden: true, textContent: '', innerHTML: '',
+      dataset: {}, setAttribute() {}, removeAttribute(name) { delete this[name]; } });
+    return elements.get(id);
+  } };
+  return { elements, card: attachSetupCard(document) };
+};
 
 test('USB progress accepts only known, internally consistent device snapshots', () => {
   assert.equal(parseSetupState(stateLine(ready)).ready, true);
@@ -131,17 +140,23 @@ test('unchanged snapshots do not repaint or reactivate completed QR codes', () =
   assert.equal(updateSetup(state, 'unrelated device log'), state);
 });
 
-test('last fabric removal reactivates Matter even with saved WiFi and an existing card', () => {
+test('last fabric removal sets matter closed while preserving saved WiFi and HomeKit card', () => {
   let state = updateSetup(emptySetup(), stateLine(ready));
   state = updateSetup(state, homekit);
-  state = updateSetup(state, 'MATTER_EVENT last_fabric_removed; restarting_commissioning');
-  assert.equal(state.homekit, null);
-  assert.equal(setupPresentation(state).stage, 1);
-  state = updateSetup(state, stateLine({ matter: 'commissioning', wifi: 1, saved: 1 }));
-  state = updateSetup(state, matter);
-  assert.ok(setupPresentation(state).matterCode);
+  state = updateSetup(state, 'MATTER_EVENT last_fabric_removed; native_homekit_preserved');
+  assert.equal(state.device.matter, 'closed');
+  assert.equal(state.matterFinished, false);
+  assert.ok(state.homekit);
   assert.equal(setupPresentation(state).matterDone, false);
-  assert.equal(setupPresentation(state).homekitCode, null);
+  assert.equal(setupPresentation(state).matterClosed, true);
+  assert.equal(setupPresentation(state).stage, 3);
+  state = updateSetup(state, stateLine({ matter: 'closed', wifi: 1, saved: 1, ready: 1 }));
+  assert.equal(setupPresentation(state).matterDone, false);
+  assert.equal(setupPresentation(state).matterClosed, true);
+  assert.ok(setupPresentation(state).homekitCode);
+  const { elements, card } = mountCard();
+  card.line(stateLine({ matter: 'closed', wifi: 1, saved: 1, ready: 1 }));
+  assert.equal(elements.get('setup-matter-status').textContent, 'Closed');
 });
 
 test('clean flash boots to commissioning and active matter transitions cleanly to homekit', () => {
