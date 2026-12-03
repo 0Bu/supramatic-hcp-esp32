@@ -313,6 +313,86 @@ int                main() {
     }
     echo_tx      = false;
     echo_corrupt = false;
+    {
+        auto base_prior = [] {
+            m::Receipt p{};
+            p.magic            = 0x554d4731;
+            p.nonce            = 0x0ea33fb0;
+            p.phase            = m::Passed;
+            p.source_index     = 0;
+            p.target_index     = 1;
+            p.source_cookie    = 10;
+            p.target_cookie    = 20;
+            p.bit_cycles       = 320;
+            p.tick_hz          = 136000;
+            p.source_gap_ticks = 10808;
+            p.keeper_status = p.keeper_replies = p.target_status = 3;
+            p.maximum_gap_ticks                                  = 10656;
+            p.takeover_us                                        = 394;
+            p.release_us                                         = 411;
+            p.owner_confirmed                                    = 1;
+            std::memset(p.source_sha, 0x11, 32);
+            std::memset(p.target_sha, 0x22, 32);
+            p.check = m::checksum(p);
+            return p;
+        };
+        uint8_t active_sha[32]{};
+        std::memset(active_sha, 0x22, 32);
+
+        // 1. Fresh `same` after an earlier confirmed `candidate` migration must ignore prior limit.
+        {
+            const auto prior = base_prior();
+            m::Receipt r{};
+            r.source_index     = 0;
+            r.target_index     = 0;
+            r.source_cookie    = 20;
+            r.source_gap_ticks = 31222;
+            assert(apply_same_baseline(r, prior, active_sha));
+            assert(r.error == 0 && r.source_gap_ticks == 31222);
+        }
+        // 2. Fresh `same` after an earlier confirmed `same` proof must not inherit prior limit.
+        {
+            auto prior         = base_prior();
+            prior.target_index = 0;
+            std::memset(prior.source_sha, 0x22, 32);
+            prior.check = m::checksum(prior);
+            m::Receipt r{};
+            r.source_index     = 0;
+            r.target_index     = 0;
+            r.source_cookie    = 20;
+            r.source_gap_ticks = 31222;
+            assert(apply_same_baseline(r, prior, active_sha));
+            assert(r.error == 0 && r.source_gap_ticks == 31222);
+        }
+        // 3. `candidate` after confirmed `same` fails with error 15 if gap exceeds same baseline.
+        {
+            auto prior         = base_prior();
+            prior.target_index = 0;
+            std::memset(prior.source_sha, 0x22, 32);
+            prior.check = m::checksum(prior);
+            m::Receipt r{};
+            r.source_index     = 0;
+            r.target_index     = 1;
+            r.source_cookie    = 20;
+            r.source_gap_ticks = 31222;
+            assert(!apply_same_baseline(r, prior, active_sha));
+            assert(r.error == 15 && r.source_gap_ticks == 10808);
+        }
+        // 4. `candidate` after confirmed `same` inherits baseline and passes when gap <= limit.
+        {
+            auto prior         = base_prior();
+            prior.target_index = 0;
+            std::memset(prior.source_sha, 0x22, 32);
+            prior.check = m::checksum(prior);
+            m::Receipt r{};
+            r.source_index     = 0;
+            r.target_index     = 1;
+            r.source_cookie    = 20;
+            r.source_gap_ticks = 10600;
+            assert(apply_same_baseline(r, prior, active_sha));
+            assert(r.error == 0 && r.source_gap_ticks == 10808);
+        }
+    }
     std::puts("ULP migration endpoint: auth, dev mode, confirmed boot, fresh rest, one-shot "
                                             "admission, owner evidence and neutral UART/fault handling passed");
 }
