@@ -244,6 +244,10 @@ def is_unchained_deploy_ota(cmd: str, cwd: Path, repo_root: Path) -> bool:
     return _is_unchained_repo_python_script(cmd, cwd, repo_root, "scripts/deploy-ota.py")
 
 
+def is_unchained_ulp_migration(cmd: str, cwd: Path, repo_root: Path) -> bool:
+    return _is_unchained_repo_python_script(cmd, cwd, repo_root, "scripts/ulp-migration.py")
+
+
 def _extract_command_subst(cmd: str, start: int) -> tuple[str, int, bool]:
     """Extract the inner text of $(...) starting at the '$'."""
     idx = start + 2
@@ -577,13 +581,17 @@ def guard_shell_command(cmd: str, cwd: Path, repo_root: Path) -> str | None:
         return None
     if _is_script_invocation(cmd, "deploy-ota.py"):
         return "deploy-ota.py must be invoked directly and unchained via the repository scripts/deploy-ota.py path"
+    if is_unchained_ulp_migration(cmd, cwd, repo_root):
+        return None
+    if _is_script_invocation(cmd, "ulp-migration.py"):
+        return "ulp-migration.py must be invoked directly and unchained via the repository scripts/ulp-migration.py path"
 
     if MUTATING_HTTP_CLIENT_RE.search(cmd) and MUTATING_HTTP_ROUTE_RE.search(cmd):
         return "raw HTTP mutations to /ota, /motion, /door-name, /unpair, /matter/*, or /pairing-code are blocked; use scripts/deploy-ota.py for authorized LAN OTA"
     if MUTATING_HTTP_CLIENT_RE.search(cmd) and re.search(r"/syslog\b", cmd) and HTTP_POST_FLAG_RE.search(cmd):
         return "raw HTTP POST to /syslog is blocked unless explicitly authorized"
     if MUTATING_HTTP_CLIENT_RE.search(cmd) and DEBUG_ULP_MUTATION_RE.search(cmd) and HTTP_POST_FLAG_RE.search(cmd):
-        return "raw HTTP mutations to /debug/ulp/{restart,flash,migration} are blocked unless explicitly authorized"
+        return "raw HTTP mutations to /debug/ulp/{restart,flash,migration} are blocked; use scripts/deploy-ota.py or scripts/ulp-migration.py when explicitly authorized"
     return None
 
 
