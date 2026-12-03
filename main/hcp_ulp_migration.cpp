@@ -346,8 +346,9 @@ bool neutral_keeper(m::Receipt& r, bool restoring = false) {
                       prepared_index != r.source_index))
         return false;
     hcp::ContinuousResponder responder;
-    uint8_t                  rx[64]{}, tx[21]{};
+    uint8_t                  rx[64]{}, tx[21]{}, last_tx[sizeof(tx)]{};
     size_t                   used_bytes     = 0;
+    size_t                   last_tx_len    = 0;
     bool                     discard        = false;
     bool                     reported       = false;
     auto                     abort_transfer = [&] {
@@ -414,6 +415,16 @@ bool neutral_keeper(m::Receipt& r, bool restoring = false) {
             discard    = false;
             continue;
         }
+        // Half-duplex RS-485 (A131) echoes our own reply onto UART RX. Discard only an
+        // exact byte-for-byte match of the reply just transmitted; any altered echo
+        // falls through to responder.process() and aborts the handoff.
+        if (last_tx_len && used_bytes == last_tx_len &&
+            std::memcmp(rx, last_tx, last_tx_len) == 0) {
+            last_tx_len = 0;
+            used_bytes  = 0;
+            continue;
+        }
+        last_tx_len                 = 0;
         const bool  matching_status = used_bytes >= 15 && rx[12] == 3 && hcp::get_u16(rx + 8) <= 2;
         const auto  count           = responder.process(rx, used_bytes, tx, sizeof(tx), now());
         const auto& health          = responder.counters();
@@ -450,6 +461,8 @@ bool neutral_keeper(m::Receipt& r, bool restoring = false) {
             abort_transfer();
             continue;
         }
+        std::memcpy(last_tx, tx, count);
+        last_tx_len = count;
         ++r.keeper_replies;
         if (count == 21 && matching_status) {
             ++r.keeper_status;
@@ -567,6 +580,8 @@ void run_pending(UlpHcpBus& bus) {
         if (!take_over(r))
             r.error = 3;
         else {
+            (void)uart_flush_input(port);
+            (void)xQueueReset(events);
             keeper_active = true;
             r.phase       = m::Keeper;
             publish(r);
