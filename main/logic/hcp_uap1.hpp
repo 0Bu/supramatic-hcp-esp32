@@ -302,10 +302,12 @@ private:
             }
         }
         if (quantity > 1) {
-            const uint16_t raw  = get_u16(frame + 7 + 2);
-            next.position_valid = raw <= 200;
+            // Broadcast register 1 packs the drive target position in the high byte
+            // and the current door position (0..200) in the low byte (e.g. 0xC830).
+            const uint8_t position = static_cast<uint8_t>(get_u16(frame + 7 + 2) & 0xFFU);
+            next.position_valid    = position <= 200;
             if (next.position_valid) {
-                next.position_200     = static_cast<uint8_t>(raw);
+                next.position_200     = position;
                 next.last_position_us = now_us;
                 has_feedback          = true;
             }

@@ -426,16 +426,28 @@ void test_observations_and_freshness() {
     CHECK(size == 255);
     CHECK(responder.process(frame.data(), size, output.data(), output.size(), 16000) == 0);
 
-    // 16-bit broadcast positions >= 256 with a low byte <= 200 (0x0100, 0xFF00, 0xAA64) must
-    // be rejected rather than truncated to uint8_t and accepted as valid door positions.
+    // Broadcast register 1 packs the drive target in the high byte (e.g. 0xC8 during opening)
+    // and the current door position (0..200) in the low byte. Only low bytes > 200 are invalid.
     {
         Responder range_responder;
-        for (uint16_t raw : {uint16_t{0x0100}, uint16_t{0xFF00}, uint16_t{0xAA64}}) {
-            size = broadcast(frame, 7, raw, 0x4000, 0x0010);
+        for (uint16_t raw : {uint16_t{0xC800}, uint16_t{0xC830}, uint16_t{0xC8C8}, uint16_t{0x6464},
+                             uint16_t{0xFF00}}) {
+            size = broadcast(frame, 7, raw, 0x0100, 0x0010);
             CHECK(range_responder.process(frame.data(), size, output.data(), output.size(), 1000) ==
                   0);
+            CHECK(range_responder.snapshot().position_valid);
+            CHECK(range_responder.snapshot().position_200 == static_cast<uint8_t>(raw & 0xFFU));
+        }
+        size = broadcast(frame, 7, 0xC830, 0x0100, 0x0010);
+        CHECK(range_responder.process(frame.data(), size, output.data(), output.size(), 1500) == 0);
+        CHECK(range_responder.snapshot().position_200 == 0x30);
+        for (uint16_t raw : {uint16_t{0x00C9}, uint16_t{0xC8C9}, uint16_t{0x00FF}, uint16_t{0xC8FF},
+                             uint16_t{0xFFFF}}) {
+            size = broadcast(frame, 7, raw, 0x4000, 0x0010);
+            CHECK(range_responder.process(frame.data(), size, output.data(), output.size(), 2000) ==
+                  0);
             CHECK(!range_responder.snapshot().position_valid);
-            CHECK(range_responder.snapshot().position_200 == 0);
+            CHECK(range_responder.snapshot().position_200 == 0x30);
         }
     }
 
