@@ -15,10 +15,10 @@ esp_app_desc_t                     app{"0.7.25-dev", {}};
 esp_partition_t                    partition{};
 esp_ota_img_states_t               native_state = ESP_OTA_IMG_VALID;
 GarageObservation                  observation;
-bool                              management_ok = true, source_inhibit = true, authorized_ok = true;
-unsigned                          acquired{}, released{}, cleared{};
-bool                              keeper_simulation{}, inject_driver_error{};
-uint64_t                          fake_clock = 1000000;
+bool     management_ok = true, source_inhibit = true, authorized_ok = true;
+unsigned acquired{}, released{}, cleared{};
+bool     keeper_simulation{}, inject_driver_error{}, echo_tx{}, echo_corrupt{};
+uint64_t fake_clock = 1000000;
 std::deque<std::vector<uint8_t>>  incoming;
 std::vector<uint8_t>              active_frame;
 std::vector<std::vector<uint8_t>> transmitted;
@@ -41,6 +41,11 @@ uint64_t   rtc_time_get() { return fake_clock * 136000 / 1000000; }
 uart_dev_t migration_fake_uart{true};
 void       uart_ll_write_txfifo(uart_dev_t*, const uint8_t* p, size_t n) {
     transmitted.emplace_back(p, p + n);
+    if (echo_tx) {
+        std::vector<uint8_t> echo(p, p + n);
+        if (echo_corrupt && !echo.empty()) echo.back() ^= 1;
+        incoming.push_front(std::move(echo));
+    }
     fake_clock += (n * 11 * 1000000 + 57599) / 57600;
 }
 void vTaskDelay(TickType_t ticks) {
@@ -258,8 +263,10 @@ int                main() {
         hcp::append_crc(p.data(), 15, p.size());
         return p;
     };
-    for (unsigned scenario = 0; scenario < 7; ++scenario) {
+    for (unsigned scenario = 0; scenario < 9; ++scenario) {
         keeper_simulation = true;
+        echo_tx           = scenario >= 7;
+        echo_corrupt      = scenario == 8;
         fake_clock        = 1000000;
         transmitted.clear();
         incoming.clear();
@@ -290,12 +297,13 @@ int                main() {
         r.source_last_status_ticks = rtc_time_get();
         r.source_gap_ticks         = 30000;
         const bool passed          = neutral_keeper(r, scenario == 6);
-        assert(passed == (scenario == 0 || scenario == 5 || scenario == 6));
-        if (scenario == 0 || scenario == 5 || scenario == 6) {
+        assert(passed == (scenario == 0 || scenario == 5 || scenario == 6 || scenario == 7));
+        if (scenario == 0 || scenario == 5 || scenario == 6 || scenario == 7) {
             assert(r.keeper_status == (scenario == 5 ? 7U : 3U) &&
                                   r.keeper_replies == r.keeper_status && r.maximum_gap_ticks <= 30000);
+            if (scenario == 7) assert(r.keeper_errors == 0 && grant.load() == 1);
         } else {
-            if (scenario <= 2) assert(r.keeper_errors);
+            if (scenario <= 2 || scenario == 8) assert(r.keeper_errors);
             assert(!grant.load());
         }
         for (const auto& reply : transmitted) {
@@ -303,6 +311,8 @@ int                main() {
             assert(hcp::get_u16(reply.data() + 7) == 0 && hcp::get_u16(reply.data() + 9) == 0);
         }
     }
+    echo_tx      = false;
+    echo_corrupt = false;
     std::puts("ULP migration endpoint: auth, dev mode, confirmed boot, fresh rest, one-shot "
                                             "admission, owner evidence and neutral UART/fault handling passed");
 }
