@@ -54,15 +54,70 @@ MUTATING_HTTP_CLIENT_RE = re.compile(
 )
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 EXECUTOR_PREFIX_RE = re.compile(r"(?:^|[;&|\s])(?:(?:ba|z|da)?sh|python3?(?:\.\d+)?|env)\b")
-PR_GATE_CHAIN_RE = re.compile(
-    r"\bgit(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\s+)\S+|--[a-z-]+))*\s+push\b"
-    r"|\bgh(?:\s+(?:-R\s*\S+|--repo(?:=|\s+)\S+))*\s+pr\s+(?:create|merge)\b"
-)
+_SHELL_CHUNK_SPLIT_RE = re.compile(r"[;&|()><\r\n`]+|\$\(")
+_GIT_GLOBAL_VALUE_FLAGS = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+}
 DEBUG_ULP_MUTATION_RE = re.compile(r"/debug/ulp/(?:restart|flash|migration)\b", re.IGNORECASE)
 HTTP_POST_FLAG_RE = re.compile(
-    r"-X\s*(?:POST|PUT|DELETE)|--(?:request|method)(?:=|\s+)(?:POST|PUT|DELETE)|--json|--data|--post-data|--post-file|-d\b|-F\b|--form\b|--form-string\b|-T\b|--upload-file\b|\bdata\s*=|\bmethod\s*=\s*['\"](?:POST|PUT|DELETE)|\.request\(\s*['\"](?:POST|PUT|DELETE)|requests\.(?:post|put|delete)|\bhttp\s+(?:--?[A-Za-z0-9_-]+\s+)*(?:POST|PUT|DELETE)\b",
+    r"-X\s*(?:POST|PUT|DELETE)|--(?:request|method)(?:=|\s+)(?:POST|PUT|DELETE)|--json|--data|--post-data|--post-file|-d\b|-F\b|--form\b|--form-string\b|-T\b|--upload-file\b|\bdata\s*=|\bmethod\s*=\s*['\"](?:POST|PUT|DELETE)|\.request\(\s*['\"](?:POST|PUT|DELETE)|requests\.(?:post|put|delete)|\bhttp\s+(?:-[A-Za-z0-9_-]+\s+)*(?:POST|PUT|DELETE)\b",
     re.IGNORECASE,
 )
+
+
+def _contains_pr_gate_command(text: str) -> bool:
+    """Linear-time scan for chained or wrapped `git push` or `gh pr create|merge`."""
+    for chunk in _SHELL_CHUNK_SPLIT_RE.split(text):
+        tokens = [tok.strip("'\"") for tok in chunk.split()]
+        tokens = [tok for tok in tokens if tok]
+        visited_git: set[int] = set()
+        visited_gh: set[tuple[int, int]] = set()
+        for idx, raw_tok in enumerate(tokens):
+            name = Path(raw_tok).name
+            if name == "git":
+                j = idx + 1
+                while j < len(tokens) and j not in visited_git:
+                    visited_git.add(j)
+                    tok = tokens[j]
+                    if tok in _GIT_GLOBAL_VALUE_FLAGS:
+                        j += 2
+                        continue
+                    if tok == "--":
+                        break
+                    if tok.startswith("-"):
+                        j += 1
+                        continue
+                    if tok == "push":
+                        return True
+                    break
+            elif name == "gh":
+                j = idx + 1
+                seen_pr = 0
+                while j < len(tokens) and (j, seen_pr) not in visited_gh:
+                    visited_gh.add((j, seen_pr))
+                    tok = tokens[j]
+                    if tok in {"-R", "--repo"}:
+                        j += 2
+                        continue
+                    if tok.startswith("-"):
+                        j += 1
+                        continue
+                    if seen_pr == 0:
+                        if tok != "pr":
+                            break
+                        seen_pr = 1
+                        j += 1
+                        continue
+                    if tok in {"create", "merge"}:
+                        return True
+                    break
+    return False
 
 
 def emit_decision(decision: str, reason: str = "") -> int:
@@ -878,14 +933,14 @@ def _check_shell_wrapper_payload(payload: str, depth: int = 0) -> str | None:
         return "nested shell wrapper depth exceeded; run git push and gh pr directly"
     segments = _split_shell_segments(payload)
     if not segments:
-        if PR_GATE_CHAIN_RE.search(payload) or re.search(r"\b(?:git|gh)\b", payload):
+        if _contains_pr_gate_command(payload) or re.search(r"\b(?:git|gh)\b", payload):
             return "git push, gh pr, and gh api commands must not run inside shell wrappers"
         return None
     for seg in segments:
         try:
             seg_tokens = _strip_command_wrappers(shlex.split(seg))
         except ValueError:
-            if PR_GATE_CHAIN_RE.search(seg) or re.search(r"\b(?:git|gh)\b", seg):
+            if _contains_pr_gate_command(seg) or re.search(r"\b(?:git|gh)\b", seg):
                 return "unparseable git/gh invocation inside shell wrapper is blocked"
             continue
         if not seg_tokens:
@@ -934,13 +989,13 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
         return None
     tokens = _tokens_for_single_command(cmd)
     if tokens is None:
-        if PR_GATE_CHAIN_RE.search(cmd):
+        if _contains_pr_gate_command(cmd):
             return "git push and gh pr commands must be direct and unchained"
         for seg in _split_shell_segments(cmd):
             try:
                 seg_tokens = _strip_command_wrappers(shlex.split(seg))
             except ValueError:
-                if PR_GATE_CHAIN_RE.search(seg) or re.search(r"\b(?:git|gh)\b", seg):
+                if _contains_pr_gate_command(seg) or re.search(r"\b(?:git|gh)\b", seg):
                     return "mutating or unparseable git/gh invocation is blocked"
                 continue
             if not seg_tokens:
@@ -985,7 +1040,7 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
             if err:
                 return err
         joined = " ".join(stripped[1:])
-        if PR_GATE_CHAIN_RE.search(joined):
+        if _contains_pr_gate_command(joined):
             return "git push and gh pr commands must not run inside shell wrappers"
         if re.search(r"\bgh\b[^\n]*\bapi\b", joined):
             return "gh api must not run inside shell wrappers"

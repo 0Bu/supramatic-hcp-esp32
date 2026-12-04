@@ -10,7 +10,14 @@ export const settle = async () => { for (let i = 0; i < 40; i++) await Promise.r
 
 export function readPage(name) {
   const html = fs.readFileSync(new URL(`../main/www/${name}`, import.meta.url), 'utf8');
-  return { html, source: html.match(/<script>([\s\S]*?)<\/script>/)[1] };
+  const openTag = '<script>';
+  const closeTag = '</script>';
+  const start = html.indexOf(openTag);
+  assert.notEqual(start, -1, `${name} has no inline ${openTag} block`);
+  const bodyStart = start + openTag.length;
+  const end = html.indexOf(closeTag, bodyStart);
+  assert.notEqual(end, -1, `${name} has no closing ${closeTag} tag`);
+  return { html, source: html.slice(bodyStart, end) };
 }
 
 // defaultResponse(path) answers every fetch the handler does not take over; `globals` adds what
