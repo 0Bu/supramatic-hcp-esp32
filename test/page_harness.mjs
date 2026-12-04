@@ -20,77 +20,86 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
   const markup = new Map();
   for (const [, attributes, id] of html.matchAll(/<\w+\s([^>]*?\bid="([^"]+)"[^>]*)>/g))
     markup.set(id, { disabled: /\bdisabled\b/.test(attributes), hidden: /\bhidden\b/.test(attributes) });
-  const elements = new Map(), listeners = new Map(), timers = new Map(), intervals = [], calls = [];
-  let sequence = 0, document;
-  function append(child) { child.parentElement = this; }
+  const elements = new Map(), listeners = new Map(), timers = new Map(), frames = new Map();
+  const intervals = [], calls = [], confirms = [];
+  let sequence = 0, confirmAnswer = true, animationTime = 0;
   const element = id => {
     assert.ok(markup.has(id), `${name} has no element #${id}`);
     if (!elements.has(id)) {
-      const attributes = new Map(), style = new Map(), pointers = new Set();
+      const style = new Map();
       elements.set(id, {
-        value: '', textContent: '', open: false, parentElement: document.body, ...markup.get(id),
-        style: { getPropertyValue: key => style.get(key), setProperty: (key, value) => style.set(key, value) },
-        append,
-        addEventListener(event, fn) { listeners.set(id + ':' + event, fn); },
-        hasAttribute(key) { return attributes.has(key); },
-        getAttribute(key) { return attributes.get(key) ?? null; },
-        setAttribute(key, value) { attributes.set(key, value); },
-        removeAttribute(key) { attributes.delete(key); },
-        focus() { document.activeElement = this; listeners.get(id + ':focus')?.(); },
+        value: '', textContent: '', innerHTML: '', open: false, dataset: {}, ...markup.get(id),
+        style: {
+          getPropertyValue(key) { return this[key] ?? style.get(key); },
+          setProperty(key, value) { this[key] = value; style.set(key, value); }
+        },
+        hasAttribute(key) { return key in this && this[key] !== undefined; },
+        getAttribute(key) { return this[key] ?? null; },
+        setAttribute(key, value) { this[key] = value; },
+        removeAttribute(key) { delete this[key]; },
+        replaceChildren(...children) { this.children = children; },
+        getBoundingClientRect() { return { height: 200 }; },
+        setPointerCapture() {},
+        releasePointerCapture() {},
+        hasPointerCapture() { return false; },
+        contains(other) { return other === this; },
+        focus() {},
         select() {},
         showModal() { this.open = true; },
-        close() { this.open = false; listeners.get(id + ':close')?.(); },
-        getBoundingClientRect() { return { height: 184 }; },
-        setPointerCapture(pointer) { pointers.add(pointer); },
-        releasePointerCapture(pointer) { pointers.delete(pointer); },
-        hasPointerCapture(pointer) { return pointers.has(pointer); }
+        close() { this.open = false; },
+        addEventListener(event, fn) { listeners.set(id + ':' + event, fn); }
       });
     }
     return elements.get(id);
   };
-  document = { hidden: false, activeElement: null, body: { append }, documentElement: { lang: '' }, getElementById: element,
-    querySelectorAll(selector) {
-      const datasetKey = { '[data-i18n]': 'i18n', '[data-i18n-aria-label]': 'i18nAriaLabel' }[selector];
-      assert.ok(datasetKey, `Unsupported selector ${selector}`);
-      const attribute = selector.slice(1, -1);
-      const tags = html.matchAll(new RegExp(`<\\w+\\s([^>]*\\s?${attribute}="([^"]+)"[^>]*)>`, 'g'));
-      return Array.from(tags, ([, attributes, value]) => {
-        const id = attributes.match(/\bid="([^"]+)"/)?.[1];
-        const label = id ? element(id) : { setAttribute() {} };
-        label.dataset = { ...label.dataset, [datasetKey]: value };
-        return label;
-      });
-    },
-    addEventListener(event, fn) { listeners.set('document:' + event, fn); } };
   const context = {
-    document,
-    window: { matchMedia: () => ({ matches: false }),
-      addEventListener(event, fn) { listeners.set('window:' + event, fn); } },
+    document: {
+      hidden: false,
+      getElementById: element,
+      createElementNS(namespaceURI, localName) {
+        return { namespaceURI, localName, textContent: '', setAttribute(key, value) { this[key] = value; } };
+      },
+      addEventListener(event, fn) { listeners.set('document:' + event, fn); }
+    },
+    window: {
+      matchMedia() { return { matches: false, addEventListener() {} }; },
+      addEventListener(event, fn) { listeners.set('window:' + event, fn); }
+    },
     fetch: async (path, options) => {
       calls.push({ path, options });
       return handler ? handler(path, options, defaultResponse) : defaultResponse(path);
     },
-    setTimeout(fn, ms) { assert.ok([250,300,500,1500,3000,10000,330000].includes(ms)); timers.set(++sequence, {fn,ms}); return sequence; },
+    setTimeout(fn, ms) { timers.set(++sequence, { fn, ms }); return sequence; },
     clearTimeout(id) { timers.delete(id); },
     setInterval(fn, ms) { assert.equal(ms, 3000); intervals.push(fn); },
-    AbortController, TextEncoder, URLSearchParams, performance, ...globals
+    confirm(text) { confirms.push(text); return confirmAnswer; },
+    requestAnimationFrame(fn) { frames.set(++sequence, fn); return sequence; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    AbortController, TextEncoder, URLSearchParams, performance: { now: () => animationTime }, ...globals
   };
   vm.createContext(context);
   vm.runInContext(source, context, { filename: `main/www/${name}` });
-  return { html, element, calls, timers,
+  return {
+    html, element, calls, timers, confirms,
+    answer(value) { confirmAnswer = value; },
     async poll() { await intervals[0](); await settle(); },
-    async fire(key, properties = {}) {
-      listeners.get(key)({ preventDefault() {}, ...properties });
-      await settle();
+    advance(ms) { animationTime += ms; },
+    frame(ms) {
+      animationTime += ms;
+      const queued = [...frames.values()];
+      frames.clear();
+      for (const fn of queued) fn(animationTime);
     },
-    async expire(delay) {
-      for (const [id,{fn,ms}] of [...timers]) {
-        if(delay!==undefined&&delay!==ms)continue;
-        timers.delete(id);fn();
+    async fire(key, props) { const event = { preventDefault() {}, ...props }; listeners.get(key)(event); await settle(); },
+    async expire(ms) {
+      for (const [id, timer] of [...timers]) {
+        if (!timers.has(id) || (ms !== undefined && timer.ms !== ms)) continue;
+        timers.delete(id);
+        timer.fn();
       }
       await settle();
     },
     paths() { return calls.map(c => c.path); },
-    posts() { return calls.filter(c => c.options.method === 'POST'); }
+    posts() { return calls.filter(c => c.options?.method === 'POST'); }
   };
 }

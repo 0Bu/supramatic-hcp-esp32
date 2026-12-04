@@ -1,1773 +1,1252 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>supramatic-hcp-esp32</title>
 <style>
 :root {
- color-scheme:dark; font:16px/1.5 system-ui,-apple-system,sans-serif;
- --bg:#050916; --card:#111929; --line:#273247; --fg:#f1f5f9; --muted:#a5b4ca;
- --blue:#2455d9; --accent:#a7cdff; --green:#6ee7b7; --amber:#fbbf24;
- --focus-fill:#334669; --focus-text:var(--fg);
- background:var(--bg); color:var(--fg);
+ color-scheme:dark;
+ --bg:#100d15;
+ --fg:#fff8ee;
+ --muted:#d3c5d7;
+ --accent:#ffdf48;
+ --pink:#f675b8;
+ --violet:#b895ed;
+ --tag:#51246d;
+ --wall:url("/graffiti-wall.jpg");
+ font:16px/1.45 system-ui,-apple-system,sans-serif;
+ color:var(--fg);
+ background:linear-gradient(#18111a60,#100b15c9),var(--wall) center top / 720px repeat,var(--bg);
 }
-* { box-sizing:border-box; }
-[hidden] { display:none!important; }
-body {
- container-type:inline-size; max-width:640px; margin:auto;
- padding:clamp(16px,3vw,24px) clamp(12px,3vw,20px);
+*{box-sizing:border-box}
+body{margin:0}
+main {
+ position:relative;
+ isolation:isolate;
+ overflow:clip;
+ height:100vh;
+ height:100dvh;
 }
-h2,p { margin:0; }
-h2 { font-size:1.05rem; font-weight:680; }
-button,input { font:inherit; color:inherit; }
-button {
- min-height:44px; padding:8px 12px; border:0; border-radius:10px;
- background:transparent; cursor:pointer;
+[hidden]{display:none!important}
+p,h2{margin:0}
+button,input{font:inherit}
+button{color:inherit;cursor:pointer}
+button:disabled{cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.card {
+ --spray-texture:url("/popup-spray.webp");
+ --toolbar-art:url("/garage-toolbar.png");
+ position:relative;
+ isolation:isolate;
+ height:100%;
 }
-button:disabled { cursor:default; opacity:.5; }
-:where(button,input):focus-visible { outline:none; }
-button:focus-visible { background-color:var(--focus-fill); color:var(--focus-text); }
-.device-meta {
- display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:0 .42rem;
- margin-top:8px; color:var(--muted); font-size:.86rem; text-align:center;
+.stage {
+ position:relative;
+ height:100%;
+ container-type:size;
+ overflow:hidden;
 }
-.device-meta-group { display:inline-flex; align-items:center; gap:.42rem; white-space:nowrap; }
-.device-meta button { min-height:32px; padding:0; border-radius:3px; }
-#firmwareUpdate { text-decoration:underline; }
-.firmware-check-spinner {
- flex:none; width:.9em; height:.9em; border:2px solid var(--line);
- border-top-color:var(--accent); border-radius:50%; animation:firmware-check-spin .75s linear infinite;
+.garage-scene {
+ --scene-aspect:1.777;
+ --scene-width-cap:135%;
+ --scene-height-cap:115%;
+ --workshop-photo:url("/garage-workshop.jpg");
+ --door-art:url("/door-graffiti.jpg");
+ --door-left:14.4%;
+ --door-top:14.6%;
+ --door-width:71%;
+ --door-height:77.9%;
+ --wall-tag-top:2.8%;
+ --wall-tag-right:6.2%;
+ --wall-tag-width:12%;
+ --wall-tag-height:5.35%;
+ --wall-tag-ink:#5e5a52;
+ --lamp-left:37.7%;
+ --lamp-top:18.2%;
+ --lamp-width:21.2%;
+ --lamp-height:.85%;
+ /* Crop the exterior margins first while keeping the aperture visible. */
+ --scene-width:clamp(100%,calc(100cqh * var(--scene-aspect)),var(--scene-width-cap));
+ --scene-height:clamp(100%,calc(100cqw / var(--scene-aspect)),var(--scene-height-cap));
+ position:absolute;
+ left:calc((100% - var(--scene-width)) / 2);
+ top:calc((100% - var(--scene-height)) / 2);
+ width:var(--scene-width);
+ height:var(--scene-height);
+ background:#2a2120 var(--workshop-photo) center / 100% 100% no-repeat;
 }
-@keyframes firmware-check-spin { to { transform:rotate(1turn); } }
-.status-toast {
- position:fixed; z-index:4; left:50%;
- bottom:calc(var(--notice-inset,0px) + max(12px,env(safe-area-inset-bottom)));
- width:max-content; max-width:calc(100% - 24px); padding:9px 14px;
- border-radius:10px; background:var(--card); color:var(--fg);
- box-shadow:0 6px 24px #0008; font-size:.9rem; overflow-wrap:anywhere; pointer-events:none;
- opacity:0; visibility:hidden; transform:translate(-50%,calc(100% + 12px));
- transition:opacity .2s ease,transform .2s ease,visibility 0s .2s;
+.wall-tag {
+ position:absolute;
+ top:var(--wall-tag-top);
+ right:var(--wall-tag-right);
+ width:var(--wall-tag-width);
+ height:var(--wall-tag-height);
+ filter:blur(.45px);
+ mix-blend-mode:multiply;
+ pointer-events:none;
 }
-.status-toast[data-visible="true"] {
- opacity:1; visibility:visible; transform:translate(-50%,0); transition-delay:0s;
+.wall-tag::before {
+ content:"";
+ position:absolute;
+ inset:0;
+ background:var(--wall-tag-ink);
+ mask:url("/wall-tag.webp") center / 100% 100% no-repeat;
 }
-.status-toast:empty { visibility:hidden; opacity:0; transition:none; }
-.door-card {
- --card-inset:clamp(8px,calc(3cqi - 1px),18px);
- --tool-size:clamp(40px,12cqi,48px);
- --tool-gap:clamp(1px,calc(2cqi - 5px),7px);
- --tool-glyph:clamp(20px,6cqi,25px);
- position:relative; isolation:isolate; display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr);
- padding:var(--card-inset); border-radius:20px;
- background:linear-gradient(155deg,var(--card),var(--bg));
-}
-.door-card::before {
- content:""; position:absolute; inset:0; z-index:-1; border-radius:inherit; pointer-events:none;
- background:radial-gradient(ellipse 90% 55% at 45% 0%,#fbbf2433,transparent);
- opacity:0; transition:opacity .55s ease;
-}
-.door-card[data-light="true"]::before { opacity:1; }
-.door-main,.tools { grid-area:1 / 1; min-width:0; }
-.door-main {
- display:grid; grid-template:auto minmax(min-content,1fr) / minmax(0,1fr);
- min-height:max(calc(5 * var(--tool-size) + 4 * var(--tool-gap)),calc(.75 * (100cqi - 2 * var(--card-inset))));
-}
-.door-main h2 {
- grid-area:1 / 1; align-self:start; justify-self:center;
- max-width:calc(100% - 2 * (var(--tool-size) + var(--tool-gap)));
-}
-#settingName { display:block; max-width:100%; padding:4px 6px; text-align:center; overflow-wrap:anywhere; }
-#settingName:hover:not(:disabled,:focus-visible) { background:#93c5fd12; }
-.door-stage {
- grid-area:2 / 1; display:grid; grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);
- justify-items:center; margin-inline:calc(var(--tool-size) + var(--tool-gap));
- text-align:center;
-}
-.door-art { grid-row:2; width:min(100%,62cqi); padding:0; touch-action:manipulation; user-select:none; -webkit-user-select:none; }
-.door-art:disabled { opacity:1; }
-.door-art[data-grabbable] { cursor:grab; touch-action:none; }
-.door-art[data-dragging] { cursor:grabbing; }
-.door-svg { display:block; width:100%; pointer-events:none; }
-#doorSlats { transform:translateY(var(--lift,0px)); transition:transform .32s ease; }
-.door-art[data-dragging] #doorSlats { transition:none; }
-.tools { display:grid; justify-self:end; align-self:center; gap:var(--tool-gap); }
-.tool-slot { position:relative; }
-.tool {
- display:grid; place-items:center; width:var(--tool-size,44px); height:var(--tool-size,44px);
- min-height:var(--tool-size,44px); padding:0; background:#a7cdff0d;
-}
-.tools .tool { background:transparent; }
-.tools #doorLight { background:#a7cdff12; }
-.tool:hover:not(:disabled,:focus-visible) { background:#93c5fd12; }
-.tool-icon { display:grid; place-items:center; color:var(--muted); pointer-events:none; }
-.tool-icon svg { width:var(--tool-glyph,21px); height:var(--tool-glyph,21px); }
-.tool[data-active="true"] .tool-icon { color:var(--green); }
-#doorLight[aria-pressed="true"] { background:#fbbf2420; }
-#doorLight[aria-pressed="true"] .tool-icon { color:var(--amber); }
-.tool:focus-visible,.tools .tool:focus-visible,.tools #doorLight:focus-visible { background:var(--focus-fill); }
-.tool-tip {
- position:absolute; z-index:1; top:50%; right:calc(100% + 8px); transform:translateY(-50%);
- width:max-content; max-width:min(220px,calc(100vw - 92px)); padding:7px 10px;
- visibility:hidden; pointer-events:none; overflow-wrap:anywhere;
- background:#202c40; border-radius:8px; box-shadow:0 4px 14px #0006; font-size:.78rem;
-}
-.tool-tip small { display:block; color:var(--muted); font-size:inherit; }
-.tool-tip small:empty { display:none; }
-.tool:focus-visible + .tool-tip,.tool[data-tooltip-open] + .tool-tip { visibility:visible; }
-@media (hover:hover) {
- .tool-slot:hover > .tool-tip { visibility:visible; }
-}
-.signal { display:flex; align-items:flex-end; gap:2px; height:calc(.8 * var(--tool-glyph)); color:var(--green); }
-.signal i { width:3px; height:30%; border-radius:2px; background:currentColor; opacity:.26; }
-.signal i:nth-child(2) { height:53%; }
-.signal i:nth-child(3) { height:76%; }
-.signal i:nth-child(4) { height:100%; }
-.signal[data-bars="1"] i:first-child,.signal[data-bars="2"] i:nth-child(-n+2),
-.signal[data-bars="3"] i:nth-child(-n+3),.signal[data-bars="4"] i { opacity:1; }
-.signal[data-bars="1"],.signal[data-bars="2"] { color:var(--amber); }
-body:has(dialog[open]) { overflow:hidden; }
-dialog {
- width:min(460px,calc(100% - 32px)); max-height:calc(100% - 32px); margin:auto; padding:0;
- color:var(--fg); background:var(--card); border:0; border-radius:20px;
- box-shadow:0 20px 60px #0008;
-}
-dialog[open] > .dialog-content { animation:sheet .22s ease-out; }
-dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
-@keyframes sheet { from { opacity:0; transform:translateY(8px) scale(.98); } }
-@keyframes fade { from { opacity:0; } }
-.dialog-content { display:grid; gap:14px; padding:20px; }
-.dialog-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:44px; }
-.dialog-content h2 { font-size:1.35rem; line-height:1.25; letter-spacing:-.025em; outline:none; }
-.dialog-content p { color:var(--muted); font-size:.9rem; overflow-wrap:anywhere; }
-.dialog-body,.dialog-form { display:grid; gap:13px; }
-.dialog-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
-.dialog-actions button { background:#202c40; font-weight:650; }
-.dialog-actions .primary { background:var(--blue); color:white; }
-.dialog-actions .destructive { background:#aa3545; color:white; }
-.dialog-actions button:hover:not(:disabled,:focus-visible) { filter:brightness(1.38); }
-.dialog-actions button:focus-visible { background:var(--focus-fill); color:var(--focus-text); }
-.dialog-actions .only-action { grid-column:1 / -1; }
-.field { display:grid; gap:5px; }
-.field label { color:var(--muted); font-size:.75rem; font-weight:650; }
-.field input {
- width:100%; min-height:48px; padding:0 12px; border:0; border-radius:11px; outline:none;
- background:#1c2739; font-size:16px; font-family:ui-monospace,monospace;
-}
-.field input[aria-invalid="true"] { background:#4b2837; }
-.field input:focus-visible { background:var(--focus-fill); color:var(--focus-text); }
-.field input::selection { background:var(--accent); color:var(--bg); }
-.pairing-code { display:grid; justify-items:center; gap:10px; text-align:center; }
-.qr svg { display:block; width:144px; height:144px; border-radius:8px; }
-#code,#matterCode { color:var(--fg); font:600 1rem ui-monospace,monospace; }
-.qr-link { display:inline-block; border-radius:10px; padding:2px; text-decoration:none; color:inherit; }
-.qr-link[href] { cursor:pointer; }
-.qr-link[href]:hover { opacity:.92; }
-.qr-link:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-.status-list {
- margin:0; display:grid;
- border-top:1px solid var(--line);
-}
-.status-row {
- display:flex; align-items:baseline; justify-content:space-between; gap:12px;
- padding:9px 0; border-bottom:1px solid var(--line); font-size:.9rem;
-}
-.status-row dt { color:var(--muted); flex:none; }
-.status-row dd {
- margin:0; color:var(--fg); text-align:right; font-weight:500; overflow-wrap:anywhere;
-}
-.status-row .mono { font-family:ui-monospace,monospace; letter-spacing:.02em; }
-.status-dot { display:inline-flex; align-items:center; justify-content:flex-end; gap:7px; }
-.status-dot::before {
- content:""; width:8px; height:8px; flex:none; border-radius:50%; background:var(--muted);
-}
-.status-dot[data-state="ok"]::before { background:var(--green); }
-.status-dot[data-state="warn"]::before { background:var(--amber); }
-.dialog-hint { color:var(--muted); font-size:.82rem; line-height:1.45; }
-@media (forced-colors:active) {
- :where(button,input):focus-visible {
-  --focus-fill:Highlight; --focus-text:HighlightText; forced-color-adjust:none;
+@media (orientation:portrait) {
+ .garage-scene {
+  --scene-aspect:.5;
+  --scene-width-cap:123%;
+  --scene-height-cap:118%;
+  --workshop-photo:url("/garage-workshop-portrait.jpg");
+  --door-art:url("/door-graffiti-portrait.jpg");
+  --door-left:10.65%;
+  --door-top:15.9%;
+  --door-width:77.85%;
+  --door-height:76.1%;
+  --wall-tag-top:3.7%;
+  --wall-tag-right:4.3%;
+  --wall-tag-width:15%;
+  --wall-tag-height:1.9%;
+  --wall-tag-ink:#645c55;
+  --lamp-left:28.7%;
+  --lamp-top:16.1%;
+  --lamp-width:44%;
+  --lamp-height:.65%;
  }
- .tool:focus-visible .tool-icon,.tool:focus-visible .signal,#doorLight:focus-visible .tool-icon { color:var(--focus-text); }
- .status-dot::before { border:1px solid currentColor; }
- .qr-link:focus-visible { outline-color:Highlight; }
+ .door-version{transform:translate(14.6px,72.5px) scaleY(.45) rotate(-5deg)}
 }
-@media (prefers-reduced-motion:reduce) {
- *,*::before,*::after { transition:none!important; animation:none!important; }
+.door-aperture {
+ --pairing-size:min(92px,30cqw,16cqh);
+ --pairing-clearance:min(var(--pairing-size),max(42px,calc((100cqh - var(--door-lift,0cqh) - 7px) / 1.27)));
+ --toolbar-lift:var(--door-lift,0cqh);
+ position:absolute;
+ top:var(--door-top);
+ left:var(--door-left);
+ width:var(--door-width);
+ height:var(--door-height);
+ container-type:size;
+}
+/* Keep the code above its controls even when the open leaf sits at the top. */
+.door-aperture[data-pairing=setup] {
+ --toolbar-lift:min(var(--door-lift,0cqh),max(0px,calc(87.6cqh - var(--pairing-clearance) * 1.27 - 9px)));
+}
+.door-aperture[data-pairing=unpair] {
+ --toolbar-lift:min(var(--door-lift,0cqh),max(0px,calc(87.6cqh - 130px)));
+}
+.door-control {
+ position:absolute;
+ inset:0;
+ width:100%;
+ height:100%;
+ border:0;
+ background:none;
+ padding:0;
+ touch-action:none;
+ user-select:none;
+ -webkit-user-select:none;
+ -webkit-touch-callout:none;
+}
+.door-control:focus-visible + .door-opening{outline:2px solid var(--accent);outline-offset:-3px}
+.door-control[data-dragging=true]{cursor:ns-resize}
+.door-opening {
+ position:absolute;
+ inset:0;
+ overflow:clip;
+ pointer-events:none;
+}
+.door-opening::after,.door-aperture::after,.workshop-light {
+ position:absolute;
+ inset:0;
+ pointer-events:none;
+}
+.door-opening::after {
+ content:"";
+ box-shadow:inset 0 0 2vw #140f1880,inset 0 1vw 2vw #0b0911a6;
+}
+.door-aperture::after,.workshop-light{opacity:0;transition:opacity .35s ease}
+.door-aperture::after {
+ content:"";
+ box-shadow:inset 0 -1px 2px #fff4d8,inset 2px 0 5px #ffc56b8c,
+   inset -2px 0 5px #ffc56b8c,0 2px 7px #ffbd5966;
+}
+.workshop-light {
+ background:radial-gradient(ellipse 44% 62% at 50% var(--lamp-top),#ffd27e70,transparent 94%);
+ mix-blend-mode:screen;
+}
+.workshop-light::after {
+ content:"";
+ position:absolute;
+ left:var(--lamp-left);
+ top:var(--lamp-top);
+ width:var(--lamp-width);
+ height:var(--lamp-height);
+ border-radius:2px;
+ background:#fff4ca;
+ box-shadow:0 0 .6vw .15vw #ffbf57a6,0 .35vw 1.45vw #ffc46c80;
+}
+.card[data-light=true] .workshop-light,.card[data-light=true] .door-aperture::after{opacity:1}
+.door-svg{display:block;width:100%;height:100%;pointer-events:none}
+.door-target-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#doorSlats {
+ position:relative;
+ display:block;
+ height:100%;
+ background:#d7dbd8 var(--door-art) center / 100% 100% no-repeat;
+ will-change:transform;
+}
+.door-target-label {
+ position:absolute;
+ top:var(--target-edge);
+ right:7.3%;
+ transform:translateY(-50%);
+ color:#fff5e9;
+ font-size:clamp(10px,1.4vw,13px);
+ font-weight:750;
+ line-height:1;
+ text-shadow:0 1px 2px #23102e,0 0 3px #23102e,0 0 3px #23102e;
+ pointer-events:none;
+}
+.door-target-label:empty{display:none}
+.door-control[data-known=false] + .door-opening{background:#100b15}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.toolbar {
+ position:absolute;
+ inset-inline:11% 0;
+ bottom:1.8%;
+ transform:translate3d(0,calc(-1 * var(--toolbar-lift)),0);
+ height:10.6%;
+ display:flex;
+ align-items:center;
+ justify-content:center;
+ gap:clamp(1px,1.15cqw,13px);
+ visibility:visible;
+}
+.icon {
+ --ink:#e5d6ed;
+ position:relative;
+ isolation:isolate;
+ display:grid;
+ place-items:center;
+ width:clamp(44px,11vw,50px);
+ height:46px;
+ padding:0;
+ border:0;
+ border-radius:10px;
+ background:transparent;
+ color:var(--ink);
+}
+.icon::before {
+ content:"";
+ position:absolute;
+ z-index:-1;
+ inset:1px 0;
+ background:radial-gradient(ellipse at 45% 46%,color-mix(in srgb,var(--ink) 35%,transparent),transparent 69%);
+ transform:rotate(var(--tilt,-5deg));
+}
+.icon::after {
+ content:"";
+ position:absolute;
+ top:3px;
+ right:3px;
+ width:2px;
+ height:2px;
+ border-radius:50%;
+ background:currentColor;
+ box-shadow:-3px 3px currentColor,1px 5px currentColor;
+ opacity:.48;
+ pointer-events:none;
+}
+.icon:disabled{opacity:.53}
+.toolbar .icon {
+ /* The last 15% of the leaf remains visible at full opening. */
+ --mark-size:min(var(--paint-width),var(--paint-height),var(--paint-max));
+ transform:translateY(var(--paint-shift));
+ width:max(min(44px,16.5cqw),var(--mark-size));
+ height:max(44px,var(--mark-size));
+ pointer-events:auto;
+}
+.toolbar .icon::before,.wifi-strength {
+ position:absolute;
+ inset:50% auto auto 50%;
+ width:var(--mark-size);
+ height:var(--mark-size);
+ background:var(--toolbar-art) var(--mark-position,0%) center / 500% 100% no-repeat;
+ transform:translate(-50%,-50%) rotate(var(--paint-angle));
+ opacity:var(--mark-opacity,1);
+}
+.toolbar .icon::after{content:none}
+.toolbar .icon:enabled:hover::before{filter:brightness(1.12)}
+.toolbar .icon[data-active=false]{--mark-opacity:.66}
+#lightIcon {
+ position:absolute;
+ z-index:1;
+ inset-block-start:max(12px,env(safe-area-inset-top));
+ inset-inline-end:max(12px,env(safe-area-inset-right));
+ width:48px;
+ height:48px;
+ touch-action:manipulation;
+ border:1px solid #fff5;
+ border-radius:50%;
+ background:#211727e8;
+}
+#lightIcon::before{inset:5px;background:var(--toolbar-art) left center / 500% 100% no-repeat;transform:none}
+#lightIcon::after{content:none}
+#lightIcon[data-active=false]::before{filter:grayscale(1);opacity:.75}
+#lightIcon[data-active=true]{border-color:var(--accent);box-shadow:0 0 12px #ffdf4866}
+#lightIcon[aria-busy=true]{border-style:dashed}
+.toolbar #wifi {
+ --mark-position:25%;
+ --paint-width:11cqw;
+ --paint-height:8cqh;
+ --paint-max:50px;
+ --paint-angle:10deg;
+ --paint-shift:1cqh;
+}
+#homekitIcon {
+ --mark-position:50%;
+ --paint-width:12.5cqw;
+ --paint-height:9.5cqh;
+ --paint-max:66px;
+ --paint-angle:-9deg;
+ --paint-shift:-.65cqh;
+}
+#matterIcon {
+ --mark-position:75%;
+ --paint-width:11.5cqw;
+ --paint-height:8.5cqh;
+ --paint-max:58px;
+ --paint-angle:15deg;
+ --paint-shift:.95cqh;
+}
+#syslogIcon {
+ --mark-position:100%;
+ --paint-width:12cqw;
+ --paint-height:8.7cqh;
+ --paint-max:61px;
+ --paint-angle:-11deg;
+ --paint-shift:-.5cqh;
+}
+.toolbar #wifi::before{opacity:.4;filter:grayscale(.8)}
+.wifi-strength{clip-path:inset(100% 0 0)}
+#wifi[data-strength="1"] .wifi-strength{clip-path:inset(68% 0 0)}
+#wifi[data-strength="2"] .wifi-strength{clip-path:polygon(0 67%,31% 61%,50% 51%,69% 61%,100% 67%,100% 100%,0 100%)}
+#wifi[data-strength="3"] .wifi-strength{clip-path:polygon(0 56%,22% 50%,37% 42%,50% 38%,63% 42%,78% 50%,100% 56%,100% 100%,0 100%)}
+#wifi[data-strength="4"] .wifi-strength{clip-path:none}
+dialog {
+ width:min(710px,calc(100% - 12px));
+ max-height:calc(100dvh - 12px);
+ overflow:auto;
+ padding:0;
+ border:0;
+ outline:none;
+ background:transparent;
+ color:#281535;
+ -webkit-tap-highlight-color:transparent;
+}
+dialog::backdrop{background:#100c1740}
+.pairing-panel {
+ position:absolute;
+ bottom:calc(12.4% + 6px);
+ left:55.5%;
+ transform:translate3d(-50%,calc(-1 * var(--toolbar-lift)),0);
+ width:var(--pairing-size);
+ text-align:center;
+ pointer-events:auto;
+}
+.pairing-panel[data-unpair=false] {
+ bottom:calc(12.4% + 2px);
+ left:var(--pairing-position);
+ width:calc(var(--pairing-clearance) - 6px);
+}
+#homekitPanel{--pairing-position:41%}
+#matterPanel{--pairing-position:58%}
+.pairing-panel[data-unpair=false] .popup-title{display:none}
+.pairing-panel button:focus{outline:0}
+.pairing-panel[data-unpair=true] {
+ width:min(206px,74cqw);
+ padding:13px 18px 14px;
+ background:var(--spray-texture) center / 100% 100% no-repeat;
+}
+.pairing-panel[data-unpair=true] .confirm-actions {
+ margin-top:0;
+ gap:10px;
+}
+.dialog-body {
+ padding:clamp(35px,8vw,58px) clamp(30px,10vw,88px);
+ display:grid;
+ gap:5px;
+ text-align:center;
+ background:
+  var(--spray-texture) center / 100% 100% no-repeat,
+  radial-gradient(ellipse 46% 45% at 50% 52%,#d7d6d0 55%,#d7d6d0de 73%,#d7d6d000 100%);
+}
+.dialog-body:focus,.dialog-body :is(button,input):focus{outline:0}
+.popup-title{width:min(100%,470px);margin:0 auto}
+.popup-title::before {
+ content:"";
+ display:block;
+ aspect-ratio:600 / 154;
+ background:var(--title-art) 50% var(--title-row,0%) / 100% var(--title-height,200%) no-repeat;
+}
+#matterTitle{--title-row:100%}
+.pairing-panel[data-unpair=true] .popup-title,#syslogTitle{
+ --title-art:url("/popup-config.webp");
+ --title-height:300%;
+}
+#syslogTitle{--title-row:50%}
+.syslog-endpoint {
+ display:block;
+ width:min(100%,440px);
+ min-width:0;
+ min-height:52px;
+ padding:10px 12px;
+ margin:0 auto 8px;
+ appearance:none;
+ background:transparent;
+ border:0;
+ color:#2e183d;
+ caret-color:#8b1d6f;
+ text-align:center;
+ font:650 clamp(1rem,4vw,1.6rem)/1.2 ui-monospace,monospace;
+}
+.syslog-endpoint::placeholder{color:#594560;opacity:.85}
+.syslog-endpoint:is([aria-invalid="true"],[data-save-error="true"]){color:#a22045}
+.confirm-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(10px,4vw,36px);margin-top:6px}
+.graffiti-action {
+ display:block;
+ width:100%;
+ min-height:44px;
+ aspect-ratio:15 / 8;
+ border:0;
+ border-radius:8px;
+ background:transparent url("/popup-actions.webp") 0 50% / 200% 100% no-repeat;
+}
+.graffiti-action.yep{background-position:100% 50%}
+.graffiti-action:enabled:hover{filter:brightness(1.12)}
+.graffiti-action:enabled:active{transform:translateY(2px)}
+.graffiti-action:disabled{opacity:.5}
+.qr-mark{position:relative}
+.qr-mark:not(:has(svg)){display:none}
+.qr-mark::before {
+ content:"";
+ position:absolute;
+ inset:-31% -15% -3%;
+ background:
+  radial-gradient(ellipse at 50% 60%,#ecc85a 0 53%,#ecc85a00 73%),
+  url("/pairing-spray.png") center / 100% 100% no-repeat;
+ mask-image:linear-gradient(#000 88%,transparent 99%);
+ opacity:.91;
+ pointer-events:none;
+}
+.qr-title {
+ --pairing-lettering:url("/pairing-lettering.png");
+ position:absolute;
+ z-index:1;
+ inset:auto -5% 91%;
+ height:33%;
+ background:var(--pairing-lettering) center var(--pairing-word,top) / 100% 200% no-repeat;
+ filter:url(#pairingLetteringInk);
+}
+#matterPanel .qr-title{--pairing-word:bottom}
+.qr{position:relative}
+.qr svg {
+ display:block;
+ width:100%;
+ height:auto;
+ color:#490e5e; /* Sampled from the HCP lettering on the door. */
+}
+.qr svg path{fill:url(#pairingInk) currentColor}
+@media(orientation:portrait) and (max-width:360px){
+ .door-aperture{--pairing-size:min(74px,30cqw,16cqh)}
+}
+@media(orientation:portrait){
+ .pairing-panel[data-unpair=false]{width:calc(max(min(74px,var(--pairing-size)),var(--pairing-clearance)) - 6px)}
+}
+@media(orientation:landscape) and (min-height:551px){
+ .pairing-panel[data-unpair=false]{width:calc(max(min(78px,var(--pairing-size)),var(--pairing-clearance)) - 6px)}
+}
+@media(max-height:550px) and (orientation:landscape){
+ .pairing-panel[data-unpair=false] {
+  bottom:calc(12.4% + 2px);
+  width:min(60px,18cqh);
+ }
+ .dialog-body{padding-block:clamp(20px,6dvh,36px)}
+ .popup-title{width:min(100%,310px)}
+ .confirm-actions{width:min(100%,350px);margin-inline:auto}
+}
+@media(prefers-reduced-motion:reduce){
+ .workshop-light,.door-aperture::after{transition:none}
 }
 </style>
-<main>
- <section id="doorCard" class="door-card" aria-labelledby="doorTitle">
-  <div class="door-main">
-   <h2 id="doorTitle"><button id="settingName" type="button" aria-haspopup="dialog" data-i18n="garageDoor" disabled>Garage door</button></h2>
-   <div class="door-stage">
-    <button id="doorArt" class="door-art" type="button" aria-label="Garage door" data-i18n-aria-label="garageDoor" disabled>
-     <svg viewBox="0 0 240 176" class="door-svg" fill="none" aria-hidden="true">
-      <defs>
-       <clipPath id="doorClip"><rect x="30" y="23" width="180" height="136" rx="3"/></clipPath>
-       <linearGradient id="slatPaint" x2="0" y2="1" gradientUnits="objectBoundingBox">
-        <stop stop-color="#455673"/><stop offset="1" stop-color="#2b384f"/>
-       </linearGradient>
-      </defs>
-      <path d="M22 160V23a8 8 0 0 1 8-8h180a8 8 0 0 1 8 8v137" fill="#090f1d" stroke="#43536e" stroke-width="4"/>
-      <g clip-path="url(#doorClip)">
-       <g id="doorSlats" style="visibility:hidden">
-        <rect x="30" y="23" width="180" height="136" rx="3" fill="url(#slatPaint)"/>
-        <path d="M30 53h180M30 80h180M30 107h180M30 134h180" stroke="#161f30" stroke-width="2"/>
-        <path d="M31 158h178" stroke="#7e90aa" stroke-width="2"/>
-        <rect x="104" y="145" width="32" height="5" rx="2.5" fill="var(--accent)"/>
-       </g>
+<main aria-label="Garage"><div id="doorCard" class="card">
+ <div class="stage">
+  <div class="garage-scene">
+  <span class="wall-tag" role="img" aria-label="путін хуйло"></span>
+  <div id="garageOpening" class="door-aperture">
+   <button id="doorControl" type="button" class="door-control" data-known="false" aria-label="Garage door" aria-describedby="doorState doorPct" disabled></button>
+   <div class="door-opening">
+   <span class="workshop-light" aria-hidden="true"></span>
+   <div id="doorSlats" style="visibility:hidden">
+   <svg viewBox="12 8 96 67.5" preserveAspectRatio="none" class="door-svg" aria-hidden="true">
+    <defs>
+     <linearGradient id="sectionShade" x2="0" y2="100%">
+      <stop stop-color="#313739" stop-opacity=".10"/><stop offset=".09" stop-color="#fff" stop-opacity=".13"/>
+      <stop offset=".25" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#2c3131" stop-opacity=".06"/>
+     </linearGradient>
+     <pattern id="doorSections" x="12" y="8" width="96" height="16.875" patternUnits="userSpaceOnUse">
+      <rect width="96" height="16.875" fill="url(#sectionShade)"/>
+     </pattern>
+     <filter id="graffitiInk" x="-20%" y="-36%" width="140%" height="172%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="2" seed="8" result="grain"/>
+      <feDisplacementMap in="SourceGraphic" in2="grain" scale="1.08" xChannelSelector="R" yChannelSelector="G"/>
+      <feGaussianBlur stdDeviation=".14"/>
+     </filter>
+    </defs>
+     <g class="door-version" transform="translate(14.6 71.6) rotate(-5)" style="mix-blend-mode:multiply">
+      <title id="doorVersion"></title>
+      <g id="doorVersionInk" visibility="hidden" fill="none" stroke="var(--tag)" stroke-linecap="butt" stroke-linejoin="bevel"
+         filter="url(#graffitiInk)" opacity=".91">
+       <g id="doorVersionLetters"></g>
       </g>
-      <path d="M12 161h216" stroke="#657894" stroke-width="3" stroke-linecap="round"/>
-     </svg>
-    </button>
+     </g>
+     <rect x="12" y="8" width="96" height="67.5" fill="url(#doorSections)"/>
+     <path d="M12 25.005h96M12 41.88h96M12 58.755h96" stroke="#4c5354" stroke-opacity=".76" stroke-width=".19"/>
+     <path d="M12 25.255h96M12 42.13h96M12 59.005h96" stroke="#fff" stroke-opacity=".52" stroke-width=".16"/>
+   </svg>
+   </div>
+   <div class="toolbar" role="group" aria-label="Garage controls">
+    <span class="icon" id="wifi" role="img" aria-label="Wi-Fi signal unavailable">
+     <span class="wifi-strength" aria-hidden="true"></span>
+    </span>
+    <button class="icon" id="homekitIcon" type="button" aria-expanded="false" aria-controls="homekitPanel" aria-label="HomeKit"></button>
+    <button class="icon" id="matterIcon" type="button" aria-expanded="false" aria-controls="matterPanel" aria-label="Matter"></button>
+    <button class="icon" id="syslogIcon" type="button" aria-haspopup="dialog" aria-controls="syslogPanel" aria-label="Syslog"></button>
+   </div>
+   <svg viewBox="12 8 96 67.5" preserveAspectRatio="none" class="door-target-svg" aria-hidden="true">
+    <defs>
+     <filter id="pairingLetteringInk" color-interpolation-filters="sRGB">
+      <feColorMatrix type="saturate" values="0"/>
+      <feComponentTransfer>
+       <feFuncR type="table" tableValues=".10 .26 .45 .73"/>
+       <feFuncG type="table" tableValues=".04 .09 .18 .51"/>
+       <feFuncB type="table" tableValues=".19 .41 .65 .89"/>
+      </feComponentTransfer>
+     </filter>
+     <linearGradient id="pairingInk" x1="0" y1="0" x2="0" y2="100%">
+      <stop stop-color="#702057"/>
+      <stop offset=".3" stop-color="#490e5e"/>
+     </linearGradient>
+     <linearGradient id="targetPaint" gradientUnits="userSpaceOnUse" x1="12" x2="108">
+      <stop stop-color="#ffd638"/>
+      <stop offset=".35" stop-color="#ffec73"/>
+      <stop offset=".7" stop-color="#a451ed"/>
+      <stop offset="1" stop-color="#ff66ae"/>
+     </linearGradient>
+    </defs>
+    <g id="doorTarget" visibility="hidden">
+     <g fill="none" stroke-linecap="round">
+      <path d="M12 0q18-.29 33 .05t33-.09T108 0" stroke="#2c1738" stroke-opacity=".45" stroke-width=".93"/>
+      <g filter="url(#graffitiInk)">
+       <path d="M12 0q18-.29 33 .05t33-.09T108 0" stroke="url(#targetPaint)" stroke-width=".82"/>
+       <path d="M13 .62q14 .14 29-.1m6 .06q10 .14 20-.1m7 .12q14-.21 23 .06m3-.08 6 .1" stroke="url(#targetPaint)" stroke-width=".31" opacity=".68"/>
+      </g>
+     </g>
+     <g fill="url(#targetPaint)" opacity=".87">
+      <circle cx="14.2" cy="-1.15" r=".35"/><circle cx="19.7" cy=".91" r=".33"/>
+      <circle cx="28" cy="-1.08" r=".2"/><circle cx="36.3" cy="1.22" r=".36"/>
+      <circle cx="49.2" cy="-.99" r=".22"/><circle cx="55" cy="1.5" r=".28"/>
+      <circle cx="68" cy="-1.18" r=".31"/><circle cx="75.9" cy="1.25" r=".27"/>
+      <circle cx="87" cy="-.97" r=".35"/><circle cx="93.5" cy="1.25" r=".32"/>
+      <circle cx="105.5" cy="-.99" r=".34"/><circle cx="107" cy="1.03" r=".25"/>
+     </g>
+    </g>
+   </svg>
+   <span id="doorTargetLabel" class="door-target-label" aria-hidden="true"></span>
+ <div id="homekitPanel" class="pairing-panel" hidden>
+  <h2 id="homekitTitle" class="popup-title"><span id="homekitTitleText" class="sr-only">HomeKit Setup</span></h2>
+  <p class="sr-only" id="homekit" role="status">Getting ready</p>
+  <div class="qr-mark"><span class="qr-title" aria-hidden="true"></span><div class="qr" id="qr" role="img" aria-label="HomeKit QR code" hidden></div></div>
+  <p id="homekitMessage" class="sr-only" role="status"></p>
+  <div id="homekitActions" role="dialog" aria-labelledby="homekitTitle" class="confirm-actions" hidden>
+   <button id="homekitNope" type="button" class="graffiti-action nope"><span class="sr-only">Nope</span></button>
+   <button id="unpair" type="button" class="graffiti-action yep" disabled><span class="sr-only">Yep</span></button>
+  </div>
+ </div>
+ <div id="matterPanel" class="pairing-panel" hidden>
+  <h2 id="matterTitle" class="popup-title"><span id="matterTitleText" class="sr-only">Matter Setup</span></h2>
+  <p class="sr-only" id="matter" role="status">Getting ready</p>
+  <div class="qr-mark"><span class="qr-title" aria-hidden="true"></span><div class="qr" id="matterQr" role="img" aria-label="Matter QR code" hidden></div></div>
+  <p id="matterMessage" class="sr-only" role="status"></p>
+  <div id="matterActions" role="dialog" aria-labelledby="matterTitle" class="confirm-actions" hidden>
+   <button id="matterNope" type="button" class="graffiti-action nope"><span class="sr-only">Nope</span></button>
+   <button id="matterUnpair" class="graffiti-action yep" type="button" disabled><span class="sr-only">Yep</span></button>
+  </div>
+ </div>
    </div>
   </div>
-  <div class="tools" role="group" aria-label="Status and settings" data-i18n-aria-label="settings">
-   <div class="tool-slot">
-    <button id="doorLight" type="button" class="tool" aria-label="Light" data-i18n-aria-label="light" aria-describedby="lightTip" aria-pressed="false" aria-busy="false" disabled><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M9 18h6m-5 3h4M8 15a7 7 0 1 1 8 0l-1 3H9Z"/></svg></span></button>
-    <span id="lightTip" class="tool-tip" role="tooltip"><span data-i18n="light">Light</span><small id="lightState"></small></span>
-   </div>
-   <div class="tool-slot">
-    <button id="settingWifi" type="button" class="tool" aria-label="Wi-Fi" data-i18n-aria-label="wifi" aria-describedby="wifiTip"><span class="tool-icon" aria-hidden="true"><span id="wifiSignal" class="signal" data-bars="0" hidden><i></i><i></i><i></i><i></i></span><svg id="wifiIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0m-9 3a4.5 4.5 0 0 1 6 0m-3 3h.01"/></svg></span></button>
-    <span id="wifiTip" class="tool-tip" role="tooltip"><span data-i18n="wifi">Wi-Fi</span><small id="wifi"></small><small id="homeAddress"></small></span>
-   </div>
-   <div class="tool-slot">
-    <button id="settingHomekit" type="button" class="tool" aria-label="HomeKit" aria-describedby="homekitTip" aria-haspopup="dialog"><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-8 9 8m-3-2v11H6V9m4 11v-6h4v6"/></svg></span></button>
-    <span id="homekitTip" class="tool-tip" role="tooltip">HomeKit<small id="homekit"></small></span>
-   </div>
-   <div class="tool-slot">
-    <button id="settingMatter" type="button" class="tool" aria-label="Matter" aria-describedby="matterTip" aria-haspopup="dialog"><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v4l-4 3m4-3 4 3"/><circle cx="12" cy="5" r="3"/><circle cx="5.5" cy="17" r="3"/><circle cx="18.5" cy="17" r="3"/></svg></span></button>
-    <span id="matterTip" class="tool-tip" role="tooltip">Matter<small id="matter"></small></span>
-   </div>
-   <div class="tool-slot">
-    <button id="settingSyslog" type="button" class="tool" aria-label="Syslog" aria-describedby="syslogTip" aria-haspopup="dialog"><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/></svg></span></button>
-    <span id="syslogTip" class="tool-tip" role="tooltip">Syslog<small id="syslogSummary"></small></span>
-   </div>
   </div>
- </section>
- <footer class="device-meta">
-  <span id="deviceName">supramatic-hcp-esp32</span>
-  <span id="deviceIpGroup" class="device-meta-group" hidden><span aria-hidden="true">·</span><span id="deviceIp"></span></span>
-  <span id="deviceVersionGroup" class="device-meta-group" hidden>
-   <span aria-hidden="true">·</span><span id="version"></span>
-   <button id="firmwareUpdate" type="button" aria-haspopup="dialog" aria-busy="false" data-i18n-aria-label="firmwareTitle" hidden disabled></button>
-   <span id="firmwareCheckSpinner" class="firmware-check-spinner" aria-hidden="true" hidden></span>
-  </span>
- </footer>
+  <button class="icon" id="lightIcon" type="button" role="switch" aria-label="Garage light" aria-checked="false" aria-busy="false" disabled></button>
+  <div class="sr-only"><p id="doorState">Loading …</p><p id="doorPct">—</p></div>
+ </div>
+ <dialog id="syslogPanel" aria-labelledby="syslogTitle"><div class="dialog-body" tabindex="-1" autofocus>
+  <h2 id="syslogTitle" class="popup-title"><span class="sr-only">Syslog</span></h2>
+  <form id="syslogForm">
+   <input id="syslogEndpoint" class="syslog-endpoint" type="text" maxlength="21" placeholder="192.0.2.12:514" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Syslog IP:Port" disabled>
+   <p id="syslogStatus" class="sr-only" role="status"></p>
+   <p id="syslogMessage" class="sr-only" role="status"></p>
+   <div class="confirm-actions">
+    <button id="syslogCancel" class="graffiti-action nope" type="button"><span class="sr-only">Nope</span></button>
+    <button id="syslogSave" class="graffiti-action yep" type="submit" disabled><span class="sr-only">Yep</span></button>
+   </div>
+  </form>
+ </div></dialog>
+</div>
+ <p id="message" class="sr-only" role="status"></p>
 </main>
-<dialog id="settingsDialog" aria-labelledby="popupTitle">
- <div class="dialog-content">
-  <div class="dialog-heading">
-   <h2 id="popupTitle" tabindex="-1" autofocus></h2>
-   <div id="newCodeSlot" class="tool-slot" hidden>
-    <button id="newCode" class="tool" type="button" aria-label="Renew HomeKit code" data-i18n-aria-label="renewHomekitCode" aria-describedby="newCodeTip" disabled><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v5h-5m4.5 0a8 8 0 1 0 .1 4"/></svg></span></button>
-    <span id="newCodeTip" class="tool-tip" role="tooltip" data-i18n="renewHomekitCode">Renew HomeKit code</span>
-   </div>
-  </div>
-  <div id="homekitPanel" class="dialog-body" hidden>
-   <p id="homekitDetail">—</p>
-   <dl id="homekitInfo" class="status-list" hidden>
-    <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd id="homekitStatus" class="status-dot" data-state="ok">—</dd></div>
-    <div class="status-row"><dt data-i18n="roleLabel">Role</dt><dd data-i18n="garageDoor">Garage door</dd></div>
-    <div class="status-row"><dt data-i18n="controllersLabel">Controllers</dt><dd id="homekitControllers">—</dd></div>
-    <div class="status-row"><dt data-i18n="driveLabel">Drive</dt><dd id="homekitDrive">—</dd></div>
-    <div id="homekitAuthRow" class="status-row" hidden><dt data-i18n="homekitAuthLabel">HomeKit read</dt><dd id="homekitAuth" class="status-dot">—</dd></div>
-    <div id="homekitSerialRow" class="status-row" hidden><dt data-i18n="serialNumber">Serial number</dt><dd id="homekitSerial" class="mono">—</dd></div>
-   </dl>
-   <div id="pairing" class="dialog-body" hidden>
-    <div class="pairing-code">
-     <a id="qrLink" class="qr-link" aria-label="Open in Home app" data-i18n-aria-label="openHomeApp"><div id="qr" class="qr" role="img" aria-label="HomeKit QR code" data-i18n-aria-label="homekitQr"></div></a>
-     <p id="code" aria-label="HomeKit setup code" data-i18n-aria-label="homekitSetupCode">—</p>
-    </div>
-    <dl class="status-list">
-     <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd class="status-dot" data-state="warn" data-i18n="notPaired">Not paired</dd></div>
-     <div class="status-row"><dt data-i18n="roleLabel">Role</dt><dd data-i18n="garageDoor">Garage door</dd></div>
-    </dl>
-    <p class="dialog-hint" data-i18n="homekitQrHint">Scan in the Home app, tap the QR code, or enter the code manually. No time limit.</p>
-    <div class="dialog-actions">
-     <button id="homekitQrClose" type="button" data-i18n="close">Close</button>
-     <button id="homekitCopyCode" class="primary" type="button" disabled data-i18n="copyCode">Copy code</button>
-    </div>
-   </div>
-   <p id="homekitUnpairHint" class="dialog-hint" data-i18n="homekitUnpairHint" hidden>Unpairing removes all HomeKit controllers. Wi-Fi and Matter are preserved.</p>
-   <div id="paired" class="dialog-actions" hidden>
-    <button id="homekitClose" type="button" data-i18n="close">Close</button>
-    <button id="unpair" class="destructive" type="button" disabled data-i18n="unpair">Unpair</button>
-   </div>
-  </div>
-  <div id="matterPanel" class="dialog-body" hidden>
-   <p id="matterDetail">—</p>
-   <dl id="matterInfo" class="status-list" hidden>
-    <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd id="matterStatus" class="status-dot" data-state="ok">—</dd></div>
-    <div class="status-row"><dt data-i18n="endpoint1Label">Endpoint 1</dt><dd id="matterEndpoint1">—</dd></div>
-    <div class="status-row"><dt data-i18n="endpoint2Label">Endpoint 2</dt><dd id="matterEndpoint2">—</dd></div>
-    <div class="status-row"><dt data-i18n="endpoint3Label">Endpoint 3</dt><dd id="matterEndpoint3">—</dd></div>
-    <div id="matterFabricsRow" class="status-row" hidden><dt>Fabrics</dt><dd id="matterFabrics">—</dd></div>
-    <div class="status-row"><dt data-i18n="wifiSetupLabel">Wi-Fi setup</dt><dd data-i18n="matterWifiValue">Configured via Matter</dd></div>
-   </dl>
-   <div id="matterPairing" class="dialog-body" hidden>
-    <div class="pairing-code">
-     <a id="matterQrLink" class="qr-link" aria-label="Open Matter pairing" data-i18n-aria-label="openMatterApp"><div id="matterQr" class="qr" role="img" aria-label="Matter QR code" data-i18n-aria-label="matterQr"></div></a>
-     <p id="matterCode" aria-label="Matter setup code" data-i18n-aria-label="matterSetupCode">—</p>
-    </div>
-    <dl class="status-list">
-     <div class="status-row"><dt data-i18n="statusLabel">Status</dt><dd class="status-dot" data-state="warn" data-i18n="setupInProgress">Setup in progress</dd></div>
-     <div class="status-row"><dt data-i18n="endpointsLabel">Endpoints</dt><dd data-i18n="matterEndpointsValue">Drive light · Garage door · Position</dd></div>
-    </dl>
-    <p class="dialog-hint" data-i18n="matterQrHint">Scan or tap the QR code, or enter the code manually. Window closes after 15 min.</p>
-    <div class="dialog-actions">
-     <button id="matterQrClose" type="button" data-i18n="close">Close</button>
-     <button id="matterCopyCode" class="primary" type="button" disabled data-i18n="copyCode">Copy code</button>
-    </div>
-   </div>
-   <p id="matterUnpairHint" class="dialog-hint" data-i18n="matterUnpairHint" hidden>Unpairing removes all Matter fabrics. Wi-Fi and HomeKit are preserved.</p>
-   <div id="matterPaired" class="dialog-actions" hidden>
-    <button id="matterClose" type="button" data-i18n="close">Close</button>
-    <button id="matterUnpair" class="destructive" type="button" disabled data-i18n="unpair">Unpair</button>
-   </div>
-   <div id="matterClosed" class="dialog-actions" hidden>
-    <button id="matterClosedClose" type="button" data-i18n="close">Close</button>
-    <button id="matterOpen" class="primary" type="button" disabled data-i18n="connectMatter">Connect Matter</button>
-   </div>
-  </div>
-  <div id="syslogPanel" class="dialog-body" hidden>
-   <form id="syslogForm" class="dialog-form" novalidate>
-    <div class="field"><label for="syslogTarget">Server (IP:PORT)</label><input id="syslogTarget" inputmode="url" placeholder="192.0.2.10:514" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="syslogHint" disabled></div>
-    <p id="syslogHint" data-i18n="syslogHint">Leave this field empty to disable Syslog.</p>
-    <div class="dialog-actions">
-     <button id="syslogCancel" type="button" data-i18n="cancel">Cancel</button><button id="syslogSave" class="primary" type="submit" disabled data-i18n="save">Save</button>
-    </div>
-   </form>
-  </div>
-  <div id="namePanel" class="dialog-body" hidden>
-   <form id="doorNameForm" class="dialog-form">
-    <div class="field">
-     <label for="doorNameInput" data-i18n="cardName">Card name</label>
-     <input id="doorNameInput" type="text" maxlength="48" placeholder="Garage door" autocomplete="off">
-    </div>
-    <div class="dialog-actions">
-     <button id="doorNameCancel" type="button" data-i18n="cancel">Cancel</button>
-     <button id="doorNameSave" class="primary" type="submit" data-i18n="save" disabled>Save</button>
-    </div>
-   </form>
-  </div>
- </div>
-</dialog>
-<p id="statusToast" class="status-toast" role="status" aria-atomic="true"></p>
-<dialog id="firmwareDialog" aria-labelledby="firmwareTitle">
- <div class="dialog-content">
-  <h2 id="firmwareTitle"></h2>
-  <div class="dialog-actions">
-   <button id="firmwareClose" type="button" data-i18n="close" autofocus>Close</button>
-   <button id="firmwareInstall" class="primary" type="button" data-i18n="firmwareInstall" disabled hidden>Install</button>
-  </div>
- </div>
-</dialog>
 <script>
 'use strict';
-const preferredLanguages=navigator.languages?.length?navigator.languages:[navigator.language];
-const locale=preferredLanguages.find(value=>/^(de|en)(-|$)/i.test(value))||'en';
-const language=locale.split('-')[0].toLowerCase();
-const languageIndex=language==='de'?1:0;
-const numberFormat=new Intl.NumberFormat(locale);
-const fmtPct=pct=>language==='de'?pct+' %':pct+'%';
-const translations={
- garageDoor:["Garage door", "Garagentor"],
- renameGarage:["Rename garage card", "Garagenkarte umbenennen"],
- cardName:["Card name", "Kartenname"],
- invalidCardName:["The name is too long or contains unsupported characters.", "Der Name ist zu lang oder enthält ungültige Zeichen."],
- cardNameSaveFailed:["Could not save the card name. Check the status.", "Der Kartenname konnte nicht gespeichert werden. Prüfe den Status."],
- settings:["Status and settings", "Status und Einstellungen"],
- light:["Light", "Licht"],
- wifi:["Wi-Fi", "WLAN"],
- renewHomekitCode:["Renew HomeKit code", "HomeKit-Code erneuern"],
- homekitQr:["HomeKit QR code", "HomeKit-QR-Code"],
- homekitSetupCode:["HomeKit setup code", "HomeKit-Setup-Code"],
- matterQr:["Matter QR code", "Matter-QR-Code"],
- matterSetupCode:["Matter setup code", "Matter-Setup-Code"],
- unpair:["Unpair", "Entkoppeln"],
- connectMatter:["Connect Matter", "Matter verbinden"],
- syslogHint:["Leave this field empty to disable Syslog.", "Ein leeres Feld deaktiviert Syslog."],
- cancel:["Cancel", "Abbrechen"],
- save:["Save", "Speichern"],
- unavailable:["Not available", "Nicht verfügbar"],
- close:["Close", "Schließen"],
- timeout:["Request timed out. Checking the connection again.", "Zeitüberschreitung. Verbindung wird erneut geprüft."],
- invalidResponse:["Invalid response. Checking the connection again.", "Ungültige Antwort. Verbindung wird erneut geprüft."],
- connectionLost:["Connection lost. Checking again.", "Verbindung verloren. Sie wird erneut geprüft."],
- requestFailed:["Action failed.", "Aktion fehlgeschlagen."],
- driveFault:["Drive fault", "Antriebsfehler"],
- doorUnavailable:["Door unavailable", "Tor nicht verfügbar"],
- commandAwaitingFeedback:["Command accepted. Awaiting feedback.", "Auftrag angenommen. Rückmeldung offen."],
- commandFeedbackMissing:["No matching feedback for the command.", "Keine passende Rückmeldung zum Auftrag."],
- commandAwaitingBus:["Command accepted. Awaiting HCP bus processing.", "Auftrag angenommen. Busverarbeitung offen."],
- commandStaged:["Queued for the HCP bus. Awaiting feedback.", "Für den HCP-Bus eingeplant. Rückmeldung offen."],
- openingObserved:["Opening movement observed.", "Öffnungsbewegung beobachtet."],
- closingObserved:["Closing movement observed.", "Schließbewegung beobachtet."],
- openObserved:["Door reported open.", "Tor als offen gemeldet."],
- closedObserved:["Door reported closed.", "Tor als geschlossen gemeldet."],
- stopObserved:["Stop observed.", "Stillstand beobachtet."],
- targetLabel:["Target", "Ziel"],
- commandExpired:["Command expired. Execution unconfirmed.", "Auftrag abgelaufen. Ausführung nicht bestätigt."],
- hcpRejected:["The HCP adapter rejected the command.", "Auftrag vom HCP-Adapter abgelehnt."],
- commandUnconfirmed:["Execution unconfirmed.", "Ausführung nicht bestätigt."],
- stopDoor:["Stop garage door", "Garagentor anhalten"],
- closeDoor:["Close garage door", "Garagentor schließen"],
- openDoor:["Open garage door", "Garagentor öffnen"],
- turningOn:["Turning on", "Wird eingeschaltet"],
- turningOff:["Turning off", "Wird ausgeschaltet"],
- on:["On", "An"],
- off:["Off", "Aus"],
- testing:["Testing", "Wird getestet"],
- connected:["Connected", "Verbunden"],
- disconnected:["Disconnected", "Getrennt"],
- storageError:["Storage error", "Speicherfehler"],
- gettingReady:["Getting ready", "Wird vorbereitet"],
- paired:["Paired", "Gekoppelt"],
- notPaired:["Not paired", "Nicht gekoppelt"],
- disabled:["Disabled", "Deaktiviert"],
- setupInProgress:["Setup in progress", "Einrichtung läuft"],
- notConnected:["Not connected", "Nicht verbunden"],
- setupError:["Setup error", "Einrichtungsfehler"],
- unreachable:["Cannot reach device", "Nicht erreichbar"],
- controllerCountOne:["{count} controller", "{count} Controller"],
- controllerCountMany:["{count} controllers", "{count} Controller"],
- driveLightConnected:["Drive light connected", "Antriebsbeleuchtung verbunden"],
- statusLabel:["Status", "Status"],
- roleLabel:["Role", "Funktion"],
- openHomeApp:["Open in Home app", "In Home-App öffnen"],
- openMatterApp:["Open Matter pairing", "Matter-Einrichtung öffnen"],
- copyCode:["Copy code", "Code kopieren"],
- codeCopied:["Setup code copied.", "Setup-Code kopiert."],
- codeCopyFailed:["Could not copy the setup code.", "Der Setup-Code konnte nicht kopiert werden."],
- homekitQrHint:["Scan in the Home app, tap the QR code, or enter the code manually. No time limit.", "In der Home-App scannen, QR-Code antippen oder Code eingeben. Kein Zeitlimit."],
- endpointsLabel:["Endpoints", "Endpunkte"],
- matterEndpointsValue:["Drive light · Garage door · Position", "Antriebslicht · Garagentor · Position"],
- matterQrHint:["Scan or tap the QR code, or enter the code manually. Window closes after 15 min.", "QR-Code scannen oder antippen, oder Code eingeben. Fenster schließt nach 15 Min."],
- controllersLabel:["Controllers", "Controller"],
- driveLabel:["Drive", "Antrieb"],
- homekitAuthLabel:["HomeKit read", "HomeKit-Abruf"],
- homekitAuthActive:["Active (authenticated)", "Aktiv (authentifiziert)"],
- homekitAuthPending:["Waiting for Home hub", "Wartet auf Abruf"],
- serialNumber:["Serial number", "Seriennummer"],
- homekitUnpairHint:["Unpairing removes all HomeKit controllers. Wi-Fi and Matter are preserved.", "Entkoppeln entfernt alle HomeKit-Controller. WLAN und Matter bleiben erhalten."],
- endpoint1Label:["Endpoint 1", "Endpunkt 1"],
- endpoint2Label:["Endpoint 2", "Endpunkt 2"],
- endpoint3Label:["Endpoint 3", "Endpunkt 3"],
- driveLight:["Drive light", "Antriebslicht"],
- doorPositionLabel:["Door position", "Torposition"],
- fabricCount:["{count} paired", "{count} gekoppelt"],
- wifiSetupLabel:["Wi-Fi setup", "WLAN-Setup"],
- matterWifiValue:["Configured via Matter", "Über Matter eingerichtet"],
- matterUnpairHint:["Unpairing removes all Matter fabrics. Wi-Fi and HomeKit are preserved.", "Entkoppeln trennt alle Matter-Fabrics. WLAN und HomeKit bleiben erhalten."],
- doorClosed:["Closed", "Geschlossen"],
- doorOpening:["Opening", "Öffnet"],
- doorOpen:["Open", "Offen"],
- doorClosing:["Closing", "Schließt"],
- doorStopped:["Stopped", "Gestoppt"],
- doorHalfOpen:["Partially open", "Teilweise offen"],
- doorVent:["Ventilation", "Lüftung"],
- doorMoving:["Moving", "Fährt"],
- invalidStatus:["Invalid device status.", "Ungültiger Status."],
- sessionNotReady:["Session is not ready yet.", "Sitzung noch nicht bereit."],
- invalidHomekitStatus:["Invalid HomeKit status.", "Ungültiger HomeKit-Status."],
- sessionRecheck:["Checking the session again. Try again once it is ready.", "Sitzung wird erneut geprüft. Danach erneut versuchen."],
- statusChanged:["The status changed. Check it again.", "Der Status hat sich geändert. Bitte erneut prüfen."],
- actionUnconfirmed:["No confirmation received. The action will not repeat automatically. {reason}", "Keine Bestätigung erhalten. Die Aktion wird nicht automatisch wiederholt. {reason}"],
- ready:["Ready", "Bereit"],
- invalidSyslogStatus:["Invalid Syslog status.", "Ungültiger Syslog-Status."],
- waitingForWifi:["Waiting for Wi-Fi", "Wartet auf WLAN"],
- udpReady:["UDP ready", "UDP bereit"],
- udpActive:["UDP active", "UDP aktiv"],
- sendError:["Send error", "Sendefehler"],
- saveFailed:["Could not save the configuration.", "Speichern fehlgeschlagen."],
- syslogAddressHint:["Enter an IPv4 address with an optional UDP port.", "Server als IPv4-Adresse mit optionalem UDP-Port eingeben."],
- invalidIpv4:["Enter a valid IPv4 address.", "Gültige IPv4-Adresse eingeben."],
- invalidUdpPort:["The UDP port must be between 1 and 65535.", "UDP-Port muss zwischen 1 und 65535 liegen."],
- invalidSession:["Session is invalid. Refresh the page and try again.", "Sitzung ungültig. Lade die Seite neu und versuche es erneut."],
- homekitStorageNotReady:["HomeKit storage is not ready.", "Der HomeKit-Speicher ist noch nicht bereit."],
- alreadyPaired:["Already paired.", "Bereits gekoppelt."],
- commissioningClosed:["The commissioning window is closed.", "Das Einrichtungsfenster ist geschlossen."],
- matterCodesUnavailable:["Matter codes are unavailable.", "Matter-Codes sind nicht verfügbar."],
- deviceStatusUnavailable:["Device status is unavailable.", "Der Gerätestatus ist nicht verfügbar."],
- statusTooLarge:["The device could not provide its status.", "Das Gerät konnte seinen Status nicht bereitstellen."],
- homeNetworkRequired:["Connect to the device's local network.", "Verbinde dich mit dem lokalen Netzwerk des Geräts."],
- invalidRequest:["Invalid request.", "Ungültige Anfrage."],
- syslogBusy:["Syslog is busy. Try again.", "Syslog ist beschäftigt. Erneut versuchen."],
- storageUnchanged:["Storage is unavailable. Settings were preserved.", "Speicher nicht verfügbar. Die Einstellungen wurden beibehalten."],
- notFound:["The requested function is unavailable.", "Die angefragte Funktion ist nicht verfügbar."],
- storageUnavailable:["Storage is unavailable.", "Der Speicher ist nicht verfügbar."],
- invalidOrigin:["Open the device page directly and try again.", "Öffne die Geräteseite direkt und versuche es erneut."],
- commandRejected:["Command rejected.", "Befehl abgelehnt."],
- unknownCommand:["Unknown command.", "Unbekannter Befehl."],
- invalidPosition:["Invalid target position.", "Ungültige Zielposition."],
- confirmationRequired:["Confirm the action and try again.", "Bestätige die Aktion und versuche es erneut."],
- invalidSyslogTarget:["Enter a valid IPv4 address and UDP port from 1 to 65535.", "Gib eine gültige IPv4-Adresse und einen UDP-Port von 1 bis 65535 ein."],
- managementBusy:["Device is busy. Try again.", "Gerät ist beschäftigt. Erneut versuchen."],
- outcomeUnknown:["Outcome unknown. Refresh the status before trying again.", "Ergebnis unbekannt. Prüfe den Status, bevor du es erneut versuchst."],
- outOfMemory:["The device has insufficient memory.", "Das Gerät hat zu wenig freien Speicher."],
- updateInProgress:["A firmware update is in progress.", "Ein Firmware-Update läuft."],
- sessionExpired:["The session expired. Refresh the page and try again.", "Die Sitzung ist abgelaufen. Lade die Seite neu und versuche es erneut."],
- homekitNotReady:["HomeKit is not ready.", "HomeKit ist noch nicht bereit."],
- syslogSaveFailed:["Could not save the Syslog settings. Refresh the status.", "Die Syslog-Einstellungen konnten nicht gespeichert werden. Prüfe den Status."],
- notPairedError:["No pairing found.", "Keine Kopplung gefunden."],
- unpairSaveFailed:["Could not save the unpairing.", "Die Entkopplung konnte nicht gespeichert werden."],
- matterUnpairFailed:["Could not unpair Matter.", "Matter konnte nicht entkoppelt werden."],
- matterOpenFailed:["Could not open Matter commissioning.", "Die Matter-Einrichtung konnte nicht gestartet werden."],
- codeStoreFailed:["Could not store the new code.", "Der neue Code konnte nicht gespeichert werden."],
- firmwareTitle:["Firmware updates", "Firmware-Updates"],
- firmwareVersionUpdates:["Firmware {version}, check for updates", "Firmware {version}, nach Updates suchen"],
- firmwarePreparing:["Preparing firmware installation…", "Firmware-Installation wird vorbereitet …"],
- firmwareCurrent:["Firmware is up to date.", "Die Firmware ist aktuell."],
- firmwareOfferVersion:["Version {version}", "Version {version}"],
- firmwareInstall:["Install", "Installieren"],
- firmwareStationary:["Installation requires fresh feedback from a stationary door.", "Für die Installation braucht das Gerät eine aktuelle Rückmeldung vom stillstehenden Tor."],
- firmwareRestart:["Restarting and checking the HCP bus…", "Neustart und Prüfung des HCP-Busses …"],
- firmwareScratch:["Checking the flash test area…", "Der Flash-Testbereich wird geprüft …"],
- firmwareDownload:["Downloading and verifying firmware…", "Die Firmware wird geladen und geprüft …"],
- firmwareDownloadProgress:["Downloading firmware… {percent}%", "Firmware wird geladen … {percent} %"],
- firmwareVerify:["Verifying firmware…", "Firmware wird geprüft …"],
- firmwareProbation:["Waiting for firmware confirmation…", "Die Firmware-Bestätigung steht aus …"],
- firmwareInstalled:["Version {version} installed.", "Version {version} wurde installiert."],
- firmwareRestored:["The previous firmware is active. Check MCP or Syslog diagnostics before trying again.", "Die bisherige Firmware ist aktiv. Prüfe vor einem neuen Versuch die Diagnose über MCP oder Syslog."],
- firmwareUnknown:["Installation status is unknown. Check the device status.", "Der Installationsstatus ist unklar. Prüfe den Gerätestatus."],
- firmwareNotRecorded:["The device recorded no installation. Open Firmware updates again to check.", "Das Gerät hat keine Installation erfasst. Öffne die Firmware-Updates erneut."],
- firmwareUnknownPreparation:["Preparation is unconfirmed. Check the device status.", "Die Vorbereitung ist unbestätigt. Prüfe den Gerätestatus."],
- firmwarePreparationFailed:["Update preparation failed. Check MCP or Syslog diagnostics.", "Die Update-Vorbereitung ist fehlgeschlagen. Prüfe die Diagnose über MCP oder Syslog."],
- firmwareSessionChanged:["The device session changed. Open Firmware updates again to check.", "Die Gerätesitzung hat sich geändert. Öffne die Firmware-Updates erneut."],
- firmwareChanged:["The available release changed. Check again before installing.", "Das verfügbare Release hat sich geändert. Prüfe vor der Installation erneut."],
- firmwareOfferExpired:["The update offer expired. Open Firmware updates again to check.", "Das Update-Angebot ist abgelaufen. Öffne die Firmware-Updates erneut."],
- firmwareClock:["The device clock is not ready.", "Die Gerätezeit ist noch nicht verfügbar."],
- firmwareUnavailable:["The release service is unavailable.", "Der Release-Dienst ist nicht erreichbar."],
- firmwareInvalid:["The device could not verify the release.", "Das Gerät konnte das Release nicht verifizieren."],
- firmwareBlocked:["The device blocked the update. Check MCP or Syslog diagnostics.", "Das Gerät hat das Update gesperrt. Prüfe die Diagnose über MCP oder Syslog."],
- firmwareInsufficientMemory:["Not enough memory for the firmware update.", "Zu wenig freier Speicher für das Firmware-Update."],
- firmwareDownloadFailed:["The firmware download failed.", "Der Firmware-Download ist fehlgeschlagen."],
- firmwareInstallRejected:["The device rejected the installation. Check MCP or Syslog diagnostics.", "Das Gerät hat die Installation abgelehnt. Prüfe die Diagnose über MCP oder Syslog."]
-};
-function t(key,values){
- const translated=translations[key][languageIndex];
- return values?translated.replace(/\{(\w+)\}/g,(_,name)=>values[name]):translated;
-}
-document.documentElement.lang=language;
-for(const label of document.querySelectorAll('[data-i18n]'))label.textContent=t(label.dataset.i18n);
-for(const label of document.querySelectorAll('[data-i18n-aria-label]'))
- label.setAttribute('aria-label',t(label.dataset.i18nAriaLabel));
-document.getElementById('doorNameInput').setAttribute('placeholder',t('garageDoor'));
-
-const deviceErrors={
- "Invalid session token":"invalidSession",
- "HomeKit storage is not ready":"homekitStorageNotReady",
- "Already paired":"alreadyPaired",
- "Commissioning window is closed":"commissioningClosed",
- "Matter codes unavailable":"matterCodesUnavailable",
- "Device status unavailable":"deviceStatusUnavailable",
- "Status response exceeds buffer":"statusTooLarge",
- "Home-network access required":"homeNetworkRequired",
- "GET requires an empty body":"invalidRequest",
- "Syslog status busy":"syslogBusy",
- "Storage unavailable; no configuration was erased":"storageUnchanged",
- "Not found":"notFound",
- "Method not allowed":"invalidRequest",
- "Storage unavailable":"storageUnavailable",
- "Cross-origin request rejected":"invalidOrigin",
- "Command rejected":"commandRejected",
- "Unknown command":"unknownCommand",
- "Invalid position":"invalidPosition",
- "Expected URL-encoded form":"invalidRequest",
- "Invalid body length":"invalidRequest",
- "Invalid form":"invalidRequest",
- "Explicit confirmation required":"confirmationRequired",
- "Unexpected fields":"invalidRequest",
- "Expected IPv4 server and UDP port 1-65535":"invalidSyslogTarget",
- "Management busy":"managementBusy",
- "Outcome unknown; refresh status before retrying":"outcomeUnknown",
- "Out of memory":"outOfMemory",
- "Request failed":"requestFailed",
- "Firmware update in progress":"updateInProgress",
- "Home-network session expired":"sessionExpired",
- "HomeKit is not ready":"homekitNotReady",
- "Invalid Syslog target":"invalidSyslogTarget",
- "Syslog persistence failed; refresh status":"syslogSaveFailed",
- "Invalid garage card name":"invalidCardName",
- "Garage card name persistence failed; refresh status":"cardNameSaveFailed",
- "Not paired":"notPairedError",
- "Unpair persistence failed":"unpairSaveFailed",
- "Matter unpair failed":"matterUnpairFailed",
- "Matter open failed":"matterOpenFailed",
- "Code could not be stored":"codeStoreFailed",
- "Verifier persistence failed":"codeStoreFailed",
- "Code activation could not be stored":"codeStoreFailed"
-};
-class UiRequestError extends Error{
- constructor(key,status){
-  super(t(key));
-  this.key=key;
-  this.status=status;
- }
-}
-const errorMessage=error=>error instanceof UiRequestError?error.message:t('requestFailed');
-
-let state=null, statusAt=null, token='', busy=false, reading=null, pair=null, matterPair=null;
-let noticeTimer, notice='', connectionStatus='', doorStatus='', firmwareActivity='';
-let syslogIssue='';
-let doorReceiptWatch=null, motionTimer=null, pendingPositionTarget=null;
-let firmwareOffer=null, firmwareOfferExpires=0, firmwareAttempt=null, firmwareRunning=false;
+// API acknowledgements are not drive feedback. Never replay a POST after a lost response.
+let token='',busy=false,reading=null,state=null,statusAt=null,pair=null,matterPair=null,connectionError='';
+let drag=null,suppressClick=false;
+let motionRequest=null,motionTimer=null,commandError='',errorTimer=null;
+let lightRequest=null,lightTimer=null;
+const lightDebounceMs=250,lightConfirmationMs=6000;
+let doorReadTimer=null;
+let doorPlayback=null,doorFrame=0,paintedPosition=null;
+const reducedDoorMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
 const el=id=>document.getElementById(id);
-function update(id,key,value){
- const element=el(id);
- if(element[key]!==value)element[key]=value;
+function message(text,id='message'){
+ if(id!=='message'){el(id).textContent=text;return;}
+ clearTimeout(errorTimer);
+ commandError=text;
+ if(text)errorTimer=setTimeout(()=>{commandError='';renderDoorFeedback();},6000);
+ renderDoorFeedback();
 }
-const text=(id,value)=>update(id,'textContent',String(value));
-function attribute(id,name,value){
- const element=el(id);
- if(value===null){if(element.hasAttribute(name))element.removeAttribute(name);}
- else if(element.getAttribute(name)!==value)element.setAttribute(name,value);
-}
-function renderNotice(){
- const firmware=el('firmwareDialog'), settings=el('settingsDialog');
- const host=firmware.open?firmware:settings.open?settings:document.body;
- const toast=el('statusToast');
- if(toast.parentElement!==host)host.append(toast);
- const offerBlocked=firmware.open&&firmwareOffer&&!firmwareStationary(state);
- const panelStatus=offerBlocked?t('firmwareStationary'):syslogOpen()?syslogIssue:'';
- const dragStatus=drag?.moved&&drag.canDrag&&drag.targetPct!==null?fmtPct(drag.targetPct):'';
- const value=firmwareActivity||dragStatus||notice||panelStatus||connectionStatus||doorStatus;
- text('statusToast',value);
- attribute('statusToast','data-visible',value?'true':null);
-}
-function notify(value){
- clearTimeout(noticeTimer);
- notice=value;
- renderNotice();
- if(value)noticeTimer=setTimeout(()=>{notice='';renderNotice();},3000);
-}
-const visualViewport=window.visualViewport;
-if(visualViewport){
- const updateNoticeInset=()=>{
-  const inset=Math.max(0,window.innerHeight-visualViewport.height-visualViewport.offsetTop);
-  el('statusToast').style.setProperty('--notice-inset',inset+'px');
- };
- visualViewport.addEventListener('resize',updateNoticeInset);
- visualViewport.addEventListener('scroll',updateNoticeInset);
- updateNoticeInset();
-}
-async function api(path,options={},timeout=10000,expectedStatus){
+async function api(path,options={},timeout=10000){
  const controller=new AbortController();
  let timer;
  const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{
-  controller.abort();reject(new UiRequestError('timeout'));
+  controller.abort();reject(Error('Request timed out. Rechecking the connection.'));
  },timeout);});
  try{return await Promise.race([(async()=>{
-  let response;
-  try{response=await fetch(path,{cache:'no-store',...options,signal:controller.signal});}
-  catch{throw new UiRequestError('connectionLost');}
-  let data;try{data=await response.json();}catch{throw new UiRequestError('invalidResponse');}
-  if(!response.ok){
-    if(path.startsWith(firmwareFeed+'/')&&typeof data?.reason==='string')
-     throw new UiRequestError(firmwareError(data.reason),response.status);
-   const wireMessage=data?.message;
-   const key=typeof wireMessage==='string'&&Object.hasOwn(deviceErrors,wireMessage)?deviceErrors[wireMessage]:'requestFailed';
-   throw new UiRequestError(key,response.status);
-  }
-   if(expectedStatus!==undefined&&response.status!==expectedStatus)
-    throw new UiRequestError('invalidResponse');
+  const response=await fetch(path,{cache:'no-store',...options,signal:controller.signal});
+  let data;try{data=await response.json();}catch{throw Error('Invalid response. Rechecking the connection.');}
+  if(!response.ok){const error=Error(data.message||'Action failed.');error.status=response.status;throw error;}
   return data;
  })(),deadline]);}finally{clearTimeout(timer);}
 }
-const statusFresh=()=>!document.hidden&&statusAt!==null&&performance.now()-statusAt<6000;
-let lightDebounce=null, lightRequest=null, lightTimer=null, lightWatchUntil=0, lightWatchRevision=0n;
-const lightRevision=value=>typeof value==='string'&&/^\d{1,20}$/.test(value)?BigInt(value):0n;
-function cancelLightWatch(){
- clearTimeout(lightDebounce?.timer);clearTimeout(lightTimer);
- lightDebounce=null;lightTimer=null;lightRequest=null;lightWatchUntil=0;
-}
-function observeLight(door){
- const seen=lightRevision(door?.light_revision);
- const now=Date.now();
- if(lightRequest&&(now>=lightRequest.deadline||
-    (lightRequest.revision===null?seen>lightRequest.before:seen>=lightRequest.revision)))lightRequest=null;
- if(door?.light_pending&&seen!==lightWatchRevision){
-  lightWatchRevision=seen;lightWatchUntil=now+3500;
- }
-}
-function scheduleLightRead(){
- if(document.hidden||lightTimer!==null||Date.now()>=lightWatchUntil||
-    (!lightRequest&&!state?.door?.light_pending))return;
- lightTimer=setTimeout(()=>{lightTimer=null;refresh();},300);
-}
 const doorStates=new Set(['closed','opening','open','closing','stopped','half_open','vent','moving_to_half','moving_to_vent']);
-const moving=door=>['opening','closing','moving_to_half','moving_to_vent'].includes(door.state);
-function freshBusFeedback(){
+const moving=door=>['opening','closing','moving_to_half','moving_to_vent'].includes(door?.state);
+const position=door=>Number.isInteger(door?.position_200)&&door.position_200>=0&&door.position_200<=200
+ ? Math.round(door.position_200/2):null;
+const reportedPosition=door=>position(door)===null?'':String(door.position_200/2)+' %';
+const statusFresh=()=>!document.hidden&&statusAt!==null&&performance.now()-statusAt<6000;
+const freshBusFeedback=()=>{
  const door=state?.door;
- return statusFresh()&&state.bus_seen&&Number.isFinite(door?.age_ms)&&door.age_ms>=0&&door.age_ms<=2000?door:null;
-}
-function freshDoor(){
+ return statusFresh()&&state?.bus_seen&&!connectionError&&Number.isFinite(door?.age_ms)&&door.age_ms>=0&&door.age_ms<=2000?door:null;
+};
+const currentDoor=()=>{
  const door=freshBusFeedback();
  return door&&doorStates.has(door.state)&&typeof door.error==='boolean'?door:null;
+};
+const motionReady=door=>!!(door&&!door.error);
+const doorAvailable=()=>!!(motionReady(currentDoor())&&!busy&&token);
+const canDrag=()=>doorAvailable()&&!moving(currentDoor())&&position(currentDoor())!==null;
+const doorCommand=door=>moving(door)?'stop':door.state==='open'?'close':'open';
+const commandNames={open:'Open',close:'Close',stop:'Stop'};
+const travelNames={opening:'Opening …',closing:'Closing …',moving_to_half:'Moving to half open …',moving_to_vent:'Moving to vent position …'};
+const doorViewHeight=67.5;
+// The open limit leaves the lowest 15% of the door in view.
+const doorTravel=.85;
+const doorPollMs=200, doorPlaybackDelayMs=320;
+function renderTarget(target, percentage){
+ const line=el('doorTarget');
+ line.setAttribute('visibility',target==null?'hidden':'visible');
+ el('doorTargetLabel').textContent=target!=null&&percentage!=null?percentage+' %':'';
+ if(target==null)return;
+ // Leave room for the label near the closed end stop.
+ const edge=Math.min(74,75.5-doorViewHeight*doorTravel*target/100);
+ line.setAttribute('transform','translate(0 '+edge+')');
+ el('doorTargetLabel').style.setProperty('--target-edge',((edge-8)/doorViewHeight*100)+'%');
 }
-function position(door){
- if(Number.isFinite(door?.position_200)&&door.position_200>=0&&door.position_200<=200)return door.position_200/2;
- return door?.state==='closed'?0:door?.state==='open'?100:null;
+function renderDoorFeedback(){
+ const door=currentDoor();
+ const fault=connectionError||(door?.error?'Garage drive error':state?.storage_error?'Storage error'
+  :state?.door&&(!door||door.state==='unknown')?'No door feedback':'');
+ const error=fault||commandError;
+ const travel=travelNames[door?.state]||'';
+ const request=motionRequest;
+ const reportedTarget=Number.isInteger(door?.target_position_200)&&door.target_position_200>=0&&door.target_position_200<=200
+  ? Math.round(door.target_position_200/2):null;
+ const target=drag?.active?drag.target:(request?.target??reportedTarget);
+ renderTarget(error||position(door)===null?null:drag?.active?drag.preview:target,drag?.active?drag.target:null);
+ const text=error||(target!=null?'Target '+target+' %'+(!drag?.active&&travel?' · '+travel:'')
+  :request?.command==='stop'?'Stopping …':travel||(request?commandNames[request.command]+' …':''));
+ const announcement=drag?.active&&!error?'':text;
+ if(el('message').textContent!==announcement)el('message').textContent=announcement;
 }
-function commandAllowed(door,command){
- if(!door||door.error)return false;
- if(command==='stop')return moving(door);
- if(command==='open')return door.state!=='open'&&(door.state!=='opening'||Number.isFinite(door.target_position_200));
- if(command==='close')return door.state!=='closed'&&(door.state!=='closing'||Number.isFinite(door.target_position_200));
- if(command==='position')return position(door)!==null;
- return false;
+function clearMotionRequest(){
+ clearTimeout(motionTimer);
+ motionRequest=null;
 }
-let lastTravel=null;
-function rememberTravel(previous,door){
- if(!door||door.error||door.state==='closed'||door.state==='open')lastTravel=null;
- else if(door.state==='opening')lastTravel='open';
- else if(door.state==='closing')lastTravel='close';
- else if(moving(door)){
-  const from=position(previous),to=position(door);
-  if(from!==null&&to!==null&&from!==to)lastTravel=to>from?'open':'close';
- }
+function expireMotionRequest(ms){
+ clearTimeout(motionTimer);
+ motionTimer=setTimeout(()=>{clearMotionRequest();renderDoorFeedback();},ms);
 }
-function tapCommand(door){
- if(!door)return null;
- if(moving(door))return 'stop';
- if(door.state==='open')return 'close';
- if(door.state==='closed')return 'open';
- return lastTravel==='open'?'close':'open';
-}
-
-let drag=null;
-const art=el('doorArt');
-const doorViewHeight=176, doorTravel=120;
-const grabAllowed=door=>!!door&&!door.error&&position(door)!==null;
-const snapDragPercent=pct=>{const rounded=Math.round(pct);return rounded<=3?0:rounded>=97?100:rounded;};
-function paintDoor(door){
- const observed=position(door);
- const lift=drag?.preview??observed;
- const slats=el('doorSlats').style;
- const visibility=lift===null?'hidden':'visible';
- if(slats.visibility!==visibility)slats.visibility=visibility;
- const offset=-(lift??0)*doorTravel/100+'px';
- if(slats.getPropertyValue('--lift')!==offset)slats.setProperty('--lift',offset);
-}
-function cancelDrag(){
- if(!drag)return;
- const pointer=drag.pointer;
- drag=null;
- attribute('doorArt','data-dragging',null);
- if(art.hasPointerCapture(pointer))art.releasePointerCapture(pointer);
- renderDoor();
-}
-function travelMessage(door){
- if(!door||door.error)return '';
- const cur=position(door);
- const curPct=cur!==null?Math.round(cur):null;
- const watch=doorReceiptWatch;
- const now=performance.now();
- const watchTarget=watch?.command==='position'&&token===watch.session&&watch.targetPct!=null&&
-  now<watch.showUntil&&((!watch.matched&&now<watch.waitUntil)||
-  (watch.receipt?.revision===watch.revision&&
-   ['planning','staged','direction_observed'].includes(watch.receipt.state)))?watch.targetPct:null;
- const target=Number.isFinite(door.target_position_200)?Math.round(door.target_position_200/2):
-  (watchTarget??pendingPositionTarget);
- if(target!==null){
-  const head=door.state==='opening'||door.state==='closing'?
-   doorStateLabel(door.state)+' → '+fmtPct(target):t('targetLabel')+' '+fmtPct(target);
-  return curPct!==null?head+' · '+fmtPct(curPct):head;
- }
- if(moving(door)){
-  const head=doorStateLabel(door.state);
-  return curPct!==null?head+' · '+fmtPct(curPct):head;
- }
- return '';
-}
-function renderDoorMessage(door){
- doorStatus=door?.error?t('driveFault'):state&&!door?t('doorUnavailable'):
-  (receiptMessage(door)||travelMessage(door));
- renderNotice();
-}
-function receiptMessage(door){
- const watch=doorReceiptWatch;
- const now=performance.now();
- if(!door||!watch||token!==watch.session||now>=watch.showUntil)return '';
- const receipt=watch.receipt;
- if(receipt?.revision!==watch.revision||receipt.command!==watch.command){
-  if(watch.matched)return '';
-  if(watch.command==='position'&&now<watch.waitUntil)return '';
-  if(watch.command==='position'&&!watch.terminalShown){
-   watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
+function updateMotionRequest(door){
+ const request=motionRequest;
+ if(!request)return;
+ if(!motionReady(door)||(request.target!==null&&position(door)===null)){clearMotionRequest();return;}
+ if(request.awaiting)return;
+ if(request.command==='stop'){
+  if(!moving(door))clearMotionRequest();
+ }else if(moving(door)){
+  if(request.target===null||door.state!==request.direction)clearMotionRequest();
+  else if(!request.seen){
+   request.seen=true;
+   expireMotionRequest(60000);
   }
-  return now<watch.waitUntil?t('commandAwaitingFeedback'):t('commandFeedbackMissing');
- }
- watch.matched=true;
- switch(receipt.state){
-  case 'planning':return watch.command==='position'?'':t('commandAwaitingBus');
-  case 'staged':return watch.command==='position'?'':t('commandStaged');
-  case 'direction_observed':
-   if(watch.command==='position')return '';
-   if((watch.command==='open'||watch.command==='close')&&position(door)!==null)return '';
-   return watch.command==='open'?t('openingObserved'):watch.command==='close'?t('closingObserved'):'';
-  case 'target_observed':
-   if(watch.command==='position')return '';
-   return watch.command==='open'?t('openObserved'):watch.command==='close'?t('closedObserved'):t('stopObserved');
-  case 'expired':
-   if(watch.command==='position'&&!watch.terminalShown){
-    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
-   }
-   return t('commandExpired');
-  case 'rejected':
-   if(watch.command==='position'&&!watch.terminalShown){
-    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
-   }
-   return t('hcpRejected');
-  case 'unknown':
-   if(watch.command==='position'&&!watch.terminalShown){
-    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
-   }
-   return t('commandUnconfirmed');
-  default:return '';
+ }else if(request.seen||
+  (request.target===0||request.command==='close')&&door.state==='closed'||
+  (request.target===100||request.command==='open')&&door.state==='open'||
+  request.target>0&&request.target<100&&position(door)===request.target){
+  clearMotionRequest();
  }
 }
-function renderDoor(){
- const door=freshDoor();
- const blocked=busy||!token||!door||door.error;
- const grabbable=!blocked&&grabAllowed(door);
- if(drag&&(blocked||position(door)===null)){
-  cancelDrag();
+function paintDoorPosition(raw){
+ if(paintedPosition===raw)return;
+ const panel=el('doorSlats');
+ panel.style.visibility=raw===null?'hidden':'visible';
+ const lift=(raw??0)/2*doorTravel;
+ panel.style.transform='translate3d(0,-'+lift+'%,0)';
+ el('garageOpening').style.setProperty('--door-lift',lift+'cqh');
+ paintedPosition=raw;
+}
+function clearDoorPlayback(raw){
+ cancelAnimationFrame(doorFrame);
+ doorFrame=0;
+ doorPlayback=null;
+ paintDoorPosition(raw);
+}
+function advanceDoorPlayback(now){
+ doorFrame=0;
+ const {samples,moving:inMotion}=doorPlayback;
+ const playbackTime=now-doorPlaybackDelayMs;
+ while(samples.length>1&&samples[1].at<=playbackTime)samples.shift();
+ const [previous,next]=samples;
+ if(!next){
+  paintDoorPosition(previous.raw);
+  if(!inMotion)doorPlayback=null;
   return;
  }
- attribute('doorArt','data-grabbable',grabbable?'':null);
- const command=door?.error?null:tapCommand(door);
- attribute('doorArt','aria-label',command==='stop'?t('stopDoor'):command==='close'?t('closeDoor'):
-  command==='open'?t('openDoor'):t('garageDoor'));
- update('doorArt','disabled',blocked);
- renderDoorMessage(door);
+ const progress=Math.max(0,(playbackTime-previous.at)/(next.at-previous.at));
+ const fraction=next.easeStop?progress*(1.5-.5*progress*progress):progress;
+ paintDoorPosition(previous.raw+(next.raw-previous.raw)*fraction);
+ doorFrame=requestAnimationFrame(advanceDoorPlayback);
+}
+function recordDoorPosition(door){
+ const raw=position(door)===null?null:door.position_200;
+ if(raw===null||document.hidden||reducedDoorMotion.matches){clearDoorPlayback(raw);return;}
+ const inMotion=moving(door);
+ if(!doorPlayback&&!inMotion){paintDoorPosition(raw);return;}
+ if(!inMotion&&!doorPlayback.moving&&doorPlayback.samples.at(-1).raw===raw)return;
+ const now=performance.now();
+ if(door.state==='stopped'&&doorPlayback?.moving&&!door.error){
+  const from=paintedPosition??raw;
+  if(from===raw){clearDoorPlayback(raw);return;}
+  const start=now-doorPlaybackDelayMs;
+  const last=doorPlayback.samples.at(-1);
+  // Slow the last visible stretch to the measured stop, including a repeated final reading.
+  const remaining=(last.raw===raw?last.at:now)-start;
+  const duration=Math.max(140,Math.min(420,remaining*1.5));
+  doorPlayback={samples:[{at:start,raw:from},{at:start+duration,raw,easeStop:true}],moving:false};
+  if(!doorFrame)doorFrame=requestAnimationFrame(advanceDoorPlayback);
+  return;
+ }
+ const fromDisplayed={at:now-doorPollMs,raw:paintedPosition??raw};
+ // Play slightly behind the feed so every frame can use two measured positions.
+ // After a long gap start from the displayed position and never extrapolate.
+ if(!doorPlayback||doorPlayback.samples.at(-1).easeStop||now-doorPlayback.samples.at(-1).at>2*doorPlaybackDelayMs){
+  doorPlayback={samples:[fromDisplayed],moving:inMotion};
+ }
+ const {samples}=doorPlayback;
+ samples.push({at:now,raw});
+ doorPlayback.moving=inMotion;
+ if(!doorFrame)doorFrame=requestAnimationFrame(advanceDoorPlayback);
+}
+function renderDoor(){
+ const door=currentDoor(),pct=position(door);
+ const labels={closed:'Closed',open:'Open',stopped:'Stopped',vent:'Vent position',half_open:'Half open',...travelNames};
+ const activeDrag=drag?.active===true;
+ const label=(door?.error?'Drive fault':labels[door?.state])||'No door feedback';
+ if(el('doorState').textContent!==label)el('doorState').textContent=label;
+ el('doorPct').textContent=reportedPosition(door)||'—';
+ el('doorControl').setAttribute('aria-label',motionReady(door)?commandNames[doorCommand(door)]:'Garage door');
+ el('doorControl').dataset.dragging=String(activeDrag);
+ el('doorControl').dataset.known=String(pct!==null);
+ renderDoorFeedback();
+}
+function renderLight(){
  const feedback=freshBusFeedback();
  const light=feedback?.light;
- const knownLight=typeof light==='boolean';
- const requesting=!!lightRequest||!!feedback?.light_pending;
- const lightTarget=lightDebounce?.target??lightRequest?.target??feedback?.light_target;
- attribute('doorLight','aria-pressed',knownLight?String(light):'mixed');
- attribute('doorLight','aria-busy',String(knownLight&&(requesting||!!lightDebounce)));
- attribute('doorCard','data-light',knownLight?String(light):null);
- const lightLabel=!knownLight?t('unavailable'):typeof lightTarget==='boolean'?
-  (lightTarget?t('turningOn'):t('turningOff')):light?t('on'):t('off');
- text('lightState',lightLabel);
- update('doorLight','disabled',busy||!token||!knownLight||requesting);
- paintDoor(door);
- renderPopupDetails(door,lightLabel);
+ const icon=el('lightIcon');
+ const known=typeof light==='boolean';
+ const lightBusy=lightRequest!==null||feedback?.light_pending===true;
+ el('doorCard').dataset.light=String(light===true);
+ icon.dataset.active=String(light===true);
+ icon.setAttribute('aria-checked',String(light===true));
+ icon.setAttribute('aria-busy',String(lightBusy));
+ icon.setAttribute('aria-label',known?'Garage light':'Garage light unavailable');
+ icon.disabled=busy||!token||!known||lightRequest?.pending===true||feedback?.light_pending===true;
 }
-function doorStateLabel(value){
- const keys={closed:'doorClosed',opening:'doorOpening',open:'doorOpen',closing:'doorClosing',
-  stopped:'doorStopped',half_open:'doorHalfOpen',vent:'doorVent',
-  moving_to_half:'doorMoving',moving_to_vent:'doorMoving'};
- return Object.hasOwn(keys,value)?t(keys[value]):t('unavailable');
+function clearLightRequest(){
+ clearTimeout(lightTimer);
+ lightRequest=null;
+ renderLight();
 }
-function renderPopupDetails(door,lightLabel){
- const controllers=state?.paired_controllers;
- text('homekitStatus',t('paired'));
- text('homekitControllers',Number.isInteger(controllers)?numberFormat.format(controllers):'—');
- text('homekitDrive',door?(door.error?t('driveFault'):t('connected')+' · '+doorStateLabel(door.state)):
-  state?.bus_seen?t('connected'):t('unavailable'));
- const hasAuth=typeof state?.homekit_authenticated==='boolean';
- update('homekitAuthRow','hidden',!hasAuth);
- if(hasAuth){
-  text('homekitAuth',state.homekit_authenticated?t('homekitAuthActive'):t('homekitAuthPending'));
-  attribute('homekitAuth','data-state',state.homekit_authenticated?'ok':null);
- }
- const serial=typeof state?.homekit_serial==='string'&&state.homekit_serial?state.homekit_serial:'';
- update('homekitSerialRow','hidden',!serial);
- if(serial)text('homekitSerial',serial);
- text('matterStatus',t('connected'));
- text('matterEndpoint1',t('driveLight')+' · '+lightLabel);
- text('matterEndpoint2',t('garageDoor')+' · '+(door?(door.error?t('driveFault'):doorStateLabel(door.state)):t('unavailable')));
- text('matterEndpoint3',t('doorPositionLabel')+' · '+(door&&!door.error&&position(door)!==null?
-  fmtPct(Math.round(position(door))):door?.error?t('driveFault'):t('unavailable')));
- const fabrics=state?.matter_fabrics;
- const hasFabrics=Number.isInteger(fabrics)&&fabrics>0;
- update('matterFabricsRow','hidden',!hasFabrics);
- if(hasFabrics)text('matterFabrics',t('fabricCount',{count:numberFormat.format(fabrics)}));
-}
-function moveDrag(event){
- const y=event.clientY-drag.y, x=event.clientX-drag.x;
- if(Math.hypot(x,y)>8)drag.moved=true;
- if(!drag.moved||!drag.canDrag)return;
- const vertical=Math.abs(y)>Math.abs(x);
- if(vertical){
-  attribute('doorArt','data-dragging','');
-  const travel=y/drag.height*doorViewHeight/doorTravel*100;
-  const raw=Math.min(100,Math.max(0,drag.start-travel));
-  drag.preview=raw;
-  drag.targetPct=snapDragPercent(raw);
- }else{
-  attribute('doorArt','data-dragging',null);
-  drag.preview=null;
-  drag.targetPct=null;
- }
-}
-art.addEventListener('pointerdown',event=>{
- const door=freshDoor();
- if(drag||art.disabled||!commandAllowed(door,tapCommand(door))||!event.isPrimary||event.button!==0)return;
- const height=art.getBoundingClientRect().height;
- if(!height)return;
- art.setPointerCapture(event.pointerId);
- drag={pointer:event.pointerId,x:event.clientX,y:event.clientY,height,start:position(door),
-  state:door.state,canDrag:grabAllowed(door),moved:false,preview:null,targetPct:null};
-});
-art.addEventListener('pointermove',event=>{
- if(drag?.pointer!==event.pointerId)return;
- moveDrag(event);
- renderDoor();
-});
-art.addEventListener('pointerup',event=>{
- if(drag?.pointer!==event.pointerId)return;
- moveDrag(event);
- const {state:initial,targetPct,moved}=drag;
- let handoff=false;
- if(moved&&targetPct!==null&&targetPct>0&&targetPct<100){
-  const door=freshDoor(), cur=position(door);
-  if(door&&!door.error&&cur!==null&&(moving(door)||Math.abs(targetPct-cur)>3)){
-   pendingPositionTarget=targetPct;
-   handoff=true;
-  }
- }
- cancelDrag();
- if(moved){
-  if(targetPct===null)return;
-  const door=freshDoor(), cur=position(door);
-  if(!door||door.error||cur===null){pendingPositionTarget=null;renderDoor();return;}
-  if(targetPct===0){
-   if(commandAllowed(door,'close'))sendDoor('close',live=>commandAllowed(live,'close'));
-  }else if(targetPct===100){
-   if(commandAllowed(door,'open'))sendDoor('open',live=>commandAllowed(live,'open'));
-  }else if(moving(door)||Math.abs(targetPct-cur)>3){
-   sendDoorPosition(targetPct,live=>!!live&&!live.error&&position(live)!==null&&
-    (moving(live)||Math.abs(targetPct-position(live))>3));
-  }else if(handoff){pendingPositionTarget=null;renderDoor();}
- }else{
-  const action=tapCommand(freshDoor());
-  sendDoor(action,door=>door?.state===initial&&tapCommand(door)===action);
- }
-});
-// Pointer activation is handled on release so a drag cannot also produce a tap.
-art.addEventListener('click',event=>{
- if(event.detail!==0||drag||art.disabled)return;
- const command=tapCommand(freshDoor());
- sendDoor(command,door=>tapCommand(door)===command);
-});
-for(const eventName of ['pointercancel','lostpointercapture'])art.addEventListener(eventName,event=>{
- if(drag?.pointer===event.pointerId)cancelDrag();
-});
-window.addEventListener('blur',cancelDrag);
-window.addEventListener('pagehide',cancelDrag);
+// Chisel-tip lettering uses a common height with small differences in weight and slant.
+const versionBrush = {
+ '0':'M3.2.6 5.7.35 5.8 3.2 4.4 7.7 1.6 8.25.5 6.4 1.6 2.2z',
+ '1':'M.55 2.25 3.8.4 1.85 8.7',
+ '2':'M.85 2.05 2.1.6 5.15.45 5.6 2.3 4 4.4.95 7.75 5.65 7.45',
+ '3':'M.85 1.7 3.1.55 5.55.5 4.85 2.75 2.2 4.1 5.35 4.45 5.2 6.4 3.3 7.9.7 7.8',
+ '4':'M3.4.4.75 5.25 5.8 4.8M5.3 1.5 3.85 8.4',
+ '5':'M5.65.55 2 .8 1.05 4.2 3.8 3.65 5.5 4.65 4.45 7.35 1.25 8.15',
+ '6':'M5.55.8 3.55.6 1.4 2.95.55 6.85 1.85 8.2 4.15 7.7 5.35 5.25 4.1 3.9 1.3 4.85',
+ '7':'M.7 1.15 5.65.55 2.05 8.55M1.6 4.55l3.7-.4',
+ '8':'M3.05 4.15 1.5 2.8 2.4.9 4.9.55 5.7 1.85 4.65 3.25 1.25 5.2.65 7.15 2.45 8.05 5.05 7.3 5.65 5.6 3.05 4.15z',
+ '9':'M4.75 4.85 2.15 5.2.85 3.85 1.8 1.55 4.55.6 5.75 1.75 4.8 5.8 2.25 8.55',
+ '.':'M.7 8.25l.62-.75',
+ '-':'M.65 4.85l3.6-.55',
+ '+':'M.5 4.7l4.6-.6M3 2.1l-.6 4.9',
+ '_':'M.2 8.5l4.6-.3',
+ 'a':'M4.3 3.8C2.4 1.9.5 5.1.6 7 1 9.4 3.6 7.7 4.5 4.3l-.6 3.9 1.4-.7',
+ 'b':'M1.9.2.7 7.9C1 5.4 2.8 3.1 4.2 3.5 6.3 4.6 3.6 8.7 1 8',
+ 'c':'M4.7 3.9C3.1 2.3.7 4.5.7 6.7c0 2.1 2.3 2 3.7.8',
+ 'd':'M5.8.05 3.9 8.35M4.7 3.65 2.55 3.6.8 5.7.7 7.5 2.5 7.9 4.45 6',
+ 'e':'M.9 6.2 3.8 5.65 5 4.45 3.8 3.2 1.75 4 .65 6.65 1.65 8.15 4.65 7.6',
+ 'f':'M1.1 8.7c.7-2.1.5-7.7 3.1-8.4M.4 4.6l4-.5',
+ 'g':'M4.8 3.7C2.8 2 .7 4.3.6 6.7.5 8.8 3 8.6 4.4 5.8M5 3.5c-.7 3.3-.6 7-3 7.7-.9.2-1.5 0-1.9-.4',
+ 'h':'M2.1.3.6 8.1C1.6 5.4 3.4 2.4 4.5 3.6c.8.9-1.1 4.3.5 4.4',
+ 'i':'M2 3.5c-.1 1.6-1.5 4.7-.3 4.6l1-.4M2.4 1.6l.1-.2',
+ 'j':'M3.8 3.6 2.7 9c-.4 2-1.7 2.7-2.6 1.8m4-9.2 .1-.2',
+ 'k':'M2.1.2.7 8.2m.6-2.7 4-2m-3.7 2.2 3 2.4',
+ 'l':'M2.8.3c-.6 2.2-2.1 8-.6 7.8l.9-.4',
+ 'm':'M1.4 3.7.6 8.2C1.9 5 3.6 2.8 4 3.8l-.6 4.1C4.5 5 6.2 3 6.6 4l-.5 3.4.9.4',
+ 'n':'M1.4 3.7.6 8.2C1.9 5 3.8 2.8 4.6 3.8c.5.7-.9 3.6-.2 4.2',
+ 'o':'M4.2 3.4C2 2.9.7 5 .7 6.8c.1 2.8 4.1 1.2 4.4-1.6.1-1-.2-1.7-.9-1.8Z',
+ 'p':'M1.6 3.7.3 11m.8-3.2C2.3 4.6 4.1 2.5 5 4c.9 1.7-1.5 4.7-3.9 3.8',
+ 'q':'M4.5 3.8C2.6 2.5.5 4.6.5 6.7c0 2.3 2.4 1.7 4-1.2m.5-2.1L3.5 11',
+ 'r':'M1.6 3.7.6 8.2C1.5 5.6 3.6 2.5 4.7 3.9',
+ 's':'M4.6 3.7C2.9 2.6.9 3.7 1 4.9c.1 1 3.2.7 3.1 1.9C3.9 8.3 2 8.5.5 7.8',
+ 't':'M3.2 1.3 1.9 6.9c-.4 1.6.9 1.6 2 1M.4 4.3l4.6-.6',
+ 'u':'M1.7 3.7C1.1 5.3.2 8.1 1.8 8.2 3.1 8.1 4 6.4 4.7 3.4l-.8 4.7 1.2-.6',
+ 'v':'M.65 3.7 1.75 8.1 5.15 3.05',
+ 'w':'M.6 3.7 1.4 8.2 3.7 4.7 4.4 8.1 7.2 3.3',
+ 'x':'M1.2 3.8l3.4 4.4m.7-4.8L.6 8.4',
+ 'y':'M.8 3.7c.1 3.3 1 4.6 3.2 2.7m.9-3c-.9 3.9-2.1 7.5-4.4 7.8',
+ 'z':'M1 4l4.5-.6L.7 8.2l4.5-.4'
+};
+const svgNamespace='http://www.w3.org/2000/svg';
+function paintDoorVersion(version){
+ const title=el('doorVersion');
+ if(title.textContent===version)return;
+ title.textContent=version;
 
-function render(){
- const s=state;
- const wifi=s?.pending?t('testing'):s?.connected?t('connected'):t('disconnected');
- const homekit=s?.storage_error?t('storageError'):!s?.hap_ready?t('gettingReady'):
-  s.paired_controllers?t('paired'):t('notPaired');
- const matter=diagnosticLabel(matterLabels,s?.matter||'disabled','—');
- const rssi=s?.connected?s.network?.rssi:null;
- const hasSignal=Number.isFinite(rssi);
- const bars=[-85,-75,-65,-55].filter(threshold=>hasSignal&&rssi>=threshold).length;
- const ip=s?.connected&&typeof s.ip==='string'&&s.ip!=='0.0.0.0'?s.ip:'';
- text('deviceIp',ip);
- update('deviceIpGroup','hidden',!ip);
- if(s){
-  text('settingName',typeof s.door_name==='string'&&s.door_name?s.door_name:t('garageDoor'));
-  const version=s.version||'';
-  text('version',version);
-  text('firmwareUpdate',version);
-  attribute('firmwareUpdate','aria-label',t('firmwareVersionUpdates',{version}));
-  update('deviceVersionGroup','hidden',!version);
+ const glyphs=[];
+ let x=0;
+ for(const character of version){
+  const d=versionBrush[character];
+  const glyph=document.createElementNS(svgNamespace,d?'path':'text');
+  const index=glyphs.length;
+  const lift=[0,-.5,.24,-.22][index%4];
+  const tilt=[-6,2,-4,1][index%4];
+  glyph.setAttribute('transform','translate('+x+' '+lift+') rotate('+tilt+' 2 5)');
+  if(d){
+   glyph.setAttribute('d',d);
+   glyph.setAttribute('stroke-width',[2.05,1.7,1.9][index%3]);
+  }else{
+   glyph.textContent=character;
+   glyph.setAttribute('y','8');
+   glyph.setAttribute('fill','var(--tag)');
+   glyph.setAttribute('stroke','none');
+   glyph.setAttribute('font-size','8');
+   glyph.setAttribute('font-style','italic');
+   glyph.setAttribute('font-weight','900');
+  }
+  glyphs.push(glyph);
+  x+='.il'.includes(character)?3.15:character==='1'||character==='-'?5.2:character==='m'||character==='w'?8:6.7;
  }
- update('version','hidden',s?.stable_ota===true);
- update('firmwareUpdate','hidden',s?.stable_ota!==true);
- const wifiDetails=s?.connected?[s.network?.ssid||wifi,s.network?.standard,hasSignal?rssi+' dBm':null,ip]:
-  [s?wifi:t('unreachable')];
- text('wifi',wifiDetails.filter(Boolean).join(' · '));
- attribute('wifiSignal','data-bars',String(bars));
- update('wifiSignal','hidden',!hasSignal);
- attribute('wifiIcon','hidden',hasSignal?'':null);
- attribute('settingWifi','data-active',String(!!s?.connected));
- text('homekit',s?homekit:t('unreachable'));
- const controllers=s?.paired_controllers;
- const controllerDetail=controllers?' · '+t(controllers===1?'controllerCountOne':'controllerCountMany',
-  {count:numberFormat.format(controllers)}):'';
- text('homekitDetail',s?homekit+controllerDetail:t('unreachable'));
- attribute('settingHomekit','data-active',String(!!s?.paired_controllers));
- text('matter',s?matter:t('unreachable'));
- text('matterDetail',s?.matter==='active'?t('driveLightConnected'):s?matter:t('unreachable'));
- attribute('settingMatter','data-active',String(s?.matter==='active'));
- text('homeAddress',s?.connected&&typeof s.hostname==='string'&&/^supramatic-hcp-esp32(?:-[a-z0-9-]+)?\.local$/i.test(s.hostname)?
-  s.hostname:'');
- showPairing();
- showMatter();
- controls();
+ el('doorVersionLetters').replaceChildren(...glyphs);
+ el('doorVersionInk').setAttribute('visibility',version?'visible':'hidden');
+ if(!version)return;
+ el('doorVersionInk').setAttribute('transform','scale('+Math.min(.48,14.4/x)+')');
 }
-const renderedQr=new Map();
-function showQr(id,payload){
- if(payload&&renderedQr.get(id)===payload)return;
- const svg=payload?qrSvg(payload):'';
- if(svg)renderedQr.set(id,payload);else renderedQr.delete(id);
- update(id,'innerHTML',svg);
+function renderWifi(){
+ const network=state?.network;
+ const connected=state?.connected&&!connectionError;
+ const rssi=connected&&network?.associated&&Number.isFinite(network.rssi)?network.rssi:null;
+ const wifiLabel=rssi!==null?'Wi-Fi signal: '+rssi+' dBm':'Wi-Fi signal unavailable';
+ el('wifi').dataset.strength=String(rssi===null?0:rssi>=-55?4:rssi>=-67?3:rssi>=-75?2:1);
+ el('wifi').setAttribute('aria-label',wifiLabel);
+}
+function render(){
+ renderWifi();
+ paintDoorVersion(typeof state?.version==='string'?state.version.slice(0,31):'');
+ const feedback=freshBusFeedback();
+ const door=currentDoor();
+ if(lightRequest?.accepted&&feedback?.light===lightRequest.on&&!feedback?.light_pending)clearLightRequest();
+ updateMotionRequest(door);recordDoorPosition(door);renderDoor();showPairing();showMatter();
+}
+let selectedPairing='';
+function renderPairingState(id,name,label,active){
+ const icon=el(id+'Icon');
+ const status=el(id);
+ const title=el(id+'TitleText');
+ const titleText=active?'Unpair '+name+'?':name+' Setup';
+ icon.setAttribute('aria-label',name+': '+label);
+ icon.dataset.active=String(active);
+ if(status.textContent!==label)status.textContent=label;
+ icon.setAttribute('aria-haspopup',active?'dialog':'false');
+ el(id+'Panel').dataset.unpair=String(active);
+ if(title.textContent!==titleText)title.textContent=titleText;
+ el(id+'Actions').hidden=!active;
+ if(selectedPairing===id)el('garageOpening').dataset.pairing=active?'unpair':'setup';
+}
+const qrPayloads=new Map();
+function renderQr(id,payload){
+ const qr=el(id);
+ if(qrPayloads.get(id)===payload)return !qr.hidden;
+ const svg=qrSvg(payload||'');
+ qr.innerHTML=svg;
+ qr.hidden=!svg;
+ if(svg)qrPayloads.set(id,payload);
+ else qrPayloads.delete(id);
+ return !qr.hidden;
 }
 function showPairing(){
- const isPaired=!!(state?.hap_ready&&!state.storage_error&&state.paired_controllers>0);
- const payload=typeof pair?.payload==='string'&&/^X-HM:\/\/[0-9A-Z]{13}$/.test(pair.payload)?pair.payload:null;
- update('homekitInfo','hidden',!isPaired);
- update('homekitUnpairHint','hidden',!isPaired);
- update('paired','hidden',!isPaired);
- update('pairing','hidden',!pair);
- update('homekitDetail','hidden',!!pair||isPaired);
- update('newCodeSlot','hidden',activePanel!=='Homekit'||!pair);
- update('homekitCopyCode','disabled',!pair?.code);
- attribute('qrLink','href',payload);
- text('code',pair?pair.code:'—');
- showQr('qr',payload);
+ const active=!!(state?.paired_controllers>0&&!connectionError);
+ const label=connectionError?'Unavailable':state?.storage_error?'Storage error'
+  :!state?.hap_ready?'Getting ready':active?'Paired':'Not paired';
+ renderPairingState('homekit','HomeKit',label,active);
+ renderQr('qr',pair?.payload);
 }
+const canOpenMatter=()=>!connectionError&&!state?.matter_window_open&&['commissioning','closed','error'].includes(state?.matter);
 function showMatter(){
- const active=state?.matter==='active';
- const showCodes=!!(state?.matter==='commissioning'&&state.matter_window_open&&matterPair);
- const payload=showCodes&&typeof matterPair?.payload==='string'&&/^MT:[0-9A-Z.-]+$/.test(matterPair.payload)?matterPair.payload:null;
- update('matterInfo','hidden',!active);
- update('matterUnpairHint','hidden',!active);
- update('matterPaired','hidden',!active);
- update('matterPairing','hidden',!showCodes);
- update('matterDetail','hidden',showCodes||active);
- update('matterClosed','hidden',active||showCodes||!['commissioning','closed'].includes(state?.matter));
- update('matterCopyCode','disabled',!showCodes);
- attribute('matterQrLink','href',payload);
- text('matterCode',showCodes?matterPair.code:'—');
- showQr('matterQr',payload);
+ const comm=state?.matter==='active'&&!connectionError;
+ const windowOpen=state?.matter==='commissioning'&&state.matter_window_open;
+ const hasQr=renderQr('matterQr',windowOpen&&!connectionError?matterPair?.payload:undefined);
+ const pairingLabel=hasQr?'Ready to pair':windowOpen?'Loading pairing code …':'Not paired';
+ const label=connectionError?'Unavailable':({disabled:'Unavailable',commissioning:pairingLabel,
+  active:'Paired · Garage light',closed:'Not paired',error:'Setup error'})[state?.matter]||'Getting ready';
+ renderPairingState('matter','Matter',label,comm);
 }
-async function copyCode(value){
- if(!value||value==='—')return;
- let copied=false;
- if(navigator.clipboard?.writeText){
-  try{await navigator.clipboard.writeText(value);copied=true;}catch{}
- }
- if(!copied&&typeof document.createElement==='function'&&typeof document.execCommand==='function'){
-  const field=document.createElement('textarea');
-  field.value=value;
-  field.setAttribute('readonly','');
-  field.style.position='fixed';
-  field.style.opacity='0';
-  const host=settings.open?settings:document.body;
-  host.append(field);
-  field.select();
-  if(typeof field.setSelectionRange==='function')field.setSelectionRange(0,value.length);
-  try{copied=document.execCommand('copy');}catch{}
-  field.remove();
- }
- notify(t(copied?'codeCopied':'codeCopyFailed'));
-}
-// The Home app scans the setup payload as a QR code; the eight digits are for manual entry only.
-// qrcode comes from the module script at the end of this page.
+// Leave four clear modules around the code.
 function qrSvg(payload){
  if(typeof qrcode!=='function'||!/^(X-HM:\/\/[0-9A-Z]{13}|MT:[0-9A-Z.-]+)$/.test(payload))return '';
  const qr=qrcode(0,'M');qr.addData(payload,'Alphanumeric');qr.make();
  const size=qr.getModuleCount(),quiet=4,full=size+2*quiet;let path='';
  for(let row=0;row<size;row++)for(let col=0;col<size;col++)if(qr.isDark(row,col))path+='M'+(col+quiet)+' '+(row+quiet)+'h1v1h-1z';
- return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+full+' '+full+'" shape-rendering="crispEdges"><rect width="'+full+'" height="'+full+'" fill="#fff"/><path d="'+path+'" fill="#000"/></svg>';
+ return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+full+' '+full+'" shape-rendering="crispEdges"><path d="'+path+'" fill="currentColor"/></svg>';
 }
-const cardNameAvailable=()=>typeof state?.door_name==='string'&&state.hap_ready&&
- !state.pending&&!state.storage_error;
+let syslogRead=null,syslogDirty=false,syslogLoaded=false,syslogPort=514;
+const canSaveSyslog=()=>syslogLoaded&&!!state?.hap_ready&&!state.pending&&!state.storage_error;
 function controls(){
- const blocked=busy||!token||!state||!statusFresh();
- update('settingName','disabled',blocked||firmwareRunning||!cardNameAvailable());
- update('doorNameInput','disabled',busy);
- update('doorNameCancel','disabled',busy);
- update('doorNameSave','disabled',blocked||firmwareRunning||!cardNameAvailable());
- update('syslogTarget','disabled',busy||!syslogPrefilled);
- update('syslogCancel','disabled',busy);
- update('syslogSave','disabled',blocked||!syslogConfig||!state.hap_ready||state.pending||state.storage_error);
- update('newCode','disabled',blocked||!pair||state.storage_error);
- update('homekitQrClose','disabled',busy);
- update('homekitCopyCode','disabled',!pair?.code);
- update('homekitClose','disabled',busy);
- update('unpair','disabled',blocked||state.storage_error||!(state.paired_controllers>0));
- update('matterQrClose','disabled',busy);
- update('matterCopyCode','disabled',!(state?.matter==='commissioning'&&state.matter_window_open&&matterPair?.code));
- update('matterClose','disabled',busy);
- update('matterClosedClose','disabled',busy);
- update('matterUnpair','disabled',blocked||state.matter!=='active');
- update('matterOpen','disabled',blocked||!['commissioning','closed'].includes(state.matter));
- update('firmwareUpdate','disabled',blocked||firmwareRunning||state?.stable_ota!==true);
- if(firmwareOffer&&performance.now()>=firmwareOfferExpires){
-  firmwareOffer=null;
-  update('firmwareInstall','hidden',true);
-  firmwareDialog.close();
-  notify(t('firmwareOfferExpired'));
- }
- update('firmwareInstall','disabled',blocked||firmwareRunning||!firmwareOffer||!firmwareStationary(state));
- renderDoor();
+ el('syslogEndpoint').disabled=busy||!syslogLoaded;
+ el('syslogSave').disabled=busy||!token||!canSaveSyslog();
+ el('unpair').disabled=busy||!token||!!state?.storage_error||!(state?.paired_controllers>0);
+ el('matterUnpair').disabled=busy||!token||state?.matter!=='active';
+ el('doorControl').disabled=!doorAvailable();
+ renderLight();
+ if(drag&&!canDrag())cancelDrag();
 }
-let statusBackoff=0,syslogBackoff=0;
-function refresh(force=false){
- if(busy||document.hidden)return Promise.resolve();
- if(!force&&statusBackoff>0){--statusBackoff;return Promise.resolve();}
+const sessionFields=['connected','pending','storage_error','hap_ready','paired_controllers','matter','matter_window_open'];
+function scheduleDoorRead(){
+ clearTimeout(doorReadTimer);
+ if(document.hidden||!state||connectionError)return;
+ const active=motionRequest||lightRequest?.accepted||freshBusFeedback()?.light_pending===true||moving(currentDoor());
+ doorReadTimer=setTimeout(()=>{doorReadTimer=null;refresh(true);},active?doorPollMs:750);
+}
+function refresh(statusOnly=false){
+ if(busy)return Promise.resolve();
  if(reading)return reading;
  reading=(async()=>{
   try{
-   const next=await api('/status');
-   statusBackoff=0;
-   if(typeof next.connected!=='boolean'||typeof next.storage_error!=='boolean'||
-      !Number.isInteger(next.paired_controllers)||next.paired_controllers<0)throw new UiRequestError('invalidStatus');
-   const previousDoor=freshDoor();
-   if(typeof next.uptime_ms==='number'&&next.uptime_ms<state?.uptime_ms)doorReceiptWatch=null;
-   state=next;statusAt=performance.now();
-   rememberTravel(previousDoor,freshDoor());
-   observeLight(state.door);
-   if(!state.hap_ready||state.storage_error){pair=null;token='';}
-   if(state.paired_controllers>0)pair=null;
-   if(state.matter!=='commissioning'||!state.matter_window_open)matterPair=null;
-   render();
-   if(state.hap_ready&&!state.storage_error){
+   const nextState=await api('/status');
+   if(typeof nextState.connected!=='boolean'||typeof nextState.storage_error!=='boolean'||!Number.isInteger(nextState.paired_controllers)||nextState.paired_controllers<0)throw Error('Invalid status.');
+   const keepSession=statusOnly&&!connectionError&&state&&sessionFields.every(field=>state[field]===nextState[field]);
+   if(keepSession){state=nextState;statusAt=performance.now();return;}
+   // Keep the current controls stable while polling. Mutations wait for this read.
+   let nextToken='',nextPairing=null,nextMatterPairing=null;
+   if(nextState.hap_ready&&!nextState.storage_error){
     const session=await api('/session');
-    if(!/^[0-9a-f]{32}$/.test(session.token))throw new UiRequestError('sessionNotReady');
-    if(doorReceiptWatch&&doorReceiptWatch.session!==session.token)doorReceiptWatch=null;
-    let nextPair=null,nextMatter=null;
-    if(state.paired_controllers===0){
+    if(!/^[0-9a-f]{32}$/.test(session.token))throw Error('Session not ready.');
+    if(nextState.paired_controllers===0){
      try{
-      const data=await api('/pairing',{headers:{'X-Setup-Token':session.token}});
-      if(data.paired!==0||!/^\d{3}-\d{2}-\d{3}$/.test(data.code)||typeof data.payload!=='string')
-       throw new UiRequestError('invalidHomekitStatus');
-      nextPair=data;
-     }catch(error){if(error.status!==409)throw error;}
+      const nextPair=await api('/pairing',{headers:{'X-Setup-Token':session.token}});
+      if(nextPair.paired!==0||typeof nextPair.payload!=='string')throw Error('Invalid HomeKit status.');
+      nextPairing=nextPair;
+     }catch(error){if(error.status!==409)throw error;} // Paired since the status read.
     }
-    if(state.matter==='commissioning'&&state.matter_window_open){
+    if(nextState.matter==='commissioning'&&nextState.matter_window_open){
      try{
-      const data=await api('/matter/pairing',{headers:{'X-Setup-Token':session.token}});
-      if(typeof data.code==='string'&&typeof data.payload==='string')nextMatter=data;
-     }catch{ /* Availability of Matter codes does not affect the other controls. */ }
+      const nextMatter=await api('/matter/pairing',{headers:{'X-Setup-Token':session.token}});
+      if(typeof nextMatter.payload==='string')nextMatterPairing=nextMatter;
+     }catch{} // Keep setup unavailable if the pairing window has closed.
     }
-    if(statusFresh()&&!document.hidden){
-     pair=nextPair;matterPair=nextMatter;token=session.token;
-     // Wait for this poll's session before advancing the receipt from /status.
-     if(doorReceiptWatch?.session===session.token)doorReceiptWatch.receipt=next.door?.command_receipt;
-     showPairing();showMatter();
-    }
+    nextToken=session.token;
    }
-   if(connectionStatus){connectionStatus='';renderNotice();}
+   state=nextState;statusAt=performance.now();token=nextToken;pair=nextPairing;matterPair=nextMatterPairing;
+   connectionError='';
   }catch(error){
-   if(error.status===503)statusBackoff=3;
-   cancelLightWatch();
-   cancelMotionWatch();
-   doorReceiptWatch=null;
-   state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
-   connectionStatus=errorMessage(error);
-   render();
-  }finally{
-   controls();
-   reading=null;
-   scheduleLightRead();
-   scheduleMotionRead();
-  }
+   statusAt=null;token='';pair=null;matterPair=null;
+   connectionError=error.message;
+  }finally{controls();render();reading=null;scheduleDoorRead();}
  })();
  return reading;
 }
-async function mutate(path,fields,stillAllowed,onAccepted){
- if(busy||!token||!statusFresh())return false;
- busy=true;controls();notify('');
+async function mutate(path,fields,done,id='message',guard=()=>true){
+ if(busy||(!token&&!reading))return false;
+ busy=true;controls();message(done?'Sending …':'',id);
  let sent=false,accepted=false;
  try{
   if(reading)await reading;
-  if(!token||!statusFresh())throw new UiRequestError('sessionRecheck');
-  if(document.hidden||!stillAllowed())throw new UiRequestError('statusChanged');
+  if(!token)throw Error('Rechecking the session. Try again shortly.');
+  if(!guard())throw Error('Action currently unavailable.');
   sent=true;
-  const response=await api(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-   body:new URLSearchParams({...fields,token})});
-  onAccepted?.(response);
+  await api(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...fields,token})});
   accepted=true;
+  if(done)message(done,id);
  }catch(error){
-  const reason=errorMessage(error);
-  notify(sent&&!error.status?t('actionUnconfirmed',{reason}):reason);
+  message(sent&&!error.status?'No acknowledgement received. The action will not be retried automatically. '+error.message:error.message,id);
  }finally{
   busy=false;token='';controls();await refresh();
  }
  return accepted;
 }
-
-const firmwareFeed='/ota/stable';
-const firmwareDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
-const firmwareToken=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
-const stableVersion=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$/.test(value)&&
- value.split('.').every(part=>Number(part)<=65535);
-const versionNumber=version=>version.split('.').reduce((number,part)=>number*65536+Number(part),0);
-const firmwareErrors={
- time_unavailable:'firmwareClock',release_unavailable:'firmwareUnavailable',invalid_release:'firmwareInvalid',
- update_blocked:'firmwareBlocked',busy:'managementBusy',insufficient_memory:'firmwareInsufficientMemory',
- session_expired:'firmwareSessionChanged',download_failed:'firmwareDownloadFailed',
- install_rejected:'firmwareInstallRejected'
-};
-const firmwareError=reason=>Object.hasOwn(firmwareErrors,reason)?firmwareErrors[reason]:'firmwareBlocked';
-function setFirmwareActivity(value){
- firmwareActivity=value;
- renderNotice();
-}
-const firmwareText=(key,values)=>setFirmwareActivity(t(key,values));
-function finishFirmware(value){
- firmwareActivity='';
- notify(value);
-}
-const uncertainResponse=error=>error instanceof UiRequestError&&
- ['connectionLost','timeout','invalidResponse'].includes(error.key);
-function firmwareStationary(sample){
- const door=sample?.door;
- return sample?.stable_ota===true&&sample.connected===true&&sample.bus_seen===true&&
-  doorStates.has(door?.state)&&!moving(door)&&door.error===false&&
-  Number.isFinite(door.age_ms)&&door.age_ms>=0&&door.age_ms<=500;
-}
-function showFirmwareOffer(offer){
- firmwareOffer=offer;
- firmwareOfferExpires=performance.now()+120000;
- text('firmwareTitle',offer?t('firmwareOfferVersion',offer):'');
- update('firmwareInstall','hidden',!offer);
- controls();
-}
-async function firmwareSession(){
- const session=(await api('/session')).token;
- if(!firmwareToken(session))throw new UiRequestError('sessionNotReady');
- return session;
-}
-async function requireFirmwareSession(session){
- if(await firmwareSession()!==session)throw new UiRequestError('firmwareSessionChanged');
-}
-function firmwarePost(path,session,headers={}){
- return api(path,{method:'POST',headers:{'X-Setup-Token':session,...headers}},10000,202);
-}
-async function firmwareCommand(path,session,headers){
- try{await firmwarePost(path,session,headers);return true;}
- catch(error){if(!uncertainResponse(error))throw error;return false;}
-}
-function firmwareNonce(){
- const number=crypto.getRandomValues(new Uint32Array(1))[0]||1;
- return {number,header:number.toString(16).padStart(8,'0')};
-}
-async function pollFirmware(read,deadline){
- while(performance.now()<deadline){
-  try{
-   const result=await read();
-   if(result!==undefined)return result;
-  }catch(error){
-   if(!uncertainResponse(error)&&error.status!==503)throw error;
-  }
-  await new Promise(resolve=>setTimeout(resolve,1500));
- }
-}
-async function waitFirmware(read,seconds,expired){
- const result=await pollFirmware(read,performance.now()+seconds*1000);
- if(result===undefined)throw new UiRequestError(expired);
- return result;
-}
-async function checkFirmware(runningVersion,session){
- await firmwarePost(firmwareFeed+'/check',session);
- return waitFirmware(async()=>{
-  const report=await api(firmwareFeed+'/status');
-  if(report.state==='checking'||report.state==='idle')return;
-  if(report.state==='current')return null;
-  if(report.state==='error')throw new UiRequestError(firmwareError(report.reason));
-  if(report.state!=='available'||!stableVersion(report.version)||!stableVersion(runningVersion)||
-     versionNumber(report.version)<=versionNumber(runningVersion)||!firmwareDigest(report.offer)||
-     !firmwareDigest(report.elf)||!firmwareDigest(report.sha256)||
-     !Number.isInteger(report.bytes)||report.bytes<8192||report.bytes>0x380000)
-   throw new UiRequestError('firmwareInvalid');
-  return {...report,session};
- },35,'firmwareUnavailable');
-}
-function requireFirmwareStationary(sample){
- if(!firmwareStationary(sample))throw new UiRequestError('firmwareStationary');
-}
-async function firmwareSource(){
- const sample=await api('/status');
- requireFirmwareStationary(sample);
- const ota=await api('/ota/status');
- if(!stableVersion(sample.version)||sample.version!==ota.version||
-    !firmwareDigest(ota.elf_sha256)||!/^ota_[01]$/.test(ota.slot)||
-    ota.slot!==ota.boot_slot||ota.boot_confirmed!==true||ota.busy!==false||ota.pending_verify!==false)
-  throw new UiRequestError('firmwarePreparationFailed');
- return {version:sample.version,elf:ota.elf_sha256,slot:ota.slot,guard:ota.hcp_guard};
-}
-async function verifyFirmwareSource(expected){
- const actual=await firmwareSource();
- if(actual.version!==expected.version||actual.elf!==expected.elf||actual.slot!==expected.slot)
-  throw new UiRequestError('firmwarePreparationFailed');
- return actual;
-}
-async function firmwareAdmission(){
- return waitFirmware(async()=>{
-  const ota=await api('/ota/status');
-  if(ota.busy!==false||ota.pending_verify!==false||ota.boot_confirmed!==true)
-   throw new UiRequestError('firmwarePreparationFailed');
-  if(!['update_health','ulp_crc_observation_incomplete'].includes(ota.update_blocked))
-   return ota.update_blocked;
- },35,'firmwarePreparationFailed');
-}
-async function prepareFirmware(source,session){
- const admission=await firmwareAdmission();
- if(admission==='')return session;
- if(admission!=='ulp_evidence_or_live_continuity_missing')
-  throw new UiRequestError('firmwarePreparationFailed');
-
- const restart=await api('/debug/ulp');
- if(restart.software_reset_observed!==true){
-  firmwareText('firmwareRestart');
-  requireFirmwareStationary(await api('/status'));
-  await requireFirmwareSession(session);
-  const nonce=firmwareNonce();
-  await firmwareCommand('/debug/ulp/restart',session,{
-   'X-Confirm-ULP-Restart':'RESTART','X-ULP-Mode':'development','X-ULP-Nonce':nonce.header
-  });
-  const replacement=await waitFirmware(async()=>{
-   const proof=await api('/debug/ulp');
-   if(proof.nonce!==nonce.number||proof.software_reset_observed!==true)return;
-   if(!firmwareToken(proof.restarted_session)||proof.restarted_session===session)
-    throw new UiRequestError('firmwareSessionChanged');
-   return proof.restarted_session;
-  },85,'firmwareUnknownPreparation');
-  await requireFirmwareSession(replacement);
-  await verifyFirmwareSource(source);
-  session=replacement;
- }
-
- const afterRestart=await firmwareAdmission();
- if(afterRestart==='')return session;
- if(afterRestart!=='ulp_evidence_or_live_continuity_missing')
-  throw new UiRequestError('firmwarePreparationFailed');
- const flash=await api('/debug/ulp/flash');
- if(flash.recoverable===true)throw new UiRequestError('firmwarePreparationFailed');
- firmwareText('firmwareScratch');
- requireFirmwareStationary(await api('/status'));
- await requireFirmwareSession(session);
- const nonce=firmwareNonce();
- await firmwareCommand('/debug/ulp/flash',session,{
-  'X-Confirm-ULP-Flash':'FLASH','X-ULP-Mode':'development','X-ULP-Nonce':nonce.header
- });
- await waitFirmware(async()=>{
-  const proof=await api('/debug/ulp/flash');
-  if(proof.nonce!==nonce.number)return;
-  if(proof.state===6&&proof.restored===true&&proof.error===0)return true;
-  if(proof.state===6||proof.state===7)throw new UiRequestError('firmwarePreparationFailed');
- },320,'firmwareUnknownPreparation');
- if(await firmwareAdmission()!=='')throw new UiRequestError('firmwarePreparationFailed');
- return session;
-}
-async function firmwareOutcome(attempt,reconcile=false){
- const {offer,source,nonce}=attempt;
- const read=path=>api(path,{},3000);
- const [ota,work]=await Promise.all([read('/ota/status'),read(firmwareFeed+'/status')]);
- const guard=ota.hcp_guard, matching=guard?.nonce===nonce.number;
- if(matching||work.nonce===nonce.number)attempt.admitted=true;
- if(work.nonce===nonce.number&&work.state==='error')return firmwareError(work.reason);
- if(matching&&(ota.pending_verify===true||ota.phase==='rebooting'||ota.phase==='probation')){
-  firmwareText('firmwareProbation');
- }else if(matching&&ota.phase==='receiving'&&ota.total===offer.bytes&&
-          Number.isInteger(ota.received)&&ota.received>=0&&ota.received<=ota.total){
-  if(ota.received===ota.total)firmwareText('firmwareVerify');
-  else firmwareText('firmwareDownloadProgress',{percent:Math.floor(100*ota.received/ota.total)});
- }
- if(ota.busy!==false||ota.pending_verify!==false||ota.boot_confirmed!==true||ota.slot!==ota.boot_slot)return;
- if(matching&&ota.phase==='confirmed'&&/^ota_[01]$/.test(ota.slot)&&ota.slot!==source.slot){
-  if(ota.version===offer.version&&ota.elf_sha256===offer.elf)
-   return 'firmwareInstalled';
- }
- if(matching&&ota.slot===source.slot&&(['rejected','fault'].includes(ota.phase)||
-    ota.update_blocked==='ulp_previous_attempt_failed'||guard.retryable===true)){
-  if(ota.version===source.version&&ota.elf_sha256===source.elf)
-   return 'firmwareRestored';
- }
- if(!reconcile||performance.now()<attempt.deadline||attempt.admitted||work.state!=='idle'||work.nonce!==0||
-    ota.slot!==source.slot||!['ready','confirmed'].includes(ota.phase)||ota.update_blocked!==''||
-    !Number.isInteger(guard?.nonce)||guard.nonce!==source.guard?.nonce||guard.state!==source.guard.state||
-    ![0,4].includes(guard.state)||guard.retryable!==false)return;
- // A different boot session can mean the device lost its retained outcome.
- const session=await read('/session');
- if(session.token===attempt.session&&ota.version===source.version&&ota.elf_sha256===source.elf)
-  return 'firmwareNotRecorded';
-}
-async function observeFirmware(attempt,initial=false){
- const observed=initial?await pollFirmware(()=>firmwareOutcome(attempt),attempt.deadline):undefined;
- const outcome=observed??await firmwareOutcome(attempt,true);
- if(outcome===undefined)throw new UiRequestError('firmwareUnknown');
- firmwareAttempt=null;
- finishFirmware(t(outcome,{version:attempt.offer.version}));
-}
-const firmwareDialog=el('firmwareDialog');
-const firmwareButton=el('firmwareUpdate');
-function restoreFirmwareFocus(){
- if(!firmwareDialog.open&&!firmwareButton.disabled&&document.activeElement===document.body)
-  firmwareButton.focus({preventScroll:true});
-}
-firmwareButton.addEventListener('click',async()=>{
- if(firmwareButton.disabled||firmwareDialog.open)return;
- notify('');
- attribute('firmwareUpdate','aria-busy','true');
- update('firmwareCheckSpinner','hidden',false);
- firmwareRunning=true;
- showFirmwareOffer(null);
- try{
-  if(firmwareAttempt){
-   await observeFirmware(firmwareAttempt);
-   return;
-  }
-  const offer=await checkFirmware(state?.version,await firmwareSession());
-  if(!offer){
-   finishFirmware(t('firmwareCurrent'));
-   return;
-  }
-  showFirmwareOffer(offer);
-  firmwareDialog.showModal();
-  renderNotice();
- }catch(error){finishFirmware(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
- finally{
-  attribute('firmwareUpdate','aria-busy','false');
-  update('firmwareCheckSpinner','hidden',true);
-  firmwareRunning=false;
-  controls();
-  restoreFirmwareFocus();
- }
-});
-firmwareDialog.addEventListener('close',()=>{
- if(firmwareDialog.open)return;
- showFirmwareOffer(null);
- restoreFirmwareFocus();
-});
-el('firmwareClose').addEventListener('click',()=>firmwareDialog.close());
-el('firmwareInstall').addEventListener('click',async()=>{
- controls();
- if(el('firmwareInstall').disabled||!firmwareOffer)return;
- const offer=firmwareOffer;
- busy=firmwareRunning=true;
- firmwareDialog.close();
- cancelDrag();
- cancelLightWatch();
- cancelMotionWatch();
- showFirmwareOffer(null);
- notify('');
- firmwareText('firmwarePreparing');
- try{
-  await requireFirmwareSession(offer.session);
-  const source=await firmwareSource();
-  const session=await prepareFirmware(source,offer.session);
-  await requireFirmwareSession(session);
-  const verified=await checkFirmware(source.version,session);
-  if(!verified||!['offer','version','elf','sha256','bytes'].every(field=>offer[field]===verified[field]))
-   throw new UiRequestError('firmwareChanged');
-  const finalSource=await verifyFirmwareSource(source);
-  await requireFirmwareSession(session);
-  const nonce=firmwareNonce();
-  firmwareAttempt={offer,source:finalSource,nonce,session,deadline:performance.now()+455000,admitted:false};
-  firmwareText('firmwareDownload');
-  try{
-   firmwareAttempt.admitted=await firmwareCommand(firmwareFeed+'/install',session,{
-    'X-Confirm-OTA':'UPDATE','X-OTA-Offer':offer.offer,'X-ULP-Nonce':nonce.header
-   });
-  }catch(error){firmwareAttempt=null;throw error;}
-  await observeFirmware(firmwareAttempt,true);
- }catch(error){finishFirmware(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
- finally{
-  busy=firmwareRunning=false;
-  controls();
-  await refresh();
-  restoreFirmwareFocus();
- }
-});
-
-const settings=el('settingsDialog');
-const panels={Homekit:'HomeKit',Matter:'Matter',Syslog:'Syslog',Name:t('renameGarage')};
-let activePanel=null;
-function openSettings(key){
- if(settings.open)return;
- cancelDrag();
- activePanel=key;
- for(const panel of Object.keys(panels))update(panel.toLowerCase()+'Panel','hidden',panel!==key);
- text('popupTitle',panels[key]);
- const syslog=key==='Syslog';
- showPairing();
- if(key==='Name'){
-  update('doorNameInput','value',state.door_name);
-  attribute('doorNameInput','aria-invalid',null);
- }
- if(syslog){
-  syslogPrefilled=false;
-  update('syslogTarget','value','');
-  clearSyslogError();
-  fillSyslog();
-  controls();
- }
- el('setting'+key).focus();
- settings.showModal();
- renderNotice();
- el('popupTitle').focus({preventScroll:true});
- if(key==='Name')el('doorNameInput').focus({preventScroll:true});
- if(syslog){
-  focusSyslogOnDesktop();
-  refreshSyslog();
- }
-}
-for(const key of Object.keys(panels))el('setting'+key).addEventListener('click',()=>openSettings(key));
-el('doorNameCancel').addEventListener('click',()=>{if(!busy)settings.close();});
-el('doorNameInput').addEventListener('input',()=>{
- attribute('doorNameInput','aria-invalid',null);
-});
-el('doorNameForm').addEventListener('submit',async event=>{
- event.preventDefault();
- if(!settings.open||activePanel!=='Name'||el('doorNameSave').disabled)return;
- const name=el('doorNameInput').value.trim();
- if(new TextEncoder().encode(name).length>48||/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(name)){
-  attribute('doorNameInput','aria-invalid','true');
-  notify(t('invalidCardName'));
+async function sendLight(request){
+ request.pending=true;
+ renderLight();
+ if(reading)await reading;
+ const feedback=freshBusFeedback();
+ const light=feedback?.light;
+ if(busy||!token||typeof light!=='boolean'||feedback?.light_pending===true||light===request.on){
+  clearLightRequest();
   return;
  }
- if(name===state.door_name||await mutate('/door-name',{name,confirm:'NAME'},cardNameAvailable))
-  settings.close();
-});
-el('homekitQrClose').addEventListener('click',()=>{if(!busy)settings.close();});
-el('homekitCopyCode').addEventListener('click',()=>{if(pair?.code)copyCode(pair.code);});
-el('homekitClose').addEventListener('click',()=>{if(!busy)settings.close();});
-el('matterQrClose').addEventListener('click',()=>{if(!busy)settings.close();});
-el('matterCopyCode').addEventListener('click',()=>{if(matterPair?.code)copyCode(matterPair.code);});
-el('matterClose').addEventListener('click',()=>{if(!busy)settings.close();});
-el('matterClosedClose').addEventListener('click',()=>{if(!busy)settings.close();});
-el('syslogCancel').addEventListener('click',()=>{if(!busy)settings.close();});
-settings.addEventListener('close',()=>{
- if(settings.open)return;
- renderNotice();
- if(activePanel)el('setting'+activePanel).focus({preventScroll:true});
- activePanel=null;
-});
-let backdropPressed=false;
-settings.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
-settings.addEventListener('pointerdown',event=>{backdropPressed=event.target===settings;});
-settings.addEventListener('click',event=>{
- if(backdropPressed&&event.target===settings&&!busy)settings.close();
- backdropPressed=false;
-});
-el('unpair').addEventListener('click',async()=>{
- if(!settings.open||activePanel!=='Homekit'||el('unpair').disabled)return;
- if(await mutate('/unpair',{confirm:'UNPAIR'},()=>state.paired_controllers>0&&!state.storage_error))
-  el('popupTitle').focus({preventScroll:true});
-});
-el('matterUnpair').addEventListener('click',async()=>{
- if(!settings.open||activePanel!=='Matter'||el('matterUnpair').disabled)return;
- if(await mutate('/matter/unpair',{confirm:'MUNPAIR'},()=>state.matter==='active'))
-  el('popupTitle').focus({preventScroll:true});
-});
-el('newCode').addEventListener('click',()=>{
- if(!el('newCode').disabled)mutate('/pairing-code',{confirm:'ROTATE'},
-  ()=>state.paired_controllers===0&&!state.storage_error);
-});
-el('matterOpen').addEventListener('click',()=>{
- if(!el('matterOpen').disabled)mutate('/matter/open',{confirm:'MOPEN'},
-  ()=>['commissioning','closed'].includes(state.matter));
-});
-
-const unavailable=t('unavailable');
-const matterLabels={disabled:t('disabled'),commissioning:t('setupInProgress'),active:t('connected'),
- closed:t('notConnected'),error:t('setupError')};
-const diagnosticUint=value=>Number.isInteger(value)&&value>=0&&value<=0xffffffff;
-const diagnosticLabel=(labels,value,fallback=unavailable)=>typeof value==='string'&&Object.hasOwn(labels,value)?labels[value]:fallback;
-
-let syslogRead=null,syslogConfig=null,syslogPrefilled=false;
-const syslogTarget=el('syslogTarget');
-const syslogOpen=()=>settings.open&&activePanel==='Syslog';
-function fillSyslog(){
- if(!syslogConfig||syslogPrefilled)return;
- update('syslogTarget','value',syslogConfig.server?syslogConfig.server+':'+syslogConfig.port:'');
- syslogPrefilled=true;
-}
-function focusSyslogOnDesktop(){
- if(syslogOpen()&&syslogPrefilled&&document.activeElement===el('popupTitle')&&window.matchMedia('(pointer: fine)').matches){
-  syslogTarget.focus({preventScroll:true});
-  syslogTarget.select();
+ const accepted=await mutate('/motion',{command:request.on?'light_on':'light_off'},'');
+ const latest=freshBusFeedback();
+ if(!accepted||(latest?.light===request.on&&!latest?.light_pending)){
+  clearLightRequest();
+  return;
  }
+ request.accepted=true;
+ lightTimer=setTimeout(()=>{
+  clearLightRequest();
+  message('No garage light confirmation received.');
+ },lightConfirmationMs);
+ scheduleDoorRead();
 }
-function refreshSyslog(force=false){
- if(busy||document.hidden)return Promise.resolve();
- if(!force&&!syslogOpen()&&syslogBackoff>0){--syslogBackoff;return Promise.resolve();}
+async function sendDoor(command,target=null){
+ const door=currentDoor();
+ const request={command,target,awaiting:true,seen:false,
+  direction:target>position(door)?'opening':'closing'};
+ clearMotionRequest();motionRequest=request;renderDoorFeedback();
+ const fields=target===null?{command}:{command,position:String(target)};
+ const accepted=await mutate('/motion',fields,'','message',()=>{
+  const latest=currentDoor();
+  return motionReady(latest)&&(target===null?doorCommand(latest)===command
+   :!moving(latest)&&position(latest)!==null);
+ });
+ if(motionRequest!==request)return;
+ if(accepted){
+  request.awaiting=false;
+  expireMotionRequest(6000);
+  updateMotionRequest(currentDoor());
+ }else clearMotionRequest();
+ renderDoorFeedback();
+}
+function refreshSyslog(){
+ if(busy||!el('syslogPanel').open)return Promise.resolve();
  if(syslogRead)return syslogRead;
- syslogRead=(async()=>{
-  try{
-   const data=await api('/syslog');
-   syslogBackoff=0;
-   if(typeof data.server!=='string'||!Number.isInteger(data.port)||data.port<1||data.port>65535)
-    throw new UiRequestError('invalidSyslogStatus');
-   // A read started before saving may complete while the mutation is pending.
-   if(busy)return;
-   syslogConfig=data;
-   const labels={disabled:t('disabled'),waiting_wifi:t('waitingForWifi'),ready:t('udpReady'),
-    sending:t('udpActive'),send_error:t('sendError'),config_error:t('storageError')};
-   text('syslogSummary',data.storage_error?t('storageError'):labels[data.state]||t('ready'));
-   attribute('settingSyslog','data-active',String(!data.storage_error&&['ready','sending'].includes(data.state)));
-   syslogIssue=data.storage_error?t('saveFailed'):'';
-   if(syslogOpen())fillSyslog();
-  }catch(error){
-   if(error.status===503)syslogBackoff=3;
-   if(busy)return;
-   syslogConfig=null;
-   text('syslogSummary',t('unreachable'));
-   syslogIssue=errorMessage(error);
-   attribute('settingSyslog','data-active','false');
-  }finally{
-   syslogRead=null;controls();focusSyslogOnDesktop();
-  }
- })();
- return syslogRead;
+ syslogRead=(async()=>{try{
+  const data=await api('/syslog');
+  if(typeof data.server!=='string'||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Invalid Syslog status.');
+  syslogPort=data.port;
+  if(!syslogDirty)el('syslogEndpoint').value=data.server?data.server+':'+data.port:'';
+  syslogLoaded=true;
+  const names={disabled:'Disabled',waiting_wifi:'Waiting for Wi-Fi',ready:'UDP ready',sending:'UDP active',send_error:'Send error',config_error:'Storage error'};
+  el('syslogStatus').textContent=names[data.state]||'Ready';
+ }catch(error){syslogLoaded=false;el('syslogStatus').textContent=error.message;}finally{syslogRead=null;controls();}})();return syslogRead;
+}
+function rejectSyslogEndpoint(text){
+ el('syslogEndpoint').setAttribute('aria-invalid','true');
+ message(text,'syslogMessage');
 }
 function clearSyslogError(){
- attribute('syslogTarget','aria-invalid',null);
+ const input=el('syslogEndpoint');
+ input.setAttribute('aria-invalid','false');
+ input.dataset.saveError='false';
+ message('','syslogMessage');
 }
-function syslogError(value){
- notify(value);
- attribute('syslogTarget','aria-invalid','true');
- syslogTarget.focus();
-}
-el('syslogForm').addEventListener('submit',async event=>{
+async function saveSyslog(event){
  event.preventDefault();
- if(el('syslogSave').disabled||!syslogOpen())return;
- clearSyslogError();
- const target=syslogTarget.value.trim();
- const [server,port='514',extra]=target.split(':');
- if(extra!==undefined||(!server&&target)){
-  syslogError(t('syslogAddressHint'));return;
+ if(el('syslogSave').disabled)return;
+ const input=el('syslogEndpoint');
+ const draft=input.value,endpoint=draft.trim();
+ const fields=endpoint?endpoint.split(':'):['',String(syslogPort)];
+ if(endpoint&&(fields.length!==2||!fields[0]||!fields[1])){
+  return rejectSyslogEndpoint('Use IP:Port, for example 192.0.2.12:514.');
  }
+ const [server,port]=fields;
  const parts=server.split('.');
- if(server&&(parts.length!==4||!parts.every(p=>/^(0|[1-9][0-9]{0,2})$/.test(p)&&Number(p)<=255)||
-    Number(parts[0])===0||Number(parts[0])>=224)){
-  syslogError(t('invalidIpv4'));return;
+ if(server&&(parts.length!==4||!parts.every(p=>/^(0|[1-9][0-9]{0,2})$/.test(p)&&Number(p)<=255)||Number(parts[0])===0||Number(parts[0])>=224)){
+  return rejectSyslogEndpoint('Enter a valid IPv4 address.');
  }
  if(!/^[0-9]{1,5}$/.test(port)||Number(port)<1||Number(port)>65535){
-  syslogError(t('invalidUdpPort'));return;
+  return rejectSyslogEndpoint('UDP port must be between 1 and 65535.');
  }
- if(await mutate('/syslog',{server,port,confirm:'SYSLOG'},
-    ()=>state.hap_ready&&!state.pending&&!state.storage_error)){
-  syslogConfig={server,port:Number(port)};
-  if(syslogOpen())settings.close();
+ clearSyslogError();
+ syslogDirty=true;
+ const saved=await mutate('/syslog',{server,port,confirm:'SYSLOG'},'Syslog saved.','syslogMessage',canSaveSyslog);
+ input.dataset.saveError=String(!saved);
+ if(saved){
+  await syslogRead;
+  if(input.value===draft)syslogDirty=false;
  }
- if(syslogRead)await syslogRead;
  await refreshSyslog();
-});
-syslogTarget.addEventListener('input',clearSyslogError);
-// Match Tesla's popup behavior: select on activation and retain native caret placement
-// on a subsequent tap or click in the active field.
-const popupTextField=target=>target?.matches?.('dialog input, dialog textarea')&&typeof target.selectionStart==='number';
-let pointerField=null,pointerWasActive=false;
-const wifiButton=el('settingWifi');
-wifiButton.addEventListener('click',()=>{
- attribute('settingWifi','data-tooltip-open',wifiButton.hasAttribute('data-tooltip-open')?null:'');
-});
-wifiButton.addEventListener('blur',()=>attribute('settingWifi','data-tooltip-open',null));
-document.addEventListener('pointerdown',({target})=>{
- pointerField=popupTextField(target)?target:null;
- pointerWasActive=pointerField===document.activeElement;
- if(pointerField&&pointerWasActive&&target.selectionStart!==target.selectionEnd)
-  target.setSelectionRange(target.selectionEnd,target.selectionEnd);
-});
-document.addEventListener('pointercancel',()=>{pointerField=null;});
-document.addEventListener('focusin',({target})=>{if(popupTextField(target))target.select();});
-document.addEventListener('click',({target})=>{
- if(target!==wifiButton)attribute('settingWifi','data-tooltip-open',null);
- const selectField=target===pointerField&&!pointerWasActive;
- pointerField=null;
- if(!selectField)return;
- target.select();
- // WebKit may place the caret after dispatching a touch-generated click.
- const value=target.value;
- requestAnimationFrame(()=>{if(document.activeElement===target&&target.value===value)target.select();});
-});
-function cancelMotionWatch(){
- clearTimeout(motionTimer);
- motionTimer=null;
- pendingPositionTarget=null;
 }
-function scheduleMotionRead(){
- const door=freshDoor();
- const active=!!door&&(moving(door)||Number.isFinite(door.target_position_200));
- const terminal=!!doorReceiptWatch&&doorReceiptWatch.receipt?.revision===doorReceiptWatch.revision&&
-  ['target_observed','expired','rejected','unknown'].includes(doorReceiptWatch.receipt.state);
- const watching=!!doorReceiptWatch&&!terminal&&token===doorReceiptWatch.session&&performance.now()<doorReceiptWatch.waitUntil;
- if(document.hidden||busy||motionTimer!==null||(!active&&!watching))return;
- motionTimer=setTimeout(()=>{motionTimer=null;refresh();},500);
+function closePairing(restoreFocus=false){
+ if(!selectedPairing)return;
+ const icon=el(selectedPairing+'Icon');
+ el(selectedPairing+'Panel').hidden=true;
+ icon.setAttribute('aria-expanded','false');
+ el('garageOpening').dataset.pairing='';
+ selectedPairing='';
+ if(restoreFocus)icon.focus();
 }
-function sendDoor(command,guard=()=>true){
- const allowed=()=>{
-  const door=freshDoor();
-  return commandAllowed(door,command)&&guard(door);
- };
- if(busy||!token||!allowed())return;
- doorReceiptWatch=null;
- return mutate('/motion',{command},allowed,response=>{
-  const revision=response?.door_revision;
-  if(document.hidden||response?.ok!==true||!diagnosticUint(revision)||!revision)return;
-  const now=performance.now();
-  doorReceiptWatch={revision,command,session:token,matched:false,waitUntil:now+3500,showUntil:now+8000};
- });
+function togglePairing(id){
+ const alreadySelected=selectedPairing===id;
+ closePairing();
+ if(alreadySelected)return;
+ cancelDrag();
+ selectedPairing=id;
+ const panel=el(id+'Panel');
+ const paired=panel.dataset.unpair==='true';
+ el('garageOpening').dataset.pairing=paired?'unpair':'setup';
+ panel.hidden=false;
+ el(id+'Icon').setAttribute('aria-expanded','true');
+ if(paired)el(id+'Nope').focus();
+ if(id==='matter')openMatterPairing();
 }
-async function sendDoorPosition(targetPct,guard=()=>true){
- const allowed=()=>{
-  const door=freshDoor();
-  return commandAllowed(door,'position')&&guard(door);
- };
- if(busy||!token||!allowed()){
-  if(pendingPositionTarget!==null){pendingPositionTarget=null;renderDoor();}
-  return false;
- }
- doorReceiptWatch=null;
- pendingPositionTarget=targetPct;
- renderDoor();
- try{
-  return await mutate('/motion',{command:'position',position:String(targetPct)},allowed,response=>{
-   const revision=response?.door_revision;
-   if(document.hidden||response?.ok!==true||!diagnosticUint(revision)||!revision)return;
-   const now=performance.now();
-   doorReceiptWatch={revision,command:'position',targetPct,session:token,matched:false,
-    waitUntil:now+3500,showUntil:now+50000,terminalShown:false};
-  });
- }finally{
-  pendingPositionTarget=null;
-  renderDoor();
- }
+function openMatterPairing(){
+ if(!busy&&token&&canOpenMatter())
+  mutate('/matter/open',{confirm:'MOPEN'},'Matter pairing window opened.','matterMessage',canOpenMatter);
 }
-function sendLight(target){
- const door=freshBusFeedback();
- if(busy||!token||lightRequest||door?.light_pending||typeof door?.light!=='boolean'||door.light===target){
-  renderDoor();return;
- }
- const request={target,revision:null,before:lightRevision(door.light_revision),deadline:Date.now()+3500};
- lightRequest=request;lightWatchUntil=request.deadline;renderDoor();
- mutate('/motion',{command:target?'light_on':'light_off'},()=>{
-  const live=freshBusFeedback();
-  return lightRequest===request&&!live?.light_pending&&typeof live?.light==='boolean'&&live.light!==target;
- },response=>{
-  request.revision=typeof response.light_revision==='string'?lightRevision(response.light_revision):request.before+1n;
- }).then(accepted=>{
-  if(!accepted&&lightRequest===request){lightRequest=null;renderDoor();}
-  scheduleLightRead();
- });
-}
-el('doorLight').addEventListener('click',()=>{
- const door=freshBusFeedback();
- if(el('doorLight').disabled||typeof door?.light!=='boolean')return;
- lightDebounce??={target:!door.light,timer:null};
- clearTimeout(lightDebounce.timer);
- lightDebounce.timer=setTimeout(()=>{
-  const {target}=lightDebounce;lightDebounce=null;sendLight(target);
- },250);
- renderDoor();
+el('homekitIcon').addEventListener('click',()=>togglePairing('homekit'));
+el('matterIcon').addEventListener('click',()=>togglePairing('matter'));
+el('homekitNope').addEventListener('click',()=>closePairing(true));
+el('matterNope').addEventListener('click',()=>closePairing(true));
+document.addEventListener('click',event=>{
+ if(!selectedPairing)return;
+ if(el(selectedPairing+'Panel').contains(event.target)){
+  if(el(selectedPairing+'Panel').dataset.unpair!=='true')closePairing();
+ }else if(event.target!==el(selectedPairing+'Icon'))closePairing();
 });
-
-function poll(force=false){
+document.addEventListener('keydown',event=>{
+ if(event.key==='Escape'&&selectedPairing){event.preventDefault();closePairing(true);}
+});
+const syslogPanel=el('syslogPanel');
+let startedOnSyslogBackdrop=false;
+syslogPanel.addEventListener('pointerdown',event=>{startedOnSyslogBackdrop=event.target===syslogPanel;});
+syslogPanel.addEventListener('click',event=>{
+ if(startedOnSyslogBackdrop&&event.target===syslogPanel)syslogPanel.close();
+ startedOnSyslogBackdrop=false;
+});
+el('syslogIcon').addEventListener('click',()=>{
+ cancelDrag();
+ closePairing();
+ syslogDirty=false;
+ syslogLoaded=false;
+ clearSyslogError();
  controls();
- refresh(force);
- refreshSyslog(force);
-}
-poll(true);
-setInterval(()=>poll(),3000);
-window.addEventListener('online',()=>poll(true));
-document.addEventListener('visibilitychange',()=>{
- if(document.hidden){
-  statusAt=null;lastTravel=null;doorReceiptWatch=null;cancelLightWatch();cancelMotionWatch();cancelDrag();controls();
- }else poll(true);
+ if(!syslogPanel.open)syslogPanel.showModal();
+ refreshSyslog();
 });
+el('syslogCancel').addEventListener('click',()=>el('syslogPanel').close());
+el('syslogEndpoint').addEventListener('input',()=>{syslogDirty=true;clearSyslogError();});
+el('syslogForm').addEventListener('submit',saveSyslog);
+function cancelDrag(){
+ if(!drag)return;
+ suppressClick=true;drag=null;renderDoor();
+}
+const doorControl=el('doorControl');
+doorControl.addEventListener('pointerdown',event=>{
+ if(!event.isPrimary||event.button!==0||drag||selectedPairing)return;
+ suppressClick=false;
+ if(!canDrag())return;
+ drag={id:event.pointerId,x:event.clientX,y:event.clientY,start:position(currentDoor()),
+  travel:Math.min(200,doorControl.getBoundingClientRect().height*.68),active:false};
+ doorControl.setPointerCapture(event.pointerId);
+});
+function moveDrag(event){
+ if(!drag||event.pointerId!==drag.id)return;
+ if(!canDrag()){cancelDrag();return;}
+ const dy=drag.y-event.clientY,dx=drag.x-event.clientX;
+ if(!drag.active){
+  if(Math.max(Math.abs(dx),Math.abs(dy))<7)return;
+  if(Math.abs(dx)>Math.abs(dy)){cancelDrag();return;}
+  drag.active=true;suppressClick=true;
+ }
+ drag.preview=Math.max(0,Math.min(100,drag.start+dy*100/drag.travel));
+ drag.target=Math.round(drag.preview);
+ renderDoor();
+}
+doorControl.addEventListener('pointermove',moveDrag);
+doorControl.addEventListener('pointerup',event=>{
+ if(!drag||event.pointerId!==drag.id)return;
+ moveDrag(event);
+ if(!drag)return;
+ const {active,target,start}=drag;
+ drag=null;
+ if(active&&target!==start&&canDrag()){
+  sendDoor('position',target);
+ }
+ renderDoor();
+});
+for(const event of ['pointercancel','lostpointercapture']){
+ doorControl.addEventListener(event,e=>{if(e.pointerId===drag?.id)cancelDrag();});
+}
+window.addEventListener('blur',cancelDrag);
+doorControl.addEventListener('click',event=>{
+ if(event.detail!==0&&suppressClick)return;
+ if(selectedPairing||!doorAvailable())return;
+ sendDoor(doorCommand(currentDoor()));
+});
+el('lightIcon').addEventListener('click',()=>{
+ if(el('lightIcon').disabled)return;
+ const light=freshBusFeedback()?.light;
+ if(typeof light!=='boolean')return;
+ // Keep the first target while debouncing repeated clicks.
+ lightRequest??={on:!light,pending:false,accepted:false};
+ clearTimeout(lightTimer);
+ lightTimer=setTimeout(()=>sendLight(lightRequest),lightDebounceMs);
+ renderLight();
+});
+el('unpair').addEventListener('click',()=>{
+ if(!el('unpair').disabled)mutate('/unpair',{confirm:'UNPAIR'},'Unpaired.','homekitMessage',()=>state?.paired_controllers>0);
+});
+el('matterUnpair').addEventListener('click',async()=>{
+ if(el('matterUnpair').disabled)return;
+ if(await mutate('/matter/unpair',{confirm:'MUNPAIR'},'Matter unpaired.','matterMessage',()=>state?.matter==='active')
+   && selectedPairing==='matter')closePairing(true);
+});
+refresh();
+setInterval(()=>{refresh();refreshSyslog();},3000);
+window.addEventListener('online',()=>refresh());
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){clearTimeout(doorReadTimer);cancelDrag();clearDoorPlayback(paintedPosition);}
+ else refresh();
+});
+reducedDoorMotion.addEventListener('change',()=>recordDoorPosition(currentDoor()));
 </script>
 <script type="module">
 // BEGIN qrcode-generator 2.0.4 dist/qrcode.mjs (MIT, unchanged; see LICENSES/qrcode-generator-MIT.txt)
@@ -4010,4 +3489,6 @@ export default qrcode;
 export const stringToBytes = qrcode.stringToBytes;
 // END qrcode-generator 2.0.4
 window.qrcode = qrcode;
+showPairing();
+showMatter();
 </script></html>

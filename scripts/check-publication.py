@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 LIMIT = 2 * 1024 * 1024
+UI_IMAGE_LIMIT = 512 * 1024
 RULES = {
     'local-path': rb'(?i)(?:/(?:Users|home)/[a-z0-9._-]+/|file:' rb'///|/dev/(?:cu|tty)\.usbmodem[0-9])',
     'private-ipv4': rb'(?<![\d.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?!\d)',
@@ -59,6 +60,22 @@ def fixture_digests():
     return fixture_digests.values
 
 
+def allowed_ui_image(path, data):
+    parts = PurePosixPath(path).parts
+    if len(parts) != 3 or parts[:2] != ('main', 'www'):
+        return False
+    if not 0 < len(data) <= UI_IMAGE_LIMIT:
+        return False
+    suffix = PurePosixPath(parts[2]).suffix.lower()
+    if suffix == '.jpg':
+        return data.startswith(b'\xff\xd8\xff')
+    if suffix == '.png':
+        return data.startswith(b'\x89PNG\r\n\x1a\n')
+    if suffix == '.webp':
+        return len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP'
+    return False
+
+
 def findings(data, path=''):
     for rule, pattern in RULES.items():
         for match in pattern.finditer(data):
@@ -91,6 +108,10 @@ class Audit:
 
     def check(self, path, data):
         self.scanned.add(path)
+        if allowed_ui_image(path, data):
+            for rule, line in findings(data, path):
+                self.report(path, rule, line)
+            return
         if len(data) > LIMIT or b'\0' in data:
             self.report(path, 'binary-or-oversize')
             return

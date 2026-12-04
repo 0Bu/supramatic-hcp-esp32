@@ -113,6 +113,39 @@ class PublicationTests(unittest.TestCase):
         self.assertIn('access-token', result.stderr)
         self.assertNotIn(SYNTHETIC_TOKEN, result.stderr)
 
+    def test_ui_artwork_images_require_magic_headers_location_and_clean_metadata(self):
+        www = self.repo / 'main/www'
+        www.mkdir(parents=True)
+        (self.repo / 'docs').mkdir()
+        valid_images = {
+            'art.png': b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR',
+            'photo.jpg': b'\xff\xd8\xff\xe0\x00\x10JFIF\x00',
+            'spray.webp': b'RIFF\x18\x00\x00\x00WEBPVP8 \x00',
+        }
+        for name, payload in valid_images.items():
+            (www / name).write_bytes(payload)
+        self.assertEqual(self.check('--worktree').returncode, 0)
+        self.git('add', 'main/www')
+        self.assertEqual(self.check('--index').returncode, 0)
+
+        (www / 'leak.png').write_bytes(valid_images['art.png'] + SYNTHETIC_TOKEN.encode())
+        leak = self.check('--worktree')
+        self.assertEqual(leak.returncode, 1)
+        self.assertIn('access-token', leak.stderr)
+        self.assertNotIn(SYNTHETIC_TOKEN, leak.stderr)
+        (www / 'leak.png').unlink()
+
+        (www / 'fake.png').write_bytes(b'NOTPNG\x00\x01\x02')
+        fake = self.check('--worktree')
+        self.assertEqual(fake.returncode, 1)
+        self.assertIn('binary-or-oversize', fake.stderr)
+        (www / 'fake.png').unlink()
+
+        (self.repo / 'docs/pic.png').write_bytes(valid_images['art.png'])
+        outside = self.check('--worktree')
+        self.assertEqual(outside.returncode, 1)
+        self.assertIn('binary-or-oversize', outside.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

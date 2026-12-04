@@ -36,24 +36,29 @@ if(active_profile STREQUAL "homekit_matter")
 endif()
 if(active_profile MATCHES "^homekit")
     # Only the station-network UI is embedded; Wi-Fi onboarding uses Matter/BLE.
-    set(pages ui)
-    set(embedded)
-    foreach(page IN LISTS pages)
-        list(APPEND embedded "${CMAKE_CURRENT_BINARY_DIR}/${page}.html.gz")
-    endforeach()
+    set(embedded "${CMAKE_CURRENT_BINARY_DIR}/ui.html.gz")
     idf_component_register(SRCS ${sources} INCLUDE_DIRS "." REQUIRES ${dependencies}
                            EMBED_FILES ${embedded})
-    # Served with Content-Encoding: gzip. -n omits name/timestamp, so the embedded bytes depend
-    # only on the page source.
-    foreach(page IN LISTS pages)
-        add_custom_command(
-            OUTPUT  "${CMAKE_CURRENT_BINARY_DIR}/${page}.html.gz"
-            COMMAND gzip -9 -n -c "${CMAKE_CURRENT_SOURCE_DIR}/www/${page}.html"
-                    > "${CMAKE_CURRENT_BINARY_DIR}/${page}.html.gz"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/www/${page}.html"
-            COMMENT "Gzipping www/${page}.html -> ${page}.html.gz"
-            VERBATIM)
-    endforeach()
+    idf_build_get_property(python PYTHON)
+    set(bundle_ui "${CMAKE_SOURCE_DIR}/scripts/bundle-home-ui.py")
+    add_custom_command(
+        OUTPUT "${embedded}"
+        COMMAND "${python}" "${bundle_ui}" "${embedded}"
+        DEPENDS "${bundle_ui}" "${CMAKE_CURRENT_SOURCE_DIR}/www/ui.html"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/door-graffiti.jpg"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/door-graffiti-portrait.jpg"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/garage-toolbar.png"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/garage-workshop.jpg"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/garage-workshop-portrait.jpg"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/graffiti-wall.jpg"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/popup-spray.webp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/pairing-lettering.png"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/pairing-spray.png"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/popup-config.webp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/popup-actions.webp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/www/wall-tag.webp"
+        COMMENT "Bundling and gzipping the home-network UI"
+        VERBATIM)
     add_custom_target(supramatic_pages_gz DEPENDS ${embedded})
     add_dependencies(${COMPONENT_LIB} supramatic_pages_gz)
 else()
