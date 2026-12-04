@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "ota_release_source.hpp"
 #include "cJSON.h"
 #include "esp_app_desc.h"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Passive USB-only receiver: no ULP, NVS, network, HAP, bus reply or OTA receiver.
 #include "../../../main/board_profile.hpp"
 #include "driver/gpio.h"

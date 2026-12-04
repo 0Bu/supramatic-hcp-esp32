@@ -1,6 +1,6 @@
 #pragma once
 // URL percent-decoding adapted from tesla-key-esp32/main/provisioning.cpp,
-// commit 930b6967b296dab8a08c72890eb4e9662344621a (AGPL-3.0).
+// commit 930b6967b296dab8a08c72890eb4e9662344621a (same author; see docs/REUSE.md).
 // Its allocating substring search is replaced with a bounded, whole-form parser:
 // exact field names, rejection of duplicates and unknown fields, and atomic publication.
 #include "door_card_name.hpp"

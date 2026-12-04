@@ -1,6 +1,7 @@
-// SPDX-License-Identifier: AGPL-3.0-only
-// HTTP/rollback patterns adapted from Tesla (AGPL-3.0); Wi-Fi setup is Matter-only.
-// See docs/REUSE.md. The project owns STA; native HAP serializes its database and management jobs.
+// SPDX-License-Identifier: MIT
+// HTTP/rollback patterns adapted from tesla-key-esp32 (same author; see docs/REUSE.md); Wi-Fi setup
+// is Matter-only. See docs/REUSE.md. The project owns STA; native HAP serializes its database and
+// management jobs.
 #include "provisioning.hpp"
 #include "setup_store.hpp"
 #include "matter_setup.hpp"

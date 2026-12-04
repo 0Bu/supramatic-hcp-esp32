@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Offline evidence utility, not a generated expectation or a hardware test.
 #include "logic/hcp_uap1.hpp"
 #include <algorithm>

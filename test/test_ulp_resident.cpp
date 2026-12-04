@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "ulp/resident_view.hpp"
 #include "ulp/migration.hpp"
 #include <array>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Actual nonblocking adapter against clock, netif, ping and allocation failure controls.
 #include "network_health.hpp"
 #include "esp_netif.h"

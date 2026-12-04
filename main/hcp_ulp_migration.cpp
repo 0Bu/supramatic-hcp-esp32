@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "hcp_ulp_migration.hpp"
 #include "hcp_ulp.hpp"
 #include "hcp_bus_esp32.hpp"

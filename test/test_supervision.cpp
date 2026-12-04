@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "logic/supervision.hpp"
 #include "logic/network_watch.hpp"
 #include <cassert>

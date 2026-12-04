@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Runs the production orchestration with scheduled jobs, HTTPS and flash replaced by adapters.
 #include "ota_release.hpp"
 #include "ota_release_source.hpp"

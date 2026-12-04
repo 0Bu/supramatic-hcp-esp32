@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Offline browser acceptance against the delivered page; never contacts a device.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -689,9 +689,10 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     });
     await flasher.goto('http://flasher.test/');
     const footerLinks=flasher.locator('.installer-footer a:visible');
-    assert.deepEqual(await footerLinks.allTextContents(),['AGPL-3.0']);
+    const expectedFooter=['MIT','esptool-js (Apache-2.0)','Third-party notices','qrcode-generator (MIT)','Source'];
+    assert.deepEqual(await footerLinks.allTextContents(),expectedFooter);
     await flasher.goto('http://flasher.test/'+publicPrefix);
-    assert.deepEqual(await footerLinks.allTextContents(),['AGPL-3.0']);
+    assert.deepEqual(await footerLinks.allTextContents(),expectedFooter);
     assert.equal(await footerLinks.nth(0).getAttribute('href'),'./LICENSE');
     assert.equal(await flasher.locator('#installer-source').count(),0);
     await checkInstallerLogo(flasher);

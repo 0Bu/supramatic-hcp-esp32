@@ -1,6 +1,6 @@
 #include "diagnostics.hpp"
 namespace diagnostics = supramatic::diagnostics;
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Compile the actual gesture handler and factory reset for the sole supported AtomS3 Lite/A131
 // mapping.
 #include "board_profile.hpp"

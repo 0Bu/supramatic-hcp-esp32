@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Actual pinned SDK persistence/publication and add/remove endpoint behavior.
 #include "esp_hap_controllers.h"
 #include <cassert>

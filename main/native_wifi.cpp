@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // The project owns Wi-Fi configuration; the HAP SDK never provisions or persists it.
 #include "native_wifi.hpp"
 #include "matter_setup.hpp"

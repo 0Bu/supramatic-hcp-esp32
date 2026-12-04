@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Compile and test the production MCP HTTP handler against bounded fakes.
 #include "mcp_server.hpp"
 #include "diagnostics.hpp"

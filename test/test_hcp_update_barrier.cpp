@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Run the production Core-1 owner and producer APIs on separate threads. All UART I/O is fake.
 #include "hcp_bus_esp32.hpp"
 #include "logic/hcp_rtu.hpp"

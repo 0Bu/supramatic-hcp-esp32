@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "sdkconfig.h"
 #include "esp_log.h"
 #include "hcp_bus_esp32.hpp"

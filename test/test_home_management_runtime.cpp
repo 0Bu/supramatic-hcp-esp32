@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Actual provisioning owner and setup-code response against SDK adapters; no NVS or HAP proof.
 #include "logic/setup_config.hpp"
 #include "logic/light_target.hpp"

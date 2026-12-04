@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Checked fixed-blob/readback seam following Tesla nvs_blob_load/config-store patterns.
 #include "setup_store.hpp"
 #include "nvs.h"

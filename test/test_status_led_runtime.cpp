@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Execute the real RMT adapter with asynchronous pointer retention and injected failures.
 #include "../main/status_led.cpp"
 #include <cassert>

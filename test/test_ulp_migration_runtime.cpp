@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Compile the actual management endpoint. No hardware/timing/signature claim.
 #include "../main/hcp_ulp_migration.cpp"
 #include <cassert>

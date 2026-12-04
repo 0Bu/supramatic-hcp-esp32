@@ -32,6 +32,14 @@ def extract_filenames(files_payload: object) -> list[str]:
     return names
 
 
+def is_fork_pr(live: dict, repository: str) -> bool:
+    head = live.get("head") or {}
+    if "repo" not in head:
+        return False
+    head_repo = head["repo"]
+    return head_repo is None or head_repo.get("full_name") != repository
+
+
 def check(event: dict, live: dict, files_payload: object | None = None) -> None:
     event_pr = event["pull_request"]
     repository = event["repository"]["full_name"]
@@ -53,7 +61,11 @@ def check(event: dict, live: dict, files_payload: object | None = None) -> None:
         raise ValueError("missing or oversized PR title")
     if not isinstance(body, str) or len(body) > 65536:
         raise ValueError("oversized PR body")
-    if files_payload is not None and not live["head"].get("ref", "").startswith("renovate/maintenance-"):
+    if (
+        files_payload is not None
+        and not live["head"].get("ref", "").startswith("renovate/maintenance-")
+        and not is_fork_pr(live, repository)
+    ):
         changed_files = extract_filenames(files_payload)
         errors = validate_pr_body(body, live["head"]["sha"], changed_files)
         if errors:
@@ -136,6 +148,9 @@ def check_renovate_maintenance(live: dict) -> None:
     """Accept only allowlisted non-firmware pin changes on an automerge branch."""
     if not live["head"].get("ref", "").startswith("renovate/maintenance-"):
         return
+    base_repo = (live.get("base", {}).get("repo") or {}).get("full_name")
+    if base_repo and is_fork_pr(live, base_repo):
+        raise ValueError("Renovate maintenance branches must originate from this repository")
     base, head = (live[side]["sha"] for side in ("base", "head"))
 
     def git(*args: str) -> bytes:

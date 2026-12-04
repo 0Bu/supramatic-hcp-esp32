@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Policies informed by tesla-key-esp32 (8e1273a) and daikin-altherma-esp32
 // (9e20c1a). See docs/REUSE.md for attribution. No SDK or hardware assumptions.
 #pragma once

@@ -44,9 +44,9 @@ When the worktree is clean, `scripts/check-local.sh` writes a HEAD-SHA receipt t
 
 ## Lightweight PR Policy and Required Stamps
 
-Pull requests do not run heavy Docker SDK builds or test suites in GitHub Actions:
-- `.github/workflows/pr-policy.yml` (`gates`) checks out only the trusted base commit, inspects inert PR metadata, git history privacy (`scripts/check-publication.py`), and changed filenames from GitHub's API, and verifies the HEAD-SHA checkboxes in the PR body via `scripts/check-pr-metadata.py`.
-- `.github/workflows/build.yml` skips its heavy jobs on `pull_request` (allowing the required aggregate `build` check to pass fast once `gates` approves), while running all mechanical gates (including `tools/agent-hooks/selftest.sh`), 3-profile SDK builds, and ULP bridge verification on `push` to `main` and `workflow_dispatch`.
+Pull requests do not run heavy Docker SDK firmware builds in GitHub Actions:
+- `.github/workflows/pr-policy.yml` (`gates`) checks out only the trusted base commit, inspects inert PR metadata, git history privacy (`scripts/check-publication.py`), and changed filenames from GitHub's API, and verifies the HEAD-SHA checkboxes in same-repo PR bodies via `scripts/check-pr-metadata.py` (external fork PRs and Renovate maintenance PRs are exempt from maintainer SHA stamps).
+- `.github/workflows/build.yml` runs `mechanical_gates` (publication privacy, contracts, `tools/agent-hooks/selftest.sh`, formatting, host mocks, runtime integration tests, and sanitizers) on all `pull_request`, `push` to `main`, and `workflow_dispatch` events, while running the 3-profile Docker SDK builds and ULP bridge verification on `push` to `main` and `workflow_dispatch`.
 
 Required PR body stamps for non-Renovate PRs (`- [x] ... @ <40-hex-head-sha>`):
 - Always: `$local-checks`, `$project-review`

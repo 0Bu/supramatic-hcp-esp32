@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "ulp_update_guard.hpp"
 #include "logic/ulp_continuation.hpp"
 #include "ulp_flash_probe.hpp"

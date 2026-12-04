@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "diagnostics.hpp"
 #include "monitoring.hpp"
 #include "syslog.hpp"

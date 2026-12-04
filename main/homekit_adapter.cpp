@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "homekit_adapter.hpp"
 #include "hap_backend.hpp"
 #include "provisioning.hpp"

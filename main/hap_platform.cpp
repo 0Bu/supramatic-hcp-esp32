@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Checked, isolated native HAP storage. The project owns Wi-Fi and factory reset.
 #include "hap_backend.hpp"
 #include <stddef.h>

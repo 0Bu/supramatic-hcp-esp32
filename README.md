@@ -10,6 +10,21 @@ Hörmann HCP2 bridge for **[AtomS3 Lite](https://shop.m5stack.com/products/atoms
 4. Connect to the HCP2 bus, check [wiring](docs/BOARDS.md)
 5. Open `http://supramatic-hcp-esp32.local/`
 
+## Safety
+
+- **Moving garage door hazard**: Automated or remote door actuation can cause personal injury or property damage. Keep the door in visual range during setup and testing, and ensure safety edges and photocells are functioning properly.
+- **Electrical wiring**: Disconnect drive mains power before changing RS-485 wiring. The HCP bus supply (~25 V) exceeds the A131 6–24 V input range; verify polarity and power isolation per [docs/BOARDS.md](docs/BOARDS.md).
+
+## Documentation
+
 [Setup](docs/PROVISIONING.md) · [Build](docs/BUILD.md) · [Agent setup](docs/AGENT_SETUP.md) · [Diagnostics](docs/DIAGNOSTICS.md) · [OTA](docs/OTA.md) · [ULP OTA](docs/ULP_KERNEL_OTA.md) · [LED](docs/LED.md) · [HCP2](docs/HCP2.md) · [Validation](docs/VALIDATION.md) · [ESPHome comparison](docs/COMPARISON.md)
 
-[AGPL-3.0](LICENSE) · [Attribution](docs/REUSE.md) · [Publishing](docs/PUBLISHING.md)
+## Contributing & Security
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Publishing](docs/PUBLISHING.md)
+
+## License & Disclaimer
+
+[MIT](LICENSE) · [Attribution](docs/REUSE.md)
+
+This is an independent open-source project and is not affiliated with, endorsed by, or supported by Hörmann. *Hörmann*, *SupraMatic*, *Apple HomeKit*, and *Matter* are trademarks of their respective owners. Software is provided under the [MIT License](LICENSE) without warranty; the bundled Espressif HAP component (`esp-homekit-sdk`) is subject to the [Espressif MIT License](integrations/esp_hap/ESPRESSIF-LICENSE.txt) for use on Espressif Systems products only.

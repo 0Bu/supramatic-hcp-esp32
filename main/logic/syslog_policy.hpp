@@ -1,6 +1,7 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Severity/RFC 5424 framing adapted from tesla-key-esp32 main/logic/syslog_policy.hpp
-// and main/syslog.cpp, commit 8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5 (AGPL-3.0).
+// and main/syslog.cpp, commit 8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5 (same author; see
+// docs/REUSE.md).
 #pragma once
 #include <cstdint>
 #include <cstdio>

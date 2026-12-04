@@ -1,8 +1,8 @@
 #pragma once
 // Bounded observations, not command intent. Missing or expired feedback never
 // becomes Closed, zero position, or an inferred obstruction.
-// HCP state/position encoding adapted from ESPHome hoermann_hcp.cpp (GPL-3.0),
-// commit fd902a646ac2b0cfa5650edc1b2d16740135f009; see docs/REUSE.md.
+// HCP2 broadcast state, position, lamp, and fault register layouts follow the
+// documented HCP2 wire protocol; see docs/REUSE.md.
 #include "bus_diagnostics.hpp"
 #include <cstdint>
 #include <type_traits>

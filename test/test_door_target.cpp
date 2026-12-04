@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "logic/door_target.hpp"
 #include "logic/door_receipt.hpp"
 #include <cassert>

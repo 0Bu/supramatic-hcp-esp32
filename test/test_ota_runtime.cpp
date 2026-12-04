@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Compile the whole production OTA adapter. SDK/signature/hash functions are failure adapters;
 // actual RSA verification and flash/boot behavior require their separate SDK/bench evidence.
 #define SUPRAMATIC_MONITOR_RUNTIME_TEST 1

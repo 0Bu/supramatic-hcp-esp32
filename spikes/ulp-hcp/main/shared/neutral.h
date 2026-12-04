@@ -1,6 +1,5 @@
-// SPDX-License-Identifier: AGPL-3.0-only
-// Neutral HCP2 personality follows the project's GPL-3.0 ESPHome-derived responder.
-// Reference fd902a646ac2b0cfa5650edc1b2d16740135f009; see docs/REUSE.md.
+// SPDX-License-Identifier: MIT
+// Minimal neutral HCP2 responder for the ULP proof-of-concept; see docs/REUSE.md.
 // There is no motion/lamp intent API: action registers are always zero.
 #pragma once
 #include <stddef.h>

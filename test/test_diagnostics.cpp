@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "logic/diagnostic_report.hpp"
 #include "logic/homekit_mapping.hpp"
 #include "logic/status_led.hpp"

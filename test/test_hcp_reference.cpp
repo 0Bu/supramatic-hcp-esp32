@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "../spikes/hcp-reference-capture/main/neutral.hpp"
 #include <array>
 #include <cassert>

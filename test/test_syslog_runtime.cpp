@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Compile the production cursor/transport policy against deterministic I/O failures.
 #include "syslog.hpp"
 #include "syslog_store.hpp"

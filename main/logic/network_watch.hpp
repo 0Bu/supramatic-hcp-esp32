@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Gateway evidence policy adapted from Daikin (MIT); see docs/REUSE.md.
 #pragma once
 #include <cstdint>
