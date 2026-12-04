@@ -190,9 +190,23 @@ ota_1,app,ota_1,0x320000,0x300000
 
     def test_pages_deploy_uses_archive_success_when_packaging_is_skipped(self):
         workflow = (ROOT / ".github/workflows/ota-release.yml").read_text()
-        deploy = workflow.split("\n  deploy:\n", 1)[1]
+        deploy = workflow.split("\n  deploy:\n", 1)[1].split("\n  github_release:\n", 1)[0]
         self.assertRegex(deploy, r"(?m)^    needs: archive$")
         self.assertIn("    if: ${{ !cancelled() && needs.archive.result == 'success' }}\n", deploy)
+
+    def test_github_release_runs_only_on_published_deploy(self):
+        workflow = (ROOT / ".github/workflows/ota-release.yml").read_text()
+        release_job = workflow.split("\n  github_release:\n", 1)[1]
+        self.assertRegex(release_job, r"(?m)^    needs: \[package, deploy\]$")
+        self.assertIn(
+            "    if: ${{ !cancelled() && inputs.publish && needs.package.result == 'success' && needs.deploy.result == 'success' }}\n",
+            release_job,
+        )
+        self.assertIn("      contents: write\n", release_job)
+        self.assertNotIn("pages: write", release_job)
+        self.assertNotIn("OTA_SIGNING_KEY", release_job)
+        self.assertIn('test "$GITHUB_REF" = refs/heads/main', release_job)
+        self.assertIn("python3 scripts/publish-github-release.py", release_job)
 
     def test_actions_are_commit_pinned(self):
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):

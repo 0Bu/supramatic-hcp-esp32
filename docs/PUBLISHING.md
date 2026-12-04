@@ -37,7 +37,11 @@ third-party components and notices.
 For a new release, run `ota-release` after the GitHub build for `main` passes.
 The workflow skips packaging when firmware inputs match the last public release.
 The default run verifies the key and bundle privately. Set `publish` to
-publish the Web Installer and signed OTA ZIP.
+publish the Web Installer and signed OTA ZIP, create the `v<version>` Git tag
+on `main`, and publish a GitHub Release with the verified OTA assets (`ota.zip`,
+signed `.bin`, `ota-artifact.json`, `ota-artifact.sig`, and `release.json`) once
+the Pages deployment succeeds (`publish=false` and `redeploy_current=true` do
+not create tags or GitHub Releases).
 `OTA_SIGNING_KEY` must contain the RSA key matching the project trust anchor.
 Only a newer stable version can be published. The device reads `stable.json`
 and verifies the signed index and application under its version path.

@@ -183,3 +183,33 @@ jobs:
       - name: Deploy the public downloads
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  github_release:
+    needs: [package, deploy]
+    if: ${{ !cancelled() && inputs.publish && needs.package.result == 'success' && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ota-download
+          path: ${{ runner.temp }}/ota-download
+      - name: Require current main before creating Git tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+      - name: Create Git tag and GitHub Release with verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/publish-github-release.py
+          --payload "$RUNNER_TEMP/ota-download"
+          --repo "$GITHUB_REPOSITORY"
+          --sha "$GITHUB_SHA"
