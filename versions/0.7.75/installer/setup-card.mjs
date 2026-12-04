@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 import qrcode from './vendor/qrcode-generator-2.0.4.mjs';
 import { parseMatterSetup, matterQr } from './matter-setup.mjs';
 
@@ -41,10 +41,10 @@ export function updateSetup(previous, text) {
   const matter = parseMatterSetup(text);
   const homekit = parseHomeKitSetup(text);
   if (device) {
-    const matterFinished = device.matter !== 'commissioning' && (device.saved || device.paired ||
+    const matterFinished = device.matter !== 'commissioning' && device.matter !== 'closed' && (device.saved || device.paired ||
       ['awaiting_homekit', 'leaving', 'active'].includes(device.matter));
     next = { ...previous, device, matterFinished, failed: device.error || device.matter === 'error' };
-    if (matterFinished || next.failed) next.matter = null;
+    if (matterFinished || device.matter === 'closed' || next.failed) next.matter = null;
     if (device.paired || !device.ready || next.failed) next.homekit = null;
   } else if (matter && !previous.matterFinished && !previous.failed) {
     next = { ...previous, matter };
@@ -52,8 +52,9 @@ export function updateSetup(previous, text) {
     next = { ...previous, homekit };
   } else if (text === 'MATTER_EVENT commissioning_complete') {
     next = { ...previous, matter: null, matterFinished: true };
-  } else if (text === 'MATTER_EVENT last_fabric_removed; restarting_commissioning' && !previous.device?.paired) {
-    next = { ...emptySetup(), device: previous.device ? { ...previous.device, matter: 'commissioning', ready: false } : null };
+  } else if (text === 'MATTER_EVENT last_fabric_removed; native_homekit_preserved') {
+    next = { ...previous, matter: null, matterFinished: false,
+      device: previous.device ? { ...previous.device, matter: 'closed' } : null };
   } else if (/^SETUP_RECOVERY homekit=stopped /.test(text)) {
     next = { ...previous, matter: null, homekit: null, failed: true };
   }
@@ -70,6 +71,7 @@ export function inactiveQr(done) {
 export function setupPresentation(state) {
   const device = state.device;
   const matterSkipped = Boolean(device && ['disabled', 'portal'].includes(device.matter));
+  const matterClosed = device?.matter === 'closed';
   const matterDone = state.matterFinished || matterSkipped;
   const wifiDone = Boolean(device?.ready && !state.failed);
   const wifiConnected = Boolean(device?.wifi && device?.saved);
@@ -80,8 +82,8 @@ export function setupPresentation(state) {
   const stage = commissioning ? 1 : complete ? 4 : wifiDone || wifiConnected ? 3 : matterDone || device?.wifi ? 2 : 1;
   const title = ['Setup Matter', 'Setup WiFi', 'Setup HomeKit'][Math.min(stage, 3) - 1];
   return { visible: true, stage, title, complete,
-    failed: state.failed, wifiDone, wifiConnected, paired, homeDone, matterDone, matterSkipped,
-    matterCode: !matterDone && !state.failed ? state.matter : null,
+    failed: state.failed, wifiDone, wifiConnected, paired, homeDone, matterDone, matterSkipped, matterClosed,
+    matterCode: !matterDone && !matterClosed && !state.failed ? state.matter : null,
     homekitCode: wifiDone && !paired && !state.failed ? state.homekit : null };
 }
 
@@ -102,7 +104,7 @@ export function attachSetupCard(document) {
       frame.setAttribute('aria-label', done ? `${key} setup completed` : code ? `${key} setup QR code` : `${key} code not available yet`);
       el(`setup-${key}-code`).textContent = code ? code.manual : done ? key === 'homekit' ? '•••-••-•••' : '•••••••••••' : '—';
       el(`setup-${key}-status`).textContent = done ? key === 'homekit' ? view.homeDone ? 'HomeKit connected' : 'Pairing saved' : view.matterSkipped ? 'Not required' : 'Complete'
-        : code ? 'Ready' : key === 'homekit' ? view.failed ? 'Unavailable' : view.wifiConnected ? 'Preparing…' : 'Pending WiFi' : 'Waiting';
+        : code ? 'Ready' : key === 'homekit' ? view.failed ? 'Unavailable' : view.wifiConnected ? 'Preparing…' : 'Pending WiFi' : view.matterClosed ? 'Closed' : 'Waiting';
     }
   };
   const reset = () => { state = emptySetup(); render(); };
