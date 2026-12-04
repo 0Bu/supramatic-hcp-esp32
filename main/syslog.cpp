@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Reused-socket, bounded best-effort forwarding follows tesla-key-esp32 main/syslog.cpp,
 // commit 8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5. This owner polls the existing
 // redacted RAM ring. Transport and trace state belong exclusively to the monitoring IO task.

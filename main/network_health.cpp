@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Nonblocking owner adaptation of the Daikin/Tesla LAN watchdog; see docs/REUSE.md.
 #include "network_health.hpp"
 #include "esp_netif.h"

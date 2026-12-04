@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "mcp_server.hpp"
 #include "diagnostics.hpp"
 #include "hcp_bus_esp32.hpp"

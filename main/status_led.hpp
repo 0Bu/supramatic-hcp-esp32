@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #pragma once
 // The status LED (legend: docs/LED.md). One task renders the pattern that logic/status_led.hpp
 // chooses; everyone else only stores inputs, so no caller blocks or allocates.

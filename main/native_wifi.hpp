@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #pragma once
 #include "esp_netif.h"
 #include "esp_wifi.h"

@@ -1,11 +1,10 @@
 #pragma once
-// Minimal HCP2 accessory personality: enumeration and neutral status replies.
-// HCP personality adapted from ESPHome hoermann_hcp.{cpp,h} (GPL-3.0), commit
-// fd902a646ac2b0cfa5650edc1b2d16740135f009. See docs/REUSE.md for provenance.
+// Minimal HCP2 accessory responder: enumeration, status polling, and broadcast decoding.
+// HCP2 wire register blocks, status/pause framing, and scan constants follow the
+// documented HCP2 protocol and MIT-licensed RaHehl/esphome-hcpbridge hcp2_codec.{cpp,h},
+// f26138c, with upstream credit to Gifford47/HCPBridgeMqtt. See docs/REUSE.md.
 // Motion intents are consumed only by matching 8-register status polls.
 // Five-register scan replies carry identity constants, never movement.
-// Pause wire values follow RaHehl/esphome-hcpbridge hcp2_codec.{cpp,h}, f26138c,
-// with upstream credit to Gifford47/HCPBridgeMqtt. See docs/REUSE.md.
 // process() receives ONE complete, RTU-silence-delimited ADU from its sole transport
 // owner. Fragment assembly, parity handling, timing and thread safety are runtime
 // responsibilities. Neither enumeration nor a poll proves fresh door feedback.

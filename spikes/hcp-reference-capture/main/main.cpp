@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Independent native UART neutral responder and USB trace, not product firmware.
 #include "../../../main/board_profile.hpp"
 #include "neutral.hpp"

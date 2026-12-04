@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Station selection/authentication policy adapted from Daikin and Tesla; see docs/REUSE.md.
 #include "esp_wifi.h"
 #include <cstring>

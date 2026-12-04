@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 import qrcode from './vendor/qrcode-generator-2.0.4.mjs';
 import { parseMatterSetup, matterQr } from './matter-setup.mjs';
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Actual supervisor task, storage, HTTP deadline and staged recovery against a deterministic SDK.
 #include "monitoring.hpp"
 #include "diagnostics.hpp"

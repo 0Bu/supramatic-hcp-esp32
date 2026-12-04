@@ -19,7 +19,6 @@ permissions:
 
 jobs:
   mechanical_gates:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -102,7 +101,7 @@ jobs:
         run: bash scripts/ci-build-ulp-bridge.sh
 
   build:
-    # Keep the required check name; PR verification runs locally via scripts/check-local.sh and pr-policy.yml.
+    # Keep the required check name; PRs run mechanical_gates while full SDK builds run locally and on main.
     needs: [mechanical_gates, compile_esp32s3, compile_matter, compile_ulp_bridge]
     if: always()
     runs-on: ubuntu-24.04
@@ -116,11 +115,11 @@ jobs:
           MATTER_RESULT: ${{ needs.compile_matter.result }}
           BRIDGE_RESULT: ${{ needs.compile_ulp_bridge.result }}
         run: |
+          test "$MECHANICAL_RESULT" = success
           if [ "$EVENT_NAME" = pull_request ]; then
-            echo "PR verification runs locally via scripts/check-local.sh and is checked by pr-policy.yml (gates)."
+            echo "PR host/contract/sanitizer checks passed; SDK firmware builds run locally and on main."
             exit 0
           fi
-          test "$MECHANICAL_RESULT" = success
           test "$COMPILE_RESULT" = success
           test "$MATTER_RESULT" = success
           test "$BRIDGE_RESULT" = success

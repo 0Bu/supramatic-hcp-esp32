@@ -1,7 +1,7 @@
 #pragma once
-// Adapted from tesla-key-esp32/main/logic/wifi_credentials.hpp (AGPL-3.0),
-// commit 930b6967b296dab8a08c72890eb4e9662344621a. Namespace and noexcept
-// adapted; byte-preserving credential rules are retained.
+// Adapted from tesla-key-esp32/main/logic/wifi_credentials.hpp
+// commit 930b6967b296dab8a08c72890eb4e9662344621a (same author; see docs/REUSE.md).
+// Namespace and noexcept adapted; byte-preserving credential rules are retained.
 #include <string_view>
 
 namespace supramatic::setup {

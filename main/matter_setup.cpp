@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Matter commissions station Wi-Fi and remains active with direct OnOff Light
 // (EP 1), Matter 1.5 Closure GarageDoor (EP 2), and ClosurePanel (EP 3) endpoints.
 #include "matter_setup.hpp"

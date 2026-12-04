@@ -181,8 +181,12 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertLess(text.index("run: python3 scripts/fetch-components.py\n"),
                         text.index("run: scripts/run-contract-tests.sh"))
         self.assertIn("tools/agent-hooks/selftest.sh", host_job)
-        self.assertIn("if: github.event_name != 'pull_request'", host_job)
+        self.assertNotIn("if: github.event_name != 'pull_request'", host_job)
+        for sdk_job in (idf_job, matter_job, bridge_job):
+            self.assertIn("if: github.event_name != 'pull_request'", sdk_job)
         self.assertIn("if [ \"$EVENT_NAME\" = pull_request ]; then", required_job)
+        self.assertLess(required_job.index('test "$MECHANICAL_RESULT" = success'),
+                        required_job.index('if [ "$EVENT_NAME" = pull_request ]; then'))
 
     def test_pages_deploy_uses_archive_success_when_packaging_is_skipped(self):
         workflow = (ROOT / ".github/workflows/ota-release.yml").read_text()
@@ -216,7 +220,7 @@ class MetadataContracts(unittest.TestCase):
             "number": 1,
             "state": "open",
             "base": {"repo": {"full_name": "owner/supramatic-hcp-esp32"}, "ref": "main", "sha": "a" * 40},
-            "head": {"sha": head, "ref": "agentic_setup_firmware"},
+            "head": {"repo": {"full_name": "owner/supramatic-hcp-esp32"}, "sha": head, "ref": "agentic_setup_firmware"},
             "title": "Add bounded HCP responder",
             "body": (
                 f"- [x] `$local-checks` passed (host-only) @ {head}\n"
@@ -285,3 +289,18 @@ class MetadataContracts(unittest.TestCase):
         renovate_event = copy.deepcopy(self.event)
         renovate_event["pull_request"]["head"]["ref"] = "renovate/maintenance-node-26.x"
         metadata.check(renovate_event, renovate_live, [{"filename": ".github/workflows/build.yml"}])
+
+        # External fork PRs (including deleted-fork heads) are exempt from internal SHA stamps
+        for fork_repo in ({"full_name": "contributor/supramatic-hcp-esp32"}, None):
+            fork_live = copy.deepcopy(self.live)
+            fork_live["head"]["repo"] = fork_repo
+            fork_live["body"] = "External contributor change."
+            fork_event = copy.deepcopy(self.event)
+            fork_event["pull_request"]["head"]["repo"] = fork_repo
+            metadata.check(fork_event, fork_live, [{"filename": "main/provisioning.cpp"}])
+
+        # Fork PRs cannot claim Renovate maintenance auto-merge exemption scope
+        fork_renovate = copy.deepcopy(renovate_live)
+        fork_renovate["head"]["repo"] = {"full_name": "contributor/supramatic-hcp-esp32"}
+        with self.assertRaisesRegex(ValueError, "originate from this repository"):
+            metadata.check_renovate_maintenance(fork_renovate)

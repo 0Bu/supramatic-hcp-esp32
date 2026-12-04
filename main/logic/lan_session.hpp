@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #pragma once
 // Home-network request gating. The LAN session token guards request intent (cross-origin and
 // blind-submission safety), not an individual user identity; the product decision and its

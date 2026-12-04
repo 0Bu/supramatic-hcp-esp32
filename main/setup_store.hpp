@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #pragma once
 #include "logic/door_card_name.hpp"
 #include "logic/setup_config.hpp"

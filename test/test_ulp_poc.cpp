@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "../spikes/ulp-hcp/main/shared/probe.h"
 #include "../spikes/ulp-hcp/main/shared/neutral.h"
 #include "../spikes/ulp-hcp/main/shared/restart_proof.h"

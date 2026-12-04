@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "ota_release.hpp"
 #include "ota_release_source.hpp"
 #include "diagnostics.hpp"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // The status LED: the AtomS3 Lite's RMT-driven SK6812 pixel.
 // Inputs arrive as atomics from the setup owner, the button handler and HomeKit's identify; only
 // this task touches the hardware. It recomputes the phase every slice, so a change shows within

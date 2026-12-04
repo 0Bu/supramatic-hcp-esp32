@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "../spikes/ulp-hcp/main/shared/scratch_test.h"
 #include <algorithm>
 #include <cassert>

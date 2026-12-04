@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Execute the native HAP persistence boundary against failed init/commit/readback controls.
 #include "hap_backend.hpp"
 #include <stddef.h>

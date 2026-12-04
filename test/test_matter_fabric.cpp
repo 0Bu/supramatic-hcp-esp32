@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Production fabric removal against a bounded CHIP fixture: it closes the commissioning window,
 // deletes every fabric and never erases the Wi-Fi or HomeKit stores or restarts the CPU.
 #include <atomic>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Execute the actual server gate: retain handshake memory until commissioning completes.
 #include <algorithm>
 #include <cstdint>

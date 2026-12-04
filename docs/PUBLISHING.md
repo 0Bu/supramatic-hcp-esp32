@@ -1,8 +1,9 @@
-# Private GitHub repository
+# Public GitHub repository
 
-Start from a reviewed root commit with an approved alias and noreply email.
-Keep earlier local history, bench captures, credentials and the private OTA
-key out of the repository. Include the public trust anchor and license notices.
+Keep local bench captures, raw NVS dumps, credentials, and the private OTA
+signing key out of the repository. Use a GitHub noreply commit email, include
+the public trust anchor (`security/ota-public-key.txt`) and third-party notices,
+and run the publication hygiene hooks before pushing:
 
 ```sh
 git config core.hooksPath .githooks
@@ -10,14 +11,26 @@ python3 scripts/check-publication.py --index
 python3 scripts/check-publication.py --history HEAD
 ```
 
-Create the repository with **Private** visibility and verify it before
-pushing the audited `main` branch. On the first PR, verify the check contexts
-from the `build` and `pr-policy` workflows (jobs `build` and `gates`).
-Require both checks and PRs on `main` if the plan supports branch protection.
-Enable secret scanning and push protection where available.
+Branch rules on `main` require pull requests, linear squash history, and both
+`build` (`build.yml`) and `gates` (`pr-policy.yml`) checks with secret scanning
+and push protection enabled.
 
-CI runs host tests and firmware builds. Its bridge check uses a disposable
-signing key. [Device acceptance](VALIDATION.md) is a separate check.
+On pull requests, `build.yml` runs `mechanical_gates` (publication privacy,
+contract tests, hook selftests, formatting, host mocks, runtime integration
+tests, and Linux sanitizers), while `pr-policy.yml` inspects inert PR metadata
+and incoming Git objects without checking out untrusted PR code. Fork PRs are
+exempt from maintainer same-repo Antigravity SHA stamps. Full 3-profile SDK
+builds and the disposable-key ULP bridge check run locally via
+`scripts/check-local.sh` and in CI on `push` to `main` and `workflow_dispatch`.
+[Device acceptance](VALIDATION.md) is a separate check.
+
+## License compatibility
+
+First-party repository code is licensed under [MIT](../LICENSE).
+`esp-homekit-sdk` and the adapter overlays under `integrations/esp_hap` are
+governed by the [Espressif MIT License](../integrations/esp_hap/ESPRESSIF-LICENSE.txt)
+for use on Espressif Systems products only. See [Attribution](REUSE.md) for all
+third-party components and notices.
 
 ## Signed firmware
 
@@ -28,10 +41,6 @@ publish the Web Installer and signed OTA ZIP.
 `OTA_SIGNING_KEY` must contain the RSA key matching the project trust anchor.
 Only a newer stable version can be published. The device reads `stable.json`
 and verifies the signed index and application under its version path.
-
-Before public distribution, resolve the linked
-[Espressif HAP license](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) in the
-AGPL combination.
 Private signing verification is available with `publish` left off.
 
 Pages serves only the current stable release under `versions/<version>/`.

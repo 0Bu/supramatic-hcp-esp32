@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Real loopback datagrams exercise the production BSD/lwIP transport adapter.
 #include "syslog_udp.hpp"
 #include <arpa/inet.h>

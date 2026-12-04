@@ -1,5 +1,5 @@
 #include "monitoring.hpp"
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "matter_store.hpp"
 #include "board_profile.hpp"
 #include "esp_log.h"

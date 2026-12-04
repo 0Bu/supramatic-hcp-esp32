@@ -26,7 +26,7 @@ scripts/idf-docker.sh scripts/run-sanitizer-tests.sh
 tools/agent-hooks/selftest.sh
 ```
 
-Pull requests verify SHA-bound verification/review records and metadata in `pr-policy.yml` (`gates`) without re-running heavy CI compilation; full CI gates run on `push` to `main` and `workflow_dispatch`. See [Agent setup](AGENT_SETUP.md).
+Pull requests run `mechanical_gates` (privacy, contracts, hook selftests, formatting, host mocks, runtime integration tests, and sanitizers) plus `pr-policy.yml` (`gates`) without re-running heavy Docker SDK compilation; full SDK builds and ULP bridge verification run locally via `scripts/check-local.sh` and in CI on `push` to `main` and `workflow_dispatch`. See [Agent setup](AGENT_SETUP.md) and [Contributing](../CONTRIBUTING.md).
 
 Run SDK builds sequentially because they share the component manager directory.
 UART is the default. `homekit_matter` is the product profile. `bus_only` and

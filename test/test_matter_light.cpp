@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Test the Matter On/Off Light adapter against mocked SDK and HCP fixtures.
 #include "logic/light_target.hpp"
 #include <atomic>

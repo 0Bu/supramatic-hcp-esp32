@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Exercise the delivered callbacks, including completion before BLE memory reclamation.
 #include <atomic>
 #include <cassert>

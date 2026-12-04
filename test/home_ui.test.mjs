@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // The home-network UI (main/www/ui.html), run as delivered: status for the LAN, the HomeKit setup
 // code only while no controller is paired, unpairing once one is.
 import assert from 'node:assert/strict';

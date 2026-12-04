@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // RTC-only HCP owner. The same bounded domain responder is used by host and UART builds.
 #include "mailbox.hpp"
 #include "startup.hpp"

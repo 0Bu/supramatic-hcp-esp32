@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #pragma once
 namespace supramatic::setup {
 bool initialize(); // before HAP starts; checked project store + native network owner

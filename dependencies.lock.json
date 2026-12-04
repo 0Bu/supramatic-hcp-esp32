@@ -23,11 +23,6 @@
     "espressif/json_generator": "45033e1c199b13f1c8c1b544fb7d4e2df6a8e3071ebdcb1b22582b61a7974ff2",
     "espressif/json_parser": "d74b81729ad06ec11ff5eb5b1b0d7df1d00e6027fc11471f4b139c70dcf1b1e4"
   },
-  "protocol_reference": {
-    "repo": "https://github.com/esphome/esphome",
-    "commit": "fd902a646ac2b0cfa5650edc1b2d16740135f009",
-    "path": "esphome/components/hoermann_hcp/hoermann_hcp.cpp"
-  },
   "matter": {
     "esp_matter_commit": "33b042e85360dd7a352167a6cba204f7087eba67",
     "chip_commit": "efefc94fee39d8d1fbbc3c27b9d7fc9025095887",

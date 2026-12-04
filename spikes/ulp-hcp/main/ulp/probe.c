@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Experimental RTC-domain owner. No scheduler, flash, NVS, networking or action intents.
 #include "../shared/probe.h"
 #include "../shared/neutral.h"

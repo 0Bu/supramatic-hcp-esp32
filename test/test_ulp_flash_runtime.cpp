@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Exercise the production backend with address-checked flash and continuity faults.
 #include "../main/ulp_flash_probe.cpp"
 #include <cassert>

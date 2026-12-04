@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Runs a delivered device page's script in a DOM/fetch adapter, following Tesla web_ui_http.test.mjs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

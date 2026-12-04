@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 """Narrow changes to the pinned SDK; preserve every upstream license header."""
 def replace(path, before, after, count=1):
     text = path.read_text()

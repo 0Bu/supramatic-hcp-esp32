@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // USB-only feasibility supervisor. Never initializes NVS, network, HAP or an OTA receiver.
 #include "shared/probe.h"
 #include "ulp_probe.h"

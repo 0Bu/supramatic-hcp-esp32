@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #pragma once
 // Pure host-testable mapping between bounded HCP garage observations and Matter 1.5
 // ClosureControl (Open/Close/Stop) and ClosureDimension (0=open .. 10000=closed) state/commands.

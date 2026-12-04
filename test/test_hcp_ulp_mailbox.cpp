@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 #include "ulp/mailbox.hpp"
 #include "ulp/restart.hpp"
 #include "ulp/owner.hpp"

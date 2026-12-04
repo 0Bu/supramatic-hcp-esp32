@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Home-network request gating: Host/Origin binding and the browser-update session check.
 #include "logic/lan_session.hpp"
 
