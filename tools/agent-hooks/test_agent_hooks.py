@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HOOKS_DIR = Path(__file__).resolve().parent
@@ -467,6 +468,56 @@ class AgentHooksTest(unittest.TestCase):
         )
         findings = gate.scan_unified_diff(dirty_diff)
         self.assertEqual(len(findings), 3)
+
+    def test_pr_gate_and_http_post_matchers_avoid_redos(self) -> None:
+        for cmd in (
+            "git push origin feat && echo ok",
+            "git -C /tmp/repo push origin feat",
+            "git --git-dir /tmp/g --work-tree=/tmp/w --no-pager push",
+            "git -p push --force",
+            "(git push)",
+            'echo "$(git push)"',
+            "gh -R 0Bu/repo pr merge 42",
+            "gh -R0Bu/repo pr create",
+            "gh --repo=0Bu/repo pr merge 42",
+            "gh --repo 0Bu/repo pr create",
+            'echo ok && "gh" pr merge 42',
+        ):
+            self.assertTrue(agent_hook._contains_pr_gate_command(cmd), cmd)
+
+        for cmd in (
+            "git show origin/main:.githooks/pre-push && echo ok",
+            "git status && echo push",
+            "gh pr view 42 && echo ok",
+            "gh api repos/0Bu/supramatic-hcp-esp32/pulls/1 | jq .",
+        ):
+            self.assertFalse(agent_hook._contains_pr_gate_command(cmd), cmd)
+
+        for cmd in (
+            "http POST http://supramatic-hcp-esp32.local/syslog",
+            "http -v --check-status POST http://supramatic-hcp-esp32.local/syslog",
+            "http --form POST http://supramatic-hcp-esp32.local/syslog",
+        ):
+            self.assertIsNotNone(agent_hook.HTTP_POST_FLAG_RE.search(cmd), cmd)
+        self.assertIsNone(
+            agent_hook.HTTP_POST_FLAG_RE.search("http -v --check-status GET http://supramatic-hcp-esp32.local/syslog")
+        )
+
+        for cmd in (
+            "git " + "--git-dir --- " * 400 + "status",
+            "git " + "-C git " * 400 + "status",
+        ):
+            start = time.monotonic()
+            self.assertFalse(agent_hook._contains_pr_gate_command(cmd))
+            self.assertLess(time.monotonic() - start, 0.5)
+
+        for cmd in (
+            "http " + "-- - " * 400 + "GET",
+            "http " + "--- " * 400 + "GET",
+        ):
+            start = time.monotonic()
+            self.assertIsNone(agent_hook.HTTP_POST_FLAG_RE.search(cmd))
+            self.assertLess(time.monotonic() - start, 0.5)
 
 
 if __name__ == "__main__":
