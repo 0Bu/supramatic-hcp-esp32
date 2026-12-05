@@ -233,8 +233,14 @@ private:
                 cancel_motion();
                 return {};
             }
+            if (stop_awaiting_rest_) {
+                cancel_motion();
+                return {};
+            }
             pending_ = DoorCommand::Stop;
-            return {};
+            if (within_since(last_stop_us_, now, stop_lock_us)) return {};
+            cancel_motion();
+            return {emit_action(action_stop, now), 0};
         }
         if (already_at_endpoint(pending_, s)) {
             cancel_motion();

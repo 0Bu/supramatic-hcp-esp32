@@ -61,14 +61,17 @@ void apply(hap_char_t* c, const homekit::DoorValue& value, bool boolean = false)
     // These are authoritative hardware/quality updates, including corrections
     // to an optimistic write. The initiating controller must receive them too.
     reinterpret_cast<__hap_char_t*>(c)->owner_ctrl = 0;
-    hap_project_set_read_status(c, value.available ? HAP_STATUS_SUCCESS : HAP_STATUS_COMM_ERR);
-    if (!value.available) return;
+    if (!value.available) {
+        hap_project_set_read_status(c, HAP_STATUS_COMM_ERR);
+        return;
+    }
     hap_val_t val{};
     if (boolean)
         val.b = value.value;
     else
         val.i = value.value;
     (void)hap_char_update_val(c, &val);
+    hap_project_set_read_status(c, HAP_STATUS_SUCCESS);
 }
 unsigned value_signature(const homekit::GarageValues& values) {
     return (values.current.available ? 1U : 0U) | (values.target.available ? 2U : 0U) |

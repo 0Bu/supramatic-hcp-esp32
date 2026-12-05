@@ -288,6 +288,17 @@ int main() {
         assert(hcp::get_u16(out + 7) == 0x0110);
     }
 
+    // An opposing command that stays pending while the door starts moving externally emits
+    // Stop (0x0140) on the very next poll once stop_lock_us is clear.
+    feedback(r, 0x4000, t0 + 81'000 * ms);
+    assert(r.submit(DoorCommand::Open, t0 + 81'000 * ms));
+    // External close begins before poll can emit Open:
+    feedback(r, 0x0200, t0 + 81'050 * ms);
+    assert(poll(r, t0 + 81'100 * ms) == 0x0140); // Immediate stop, no wasted poll.
+    // While still awaiting rest (stop_awaiting_rest_), another queued direction cannot emit 0x0140.
+    assert(r.submit(DoorCommand::Open, t0 + 81'150 * ms));
+    assert(poll(r, t0 + 81'700 * ms) == 0);
+
     std::puts("HCP commands: matching poll, one pulse, stale/fault rejection, stop-at-rest, "
               "no reversal at speed, stop lock, reverse settle, close-after-arrival and light "
               "cancellation passed");

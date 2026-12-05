@@ -190,6 +190,26 @@ class InstallerAssemblyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     serve_installer.build_dir(board)
 
+    def test_local_assemble_preserves_existing_site_on_plan_check_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, _ = self.fake_build(directory)
+            site = Path(directory) / "site"
+            site.mkdir()
+            sentinel = site / "keep.txt"
+            sentinel.write_text("previous installer\n")
+            with patch.object(
+                subprocess,
+                "run",
+                side_effect=subprocess.CalledProcessError(1, ["check-web-installer-plan.py"]),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    serve_installer.assemble(
+                        "atoms3_lite_a131", build, site, check_board=False
+                    )
+            self.assertEqual(sentinel.read_text(), "previous installer\n")
+            leftovers = [p for p in Path(directory).iterdir() if p.name.startswith(".installer-stage-")]
+            self.assertEqual(leftovers, [])
+
 
 if __name__ == "__main__":
     unittest.main()

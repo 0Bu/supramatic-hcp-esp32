@@ -3,6 +3,7 @@
 #include "matter_store.hpp"
 #include "board_profile.hpp"
 #include "esp_log.h"
+#include "freertos/semphr.h"
 #include <atomic>
 #include <cassert>
 #include <cstdio>
@@ -61,7 +62,8 @@ std::atomic<bool>        light_report_queued{}, code_report_queued{};
 uint64_t                 next_light_report{}, next_code_report{};
 std::atomic<bool>        commissioned{}, last_fabric_removed{}, commissioning_window_open{};
 char                     cached_qr[128]{}, cached_manual[32]{};
-std::atomic_flag         pairing_lock = ATOMIC_FLAG_INIT;
+StaticSemaphore_t        pairing_mutex_storage{};
+SemaphoreHandle_t        pairing_mutex{};
 unsigned                 code_generations{};
 unsigned                 light_reports{}, closure_reports{}, code_reports{};
 // Must never be reached from get_pairing_codes: code generation belongs to the CHIP task.
@@ -102,6 +104,7 @@ void reset() {
     chip::DeviceLayer::platform = {};
     std::memset(cached_qr, 0, sizeof(cached_qr));
     std::memset(cached_manual, 0, sizeof(cached_manual));
+    pairing_mutex    = xSemaphoreCreateMutexStatic(&pairing_mutex_storage);
     code_generations = 0;
     commissioning_window_open.store(false);
 }
@@ -201,14 +204,18 @@ int main() {
         commissioning_window_open.store(true);
         assert(!get_pairing_codes(qr, sizeof(qr), manual, sizeof(manual)));
         assert(code_generations == 0);
-        while (pairing_lock.test_and_set(std::memory_order_acquire)) {}
+        assert(xSemaphoreTake(pairing_mutex, pdMS_TO_TICKS(50)) == pdTRUE);
         std::snprintf(cached_qr, sizeof(cached_qr), "MT:Y.K9042C00KA0648G00");
         std::snprintf(cached_manual, sizeof(cached_manual), "34970112332");
-        pairing_lock.clear(std::memory_order_release);
+        xSemaphoreGive(pairing_mutex);
         assert(get_pairing_codes(qr, sizeof(qr), manual, sizeof(manual)));
         assert(std::strcmp(qr, "MT:Y.K9042C00KA0648G00") == 0);
         assert(std::strcmp(manual, "34970112332") == 0);
         assert(code_generations == 0);
+        SemaphoreHandle_t saved_mutex = pairing_mutex;
+        pairing_mutex                 = nullptr;
+        assert(!get_pairing_codes(qr, sizeof(qr), manual, sizeof(manual)));
+        pairing_mutex = saved_mutex;
     }
 
     std::puts("Matter runtime: permanent coexistence, unpair, external removal and pairing-code "

@@ -199,7 +199,10 @@ std::atomic<bool> storage_fault{};
 namespace supramatic::diagnostics {
 // The worker's bounded command trail is not under test here; collect it instead of printing.
 unsigned command_lines{};
-void     print(const char*, ...) { ++command_lines; }
+int      print(const char*, ...) {
+    ++command_lines;
+    return 0;
+}
 } // namespace supramatic::diagnostics
 #endif
 int main(int argc, char** argv) {

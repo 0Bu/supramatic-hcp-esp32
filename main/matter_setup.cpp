@@ -19,6 +19,9 @@
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include <esp_matter.h>
@@ -52,7 +55,8 @@ namespace supramatic::matter_setup {
 namespace {
 std::atomic<bool>        monitor_running{}, monitor_pending{};
 Config                   config;
-bool                     running{}, wifi_provisioned{};
+bool                     running{};
+std::atomic<bool>        wifi_provisioned{};
 std::atomic<bool>        fault{}; // Read by the CHIP command task and written by the setup owner.
 std::atomic<const char*> fault_reason{"none"};
 std::atomic<uint32_t>    fault_code{};
@@ -63,9 +67,10 @@ std::atomic<bool>        ble_memory_released{}, last_fabric_removed{};
 std::atomic<bool>        network_repair_pending{}, commissioning_window_open{};
 char                     cached_qr[128]{}, cached_manual[32]{};
 // Guards the cache only. Code generation itself stays on the CHIP task.
-std::atomic_flag pairing_lock = ATOMIC_FLAG_INIT;
-uint64_t         now_ms() { return static_cast<uint64_t>(esp_timer_get_time()) / 1000; }
-void             record_fault(const char* reason, uint32_t code = 0) {
+StaticSemaphore_t pairing_mutex_storage{};
+SemaphoreHandle_t pairing_mutex{};
+uint64_t          now_ms() { return static_cast<uint64_t>(esp_timer_get_time()) / 1000; }
+void              record_fault(const char* reason, uint32_t code = 0) {
     // Owner-only writer, immutable literal reasons; preserve the first cause.
     if (fault.load()) return;
     fault_reason.store(reason);
@@ -728,6 +733,14 @@ esp_err_t identify_cb(esp_matter::identification::callback_type_t type, uint16_t
     }
     return ESP_OK;
 }
+bool try_lock_chip_stack() {
+    auto& platform = chip::DeviceLayer::PlatformMgr();
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (platform.TryLockChipStack()) return true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return false;
+}
 bool remove_fabrics() {
     auto& table = chip::Server::GetInstance().GetFabricTable();
     while (table.FabricCount() != 0) {
@@ -750,12 +763,17 @@ void update_pairing_codes() {
         chip::RendezvousInformationFlag::kBLE, chip::RendezvousInformationFlag::kOnNetwork);
     if (GetQRCode(qr_span, flags) == CHIP_NO_ERROR &&
         GetManualPairingCode(manual_span, flags) == CHIP_NO_ERROR) {
-        commissioning_window_open.store(true);
-        while (pairing_lock.test_and_set(std::memory_order_acquire)) {}
-        std::snprintf(cached_qr, sizeof(cached_qr), "%s", qr);
-        std::snprintf(cached_manual, sizeof(cached_manual), "%s", manual);
-        pairing_lock.clear(std::memory_order_release);
-        std::printf("MATTER_SETUP payload=%s manual=%s\n", qr, manual);
+        bool updated = false;
+        if (pairing_mutex && xSemaphoreTake(pairing_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            std::snprintf(cached_qr, sizeof(cached_qr), "%s", qr);
+            std::snprintf(cached_manual, sizeof(cached_manual), "%s", manual);
+            xSemaphoreGive(pairing_mutex);
+            updated = true;
+        }
+        if (updated) {
+            commissioning_window_open.store(true);
+            std::printf("MATTER_SETUP payload=%s manual=%s\n", qr, manual);
+        }
     }
 }
 void print_codes(intptr_t) { update_pairing_codes(); }
@@ -812,7 +830,12 @@ bool shared_mdns_hostname(char* output, size_t capacity) {
            chip::Dnssd::MakeHostName(output, capacity, mac) == CHIP_NO_ERROR;
 }
 bool start(bool wifi_configured) {
-    wifi_provisioned = wifi_configured;
+    wifi_provisioned.store(wifi_configured);
+    if (!pairing_mutex) pairing_mutex = xSemaphoreCreateMutexStatic(&pairing_mutex_storage);
+    if (!pairing_mutex) {
+        record_fault("pairing_mutex");
+        return false;
+    }
     // An explicit full reset defers partition erasure until no CHIP task is running.
     nvs_handle_t reset_handle{};
     esp_err_t    reset_result = nvs_open("sm_matter", NVS_READONLY, &reset_handle);
@@ -925,7 +948,7 @@ bool start(bool wifi_configured) {
             fabrics.store(count);
             if (count != 0) {
                 commissioned.store(true);
-                if (!wifi_provisioned) credentials_dirty.store(true);
+                if (!wifi_provisioned.load()) credentials_dirty.store(true);
             } else if (mode == Mode::Commissioning)
                 print_codes(0);
             initial_fabric_state_known.store(true);
@@ -950,11 +973,11 @@ void probe() {
         0);
     if (result != CHIP_NO_ERROR) monitor_pending.store(false);
 }
-bool owns_network() { return running && !wifi_provisioned; }
+bool owns_network() { return running && !wifi_provisioned.load(); }
 bool http_start_ready() {
     if (!running) return true;
     if (!initial_fabric_state_known.load()) return false;
-    return commissioned.load() ? ble_memory_released.load() : wifi_provisioned;
+    return commissioned.load() ? ble_memory_released.load() : wifi_provisioned.load();
 }
 bool repair_network(bool dhcp_only) {
     if (!running || fault) return false;
@@ -997,7 +1020,7 @@ bool take_credentials(setup::Credentials& output) {
 }
 void credentials_saved() {
     credentials_dirty.store(false);
-    wifi_provisioned = true;
+    wifi_provisioned.store(true);
 }
 void poll(bool storage_ok) {
     if (!running || fault || !storage_ok) return;
@@ -1037,13 +1060,11 @@ void poll(bool storage_ok) {
     }
 }
 bool erase() {
-    wifi_provisioned = false;
     if (running) {
-        auto& platform = chip::DeviceLayer::PlatformMgr();
-        if (!platform.TryLockChipStack()) return false;
+        if (!try_lock_chip_stack()) return false;
         const bool removed = remove_fabrics();
         if (removed) fabrics.store(0);
-        platform.UnlockChipStack();
+        chip::DeviceLayer::PlatformMgr().UnlockChipStack();
         if (!removed) return false;
     }
     if (!running && nvs_flash_erase_partition("matter_nvs") != ESP_OK) return false;
@@ -1060,6 +1081,7 @@ bool erase() {
         nvs_close(handle);
     }
     if (result != ESP_OK) return false;
+    wifi_provisioned.store(false);
     return true;
 }
 bool     is_commissioned() { return commissioned.load(); }
@@ -1069,15 +1091,14 @@ bool        is_commissioning_open() { return running && commissioning_window_ope
 const char* state() {
     if (fault) return "error";
     if (commissioned.load()) return "active";
-    if (!wifi_provisioned || is_commissioning_open()) return "commissioning";
+    if (!wifi_provisioned.load() || is_commissioning_open()) return "commissioning";
     return "closed";
 }
 const char* error_reason() { return fault_reason.load(); }
 uint32_t    error_code() { return fault_code.load(); }
 bool        open_commissioning() {
     if (!running || fault.load()) return false;
-    auto& platform = chip::DeviceLayer::PlatformMgr();
-    if (!platform.TryLockChipStack()) return false;
+    if (!try_lock_chip_stack()) return false;
     auto&      server = chip::Server::GetInstance();
     auto&      mgr    = server.GetCommissioningWindowManager();
     const bool opened =
@@ -1085,13 +1106,13 @@ bool        open_commissioning() {
         (mgr.IsCommissioningWindowOpen() ||
          mgr.OpenBasicCommissioningWindow(chip::System::Clock::Seconds32(900)) == CHIP_NO_ERROR);
     if (opened) update_pairing_codes();
-    platform.UnlockChipStack();
-    return opened;
+    const bool ready = opened && commissioning_window_open.load();
+    chip::DeviceLayer::PlatformMgr().UnlockChipStack();
+    return ready;
 }
 bool unpair() {
     if (!running || fault.load()) return false;
-    auto& platform = chip::DeviceLayer::PlatformMgr();
-    if (!platform.TryLockChipStack()) return false;
+    if (!try_lock_chip_stack()) return false;
     chip::Server::GetInstance().GetCommissioningWindowManager().CloseCommissioningWindow();
     const bool removed = remove_fabrics();
     commissioning_window_open.store(false);
@@ -1102,19 +1123,19 @@ bool unpair() {
         fabrics.store(
             static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount()));
     }
-    platform.UnlockChipStack();
+    chip::DeviceLayer::PlatformMgr().UnlockChipStack();
     return removed;
 }
-// Any task. Reads the cache under the lock and never calls into CHIP: generating codes here
+// Any task. Reads the cache under the mutex and never calls into CHIP: generating codes here
 // raced with the CHIP task and used thread-unsafe SDK APIs from the HTTP handler.
 bool get_pairing_codes(char* qr, size_t qr_cap, char* manual, size_t manual_cap) {
     if (!qr || !manual || qr_cap == 0 || manual_cap == 0) return false;
     if (!commissioning_window_open.load()) return false;
     char cached_copy_qr[sizeof(cached_qr)]{}, cached_copy_manual[sizeof(cached_manual)]{};
-    while (pairing_lock.test_and_set(std::memory_order_acquire)) {}
+    if (!pairing_mutex || xSemaphoreTake(pairing_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
     std::memcpy(cached_copy_qr, cached_qr, sizeof(cached_copy_qr));
     std::memcpy(cached_copy_manual, cached_manual, sizeof(cached_copy_manual));
-    pairing_lock.clear(std::memory_order_release);
+    xSemaphoreGive(pairing_mutex);
     if (!cached_copy_qr[0] || !cached_copy_manual[0]) return false;
     std::snprintf(qr, qr_cap, "%s", cached_copy_qr);
     std::snprintf(manual, manual_cap, "%s", cached_copy_manual);

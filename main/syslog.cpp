@@ -52,8 +52,12 @@ diagnostics::HcpTraceLog hcp_trace;
 int                      socket = -1;
 uint64_t                 next_sequence{}, next_send{};
 uint64_t                 next_diagnostic_health{};
+bool                     publish_dirty{};
 void                     publish() {
-    if (publication.test_and_set(std::memory_order_acquire)) return;
+    if (publication.test_and_set(std::memory_order_acquire)) {
+        publish_dirty = true;
+        return;
+    }
     published = current;
     Desired wanted;
     if (read_desired(wanted)) {
@@ -61,6 +65,7 @@ void                     publish() {
         published.storage_error = wanted.storage_error;
         if (wanted.storage_error) published.state = "config_error";
     }
+    publish_dirty = false;
     publication.clear(std::memory_order_release);
 }
 void close_socket() {
@@ -79,6 +84,7 @@ bool apply_desired() {
         hcp_trace                 = {};
         next_diagnostic_health    = 0;
         applied_generation        = next.generation;
+        publish_dirty             = true;
     }
     return true;
 }
@@ -158,14 +164,18 @@ void poll(bool connected, uint64_t now) {
     if (current.storage_error) connected = false;
     if (!current.config.server[0] || !connected) {
         close_socket();
-        current.state = current.storage_error      ? "config_error"
-                        : current.config.server[0] ? "waiting_wifi"
-                                                   : "disabled";
-        publish();
+        const char* next_state = current.storage_error      ? "config_error"
+                                 : current.config.server[0] ? "waiting_wifi"
+                                                            : "disabled";
+        const bool  changed    = std::strcmp(current.state, next_state) != 0;
+        current.state          = next_state;
+        if (changed || publish_dirty) publish();
         return;
     }
     if (std::strcmp(current.state, "waiting_wifi") == 0) {
         current.state = "ready";
+        publish();
+    } else if (publish_dirty) {
         publish();
     }
     if (now < next_send) return;
@@ -176,9 +186,10 @@ void poll(bool connected, uint64_t now) {
     if (next_sequence && next_sequence < window.first) {
         current.dropped += static_cast<uint32_t>(window.first - next_sequence);
         next_sequence = window.first;
+        publish_dirty = true;
     }
     if (!next_sequence || next_sequence > window.last) {
-        publish();
+        if (publish_dirty) publish();
         return;
     }
     diagnostics::LogEntry entry;

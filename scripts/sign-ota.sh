@@ -35,7 +35,12 @@ runner=(python3 scripts/ota-artifact.py)
 case "$profile" in
     homekit) image="$("$root/scripts/idf-version.sh" --image)" ;;
     homekit_matter)
-        image="espressif/esp-matter:$(cat "$root/esp-matter-toolchain.txt")"
+        pin="$(tr -d '\r\n' < "$root/esp-matter-toolchain.txt")"
+        if [[ ! "$pin" =~ ^[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] || [[ "${pin##*:}" =~ ^0{64}$ ]]; then
+            echo 'sign-ota: invalid esp-matter-toolchain.txt pin' >&2
+            exit 1
+        fi
+        image="espressif/esp-matter:$pin"
         # The stale-build check needs the exact SDK paths and Ninja used by the build.
         runner=(bash -c '
             export SUPRAMATIC_REAL_NINJA="$(command -v ninja)"

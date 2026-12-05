@@ -1376,10 +1376,14 @@ export function attachWebInstaller({
   // The Disconnect button also unpairs: after the port is closed, the browser forgets this page's
   // permission, so the next Connect asks again. Unplugging the device only disconnects.
   const portReleased = (port) => new Promise((resolve) => {
-    if (!serialPortLease(port)) return resolve();
+    const activeLease = (candidate) => {
+      const lease = serialPortLease(candidate);
+      return Boolean(lease && lease.phase !== "quarantined");
+    };
+    if (!activeLease(port)) return resolve();
     let timer;
     const unsubscribe = subscribeSerialOwnership(() => {
-      if (serialPortLease(port)) return;
+      if (activeLease(port)) return;
       clearTimeout(timer);
       unsubscribe();
       resolve();
