@@ -132,6 +132,13 @@
       "additionalBranchPrefix": "maintenance-",
       "automerge": true,
       "prBodyNotes": ["Docker image and npm runtime versions must stay aligned; enforced by the PR policy gate before auto-merge."]
+    },
+    {
+      "description": "MCR does not expose Docker release timestamps; rely on the grouped npm minimumReleaseAge and PR alignment gate.",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["scripts/test-home-browser.sh"],
+      "matchDepNames": ["mcr.microsoft.com/playwright"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
     }
   ]
 }

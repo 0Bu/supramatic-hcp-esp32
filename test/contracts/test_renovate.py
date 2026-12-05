@@ -51,6 +51,30 @@ class RenovateConfiguration(unittest.TestCase):
         for manual_dep in (b"espressif/esp-matter", b"esptool-js", b"qrcode-generator"):
             self.assertNotIn(manual_dep, automerge_deps)
 
+    def test_mcr_playwright_allows_missing_docker_release_timestamp(self):
+        rules = CONFIG["packageRules"]
+        playwright_idx = next(
+            idx
+            for idx, rule in enumerate(rules)
+            if rule.get("automerge") is True
+            and rule.get("matchFileNames") == ["scripts/test-home-browser.sh"]
+        )
+        self.assertNotIn("minimumReleaseAgeBehaviour", rules[playwright_idx])
+        behaviour_rules = [
+            (idx, rule)
+            for idx, rule in enumerate(rules)
+            if "minimumReleaseAgeBehaviour" in rule
+        ]
+        self.assertEqual(len(behaviour_rules), 1)
+        idx, rule = behaviour_rules[0]
+        self.assertGreater(idx, playwright_idx)
+        self.assertEqual(rule["minimumReleaseAgeBehaviour"], "timestamp-optional")
+        self.assertEqual(rule["matchManagers"], ["custom.regex"])
+        self.assertEqual(rule["matchFileNames"], ["scripts/test-home-browser.sh"])
+        self.assertEqual(rule["matchDepNames"], ["mcr.microsoft.com/playwright"])
+        self.assertNotIn("automerge", rule)
+        self.assertNotIn("minimumReleaseAge", rule)
+
     def test_custom_managers_extract_the_actual_pins(self):
         expected = {
             "espressif/esp-matter": ("esp-matter-toolchain.txt", 1),
