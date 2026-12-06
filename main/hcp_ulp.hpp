@@ -9,6 +9,7 @@ public:
     void                  set_inhibited(bool value);
     void                  set_diagnostics(bool enabled);
     bool                  drained() const;
+    bool                  reset_inhibit_confirmed(uint64_t now_us) const;
     bool                  submit(DoorCommand command, uint64_t now_us, uint64_t expires = 0);
     void                  cancel_commands();
     void                  cancel_motion();
@@ -30,7 +31,7 @@ public:
     const hcp::PauseReport& pause() const { return pause_; }
 
 private:
-    void                publish_control();
+    void                publish_control(uint64_t now_us);
     bool                read_report(ulp::ResidentReport& report) const;
     bool                read_state(ulp::State& state) const;
     ulp::ResidentReport report_{};
@@ -40,8 +41,8 @@ private:
     BusDiagnostics      diagnostics_{};
     hcp::PauseReport    pause_{};
     uint32_t            hz_{}, cookie_{}, drain_sequence_{}, action_sequence_{};
-    uint64_t            next_control_us_{}, next_report_us_{};
-    bool                started_{}, healthy_{};
+    uint64_t            next_control_us_{}, next_report_us_{}, inhibit_published_us_{};
+    bool                started_{}, healthy_{}, report_recent_{}, inhibit_published_{};
     bool                reattaching_{};
 };
 } // namespace supramatic

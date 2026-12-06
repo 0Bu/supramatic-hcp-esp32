@@ -54,13 +54,14 @@ Platform& PlatformMgr() { return platform; }
 } // namespace chip::DeviceLayer
 namespace supramatic::matter_setup {
 Config                   config, stored;
-bool                     running{};
+std::atomic<bool>        running{};
 std::atomic<bool>        fault{};
 std::atomic<const char*> fault_reason{"none"};
 std::atomic<uint32_t>    fault_code{};
 std::atomic<bool>        light_report_queued{}, code_report_queued{};
 uint64_t                 next_light_report{}, next_code_report{};
 std::atomic<bool>        commissioned{}, last_fabric_removed{}, commissioning_window_open{};
+std::atomic<bool>        handoff_recovery_reboot{};
 char                     cached_qr[128]{}, cached_manual[32]{};
 StaticSemaphore_t        pairing_mutex_storage{};
 SemaphoreHandle_t        pairing_mutex{};
@@ -97,7 +98,8 @@ void reset() {
     next_light_report = next_code_report = 0;
     commissioned                         = true;
     last_fabric_removed                  = false;
-    clock_ms                             = 100;
+    handoff_recovery_reboot.store(false);
+    clock_ms = 100;
     restarts = saves            = 0;
     save_error                  = ESP_OK;
     button_level                = 1;
@@ -194,6 +196,17 @@ int main() {
     poll(true);
     assert(!last_fabric_removed.load());
     assert(!commissioned.load());
+
+    // 5b. Pending incomplete-handoff recovery restart pauses Matter polling cleanly.
+    {
+        reset();
+        commissioned.store(false);
+        handoff_recovery_reboot.store(true);
+        clock_ms += 10'000;
+        poll(true);
+        assert(chip::DeviceLayer::platform.queued.empty() && !code_report_queued &&
+               !light_report_queued && !fault);
+    }
 
     // 6. Pairing codes come from the CHIP-task cache only. A closed window or an empty cache
     //    must never generate codes on the calling (HTTP) task.

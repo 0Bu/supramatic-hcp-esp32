@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "logic/ota_policy.hpp"
+#ifdef SUPRAMATIC_HCP_ULP
+#include "logic/ulp_continuation.hpp"
+#endif
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -265,6 +268,96 @@ int main() {
     assert(trial.step(1000, true) == D::Wait);
     assert(trial.step(20000, false, true) == D::Wait);
     assert(trial.step(31000, true, true) == D::Wait);
+#ifdef SUPRAMATIC_HCP_ULP
+    {
+        namespace c                 = supramatic::ulp::continuation;
+        const uint8_t contract[128] = HCP_ULP_CONTRACT_BYTES;
+        uint8_t       from_elf[32]{}, to_elf[32]{};
+        std::memset(from_elf, 0x11, sizeof(from_elf));
+        std::memset(to_elf, 0x22, sizeof(to_elf));
+
+        ulp::flash::Receipt f{};
+        f.magic  = 0x55465031;
+        f.state  = ulp::flash::Passed;
+        f.nonce  = 12;
+        f.cookie = 7;
+        std::memcpy(f.elf, from_elf, 32);
+        f.written = f.verified = f.erased = ulp::flash::bytes * ulp::flash::passes;
+        f.restored                        = 1;
+        f.pass                            = ulp::flash::passes;
+        f.scans                           = 1;
+        f.gap                             = 21030;
+        f.check                           = ulp::flash::checksum(f);
+
+        c::Receipt r{};
+        r.magic  = 0x55434f31;
+        r.state  = c::Probation;
+        r.cookie = 7;
+        r.nonce  = 42;
+        std::memcpy(r.from, from_elf, 32);
+        std::memcpy(r.to, to_elf, 32);
+        std::memcpy(r.root, from_elf, 32);
+        std::memcpy(r.contract, contract, 128);
+        r.root_nonce = f.nonce;
+        r.root_check = f.check;
+        r.gap        = 21030;
+        r.scans      = 1;
+        r.polls      = 1000;
+        r.replies    = 1000;
+        r.bit_cycles = 322;
+        r.epoch      = 1;
+        r.check      = c::checksum(r);
+
+        GarageObservation o{};
+        const uint64_t    now         = 5'000'000;
+        o.responder_ready             = true;
+        o.published_us                = now;
+        o.garage.bus_seen             = true;
+        o.garage.state_valid          = true;
+        o.garage.actuator_error_valid = true;
+        o.garage.state                = DoorState::Closed;
+        o.garage.last_bus_us = o.garage.last_state_us = o.garage.last_error_us = now;
+        o.counters.scan_polls                                                  = 1;
+        o.counters.status_polls                                                = 1200;
+        o.transport.replies                                                    = 1200;
+        o.transport.ulp                      = {true, true, 7, 1, 322};
+        o.transport.ulp.control_epoch        = 2;
+        o.transport.ulp.inhibited            = true;
+        o.transport.ulp.max_status_gap_ticks = 21030;
+        o.transport.ulp.last_status_us       = 0;
+
+        // Before the first fresh status reply on HP: awaiting_first_status holds while held is
+        // false.
+        assert(c::continuity_state(r, f, to_elf, contract, o, now) ==
+               c::ContinuityState::AwaitingFirstStatus);
+        assert(!c::held(r, f, to_elf, contract, o, now));
+        assert(c::awaiting_first_status(r, f, to_elf, contract, o, now));
+
+        // Any continuity defect fails awaiting_first_status immediately.
+        auto bad                    = o;
+        bad.transport.ulp.inhibited = false;
+        assert(c::continuity_state(r, f, to_elf, contract, bad, now) == c::ContinuityState::Lost);
+        assert(!c::awaiting_first_status(r, f, to_elf, contract, bad, now));
+        bad                             = o;
+        bad.transport.ulp.control_epoch = 1; // unchanged HP epoch
+        assert(!c::awaiting_first_status(r, f, to_elf, contract, bad, now));
+        bad                     = o;
+        bad.counters.crc_errors = 1;
+        assert(!c::awaiting_first_status(r, f, to_elf, contract, bad, now));
+        bad              = o;
+        bad.garage.state = DoorState::Opening;
+        assert(!c::awaiting_first_status(r, f, to_elf, contract, bad, now));
+        bad                     = o;
+        bad.counters.scan_polls = 2;
+        assert(!c::awaiting_first_status(r, f, to_elf, contract, bad, now));
+
+        // Once the first fresh status arrives, held becomes true and awaiting_first_status clears.
+        o.transport.ulp.last_status_us = now;
+        assert(c::continuity_state(r, f, to_elf, contract, o, now) == c::ContinuityState::Held);
+        assert(c::held(r, f, to_elf, contract, o, now));
+        assert(!c::awaiting_first_status(r, f, to_elf, contract, o, now));
+    }
+#endif
     std::puts("OTA policy: signed identity fields, version/channel admission, resource/freshness "
               "gates and probation boundaries passed");
 }

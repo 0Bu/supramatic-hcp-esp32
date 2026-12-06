@@ -87,6 +87,8 @@ AttemptReport&        retained_attempt = hcp_ulp_retained.attempt;
 BusTicket&            retained_bus     = hcp_ulp_retained.bus;
 ulp::RestartReceipt   previous_restart{};
 std::atomic<uint64_t> ulp_restart_at{};
+bool                  ulp_first_status_seen{};
+constexpr uint64_t    ulp_first_status_timeout_ms = 3000;
 #else
 // Legacy UART images retain the deployed addresses, including rollback.
 RTC_NOINIT_ATTR BusTicket     retained_bus;
@@ -329,8 +331,20 @@ void initialize() {
         ticket.check == ticket_crc() &&
         std::memcmp(ticket.elf, esp_app_get_description()->app_elf_sha256, 32) == 0;
 #ifdef SUPRAMATIC_HCP_ULP
-    approved_boot = approved_boot && !legacy_bench_boot && ulp_update::boot_authorized();
-    if (pending.load() && (!acquire_update_inhibit() || !ulp_update::held())) approved_boot = false;
+    ulp_first_status_seen = false;
+    approved_boot         = approved_boot && !legacy_bench_boot && ulp_update::boot_authorized();
+    if (pending.load()) {
+        if (!acquire_update_inhibit()) {
+            approved_boot = false;
+        } else {
+            const auto continuity = ulp_update::probation_continuity();
+            if (continuity == ulp_update::ProbationContinuity::Held) {
+                ulp_first_status_seen = true;
+            } else if (continuity != ulp_update::ProbationContinuity::AwaitingFirstStatus) {
+                approved_boot = false;
+            }
+        }
+    }
 #endif
     require_protocol = approved_boot && !legacy_bench_boot;
     if (approved_boot && retained_bus.magic == 0x534D4255 &&
@@ -468,18 +482,25 @@ void poll() {
         const auto current_health = health_copy();
         const auto bus            = read_hcp_observation();
         const auto now_us         = static_cast<uint64_t>(esp_timer_get_time());
+        const auto now            = now_us / 1000;
         uint32_t   issues         = health_issues(current_health, bus, now_us);
         if (!monitoring::probation_ready()) issues |= SupervisionReserve;
         if (!approved_boot) issues |= TicketInvalid;
 #ifdef SUPRAMATIC_HCP_ULP
-        if (!ulp_update::held()) {
+        const auto continuity = ulp_update::probation_continuity(bus, now_us);
+        if (continuity == ulp_update::ProbationContinuity::Held) {
+            ulp_first_status_seen = true;
+        } else if (!ulp_first_status_seen && approved_boot && now >= probation.started_ms &&
+                   now - probation.started_ms < ulp_first_status_timeout_ms &&
+                   continuity == ulp_update::ProbationContinuity::AwaitingFirstStatus) {
+            issues |= HcpProtocol;
+        } else {
             issues |= UlpContinuity;
             ulp_update::failed();
         }
 #endif
         if (require_protocol && !protocol_watch.observe(bus, now_us)) issues |= HcpProtocol;
         if (legacy_bench_boot && !bench_quiet(bus)) issues |= BusContact;
-        const auto     now      = now_us / 1000;
         const auto     decision = probation.step(now, (issues & ~LargestBlockReserve) == 0,
                                                  (issues & LargestBlockReserve) == 0);
         const uint32_t streak =

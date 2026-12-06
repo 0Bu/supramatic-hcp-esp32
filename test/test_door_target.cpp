@@ -3,6 +3,7 @@
 #include "logic/door_receipt.hpp"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 using namespace supramatic;
 namespace {
@@ -150,6 +151,19 @@ void pending_direction() {
     p.poll(s, base + 320'000, 7, true);
     assert(p.poll(s, base + 1'319'999, 7, true).kind == DoorTarget::Kind::None);
     assert(p.poll(s, base + 1'320'000, 7, true).kind == DoorTarget::Kind::Settled);
+    // Direct stationary endpoint arrival during non-position DirectionQueued records rest_seen_
+    // so an immediate opposite request honors the full 1 s settle dwell.
+    DoorTarget direct;
+    s = snapshot(DoorState::Closed, base);
+    direct.request(true, false, base, base + 2'000'000, 3, 7);
+    assert(direct.poll(s, base + 300'000, 7, true).command == DoorCommand::OpenTarget);
+    s = snapshot(DoorState::Open, base + 400'000);
+    assert(direct.poll(s, base + 400'000, 7, true).kind == DoorTarget::Kind::Settled);
+    direct.request(false, false, base + 450'000, base + 2'450'000, 4, 7);
+    s = snapshot(DoorState::Open, base + 1'399'999);
+    assert(direct.poll(s, base + 1'399'999, 7, true).kind == DoorTarget::Kind::None);
+    s = snapshot(DoorState::Open, base + 1'400'000);
+    assert(direct.poll(s, base + 1'400'000, 7, true).command == DoorCommand::CloseTarget);
 }
 void core_continuation() {
     GarageCommands c;
@@ -514,12 +528,59 @@ void position_fsm_edge_cases() {
         assert(p.reason() == DoorTarget::Reason::External);
     }
     {
+        // Reaching an endpoint (100%) while targeting an intermediate position (50%)
+        // misses the target and cancels without issuing corrective motion.
         DoorTarget p;
         auto       s = pos_snapshot(DoorState::Opening, 20, base + 300'000);
         p.request_position(100, false, base + 300'000, base + 2'300'000, 12, 7);
         p.poll(s, base + 300'000, 7, true);
-        s = pos_snapshot(DoorState::Open, 200, base + 400'000);
-        assert(p.poll(s, base + 400'000, 7, true).kind == DoorTarget::Kind::Settled);
+        s      = pos_snapshot(DoorState::Open, 200, base + 400'000);
+        auto a = p.poll(s, base + 400'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::Cancel && a.command == DoorCommand::None);
+        assert(p.reason() == DoorTarget::Reason::TargetMissed && !p.status().pending);
+        assert(std::strcmp(DoorTarget::reason_name(static_cast<unsigned>(p.reason())),
+                           "target_missed") == 0);
+    }
+    {
+        // Reaching an endpoint during DirectionQueued for an intermediate target waits for a
+        // fresh position sample, cancels with TargetMissed, and records rest_seen_ so any
+        // follow-up request respects the full 1 s physical settle dwell.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Closed, 0, base + 410'000);
+        p.request_position(100, false, base + 410'000, base + 2'410'000, 21, 7);
+        assert(p.poll(s, base + 710'000, 7, true).command == DoorCommand::OpenTarget);
+        assert(p.phase() == DoorTarget::Phase::DirectionQueued);
+        // Endpoint state arrives before endpoint position updates (even if position is newer than
+        // direction_requested_): must wait rather than falsely settling on a mid-travel sample.
+        s                  = pos_snapshot(DoorState::Open, 100, base + 790'000);
+        s.last_position_us = base + 750'000;
+        assert(p.poll(s, base + 790'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.phase() == DoorTarget::Phase::DirectionQueued);
+        s      = pos_snapshot(DoorState::Open, 200, base + 800'000);
+        auto a = p.poll(s, base + 800'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::Cancel && a.command == DoorCommand::None);
+        assert(p.reason() == DoorTarget::Reason::TargetMissed && !p.status().pending);
+        // Follow-up request past the 300 ms debounce still waits for the 1 s settle dwell from
+        // rest_seen_ (base + 800'000).
+        p.request_position(100, false, base + 850'000, base + 2'850'000, 28, 7);
+        s = pos_snapshot(DoorState::Open, 200, base + 1'799'999);
+        assert(p.poll(s, base + 1'799'999, 7, true).kind == DoorTarget::Kind::None);
+        s = pos_snapshot(DoorState::Open, 200, base + 1'800'000);
+        assert(p.poll(s, base + 1'800'000, 7, true).command == DoorCommand::CloseTarget);
+
+        // Endpoint arrival within deadband during DirectionQueued settles AND preserves rest dwell
+        // for a follow-up opposite request.
+        DoorTarget q;
+        s = pos_snapshot(DoorState::Closed, 0, base + 410'000);
+        q.request_position(193, false, base + 410'000, base + 2'410'000, 29, 7);
+        assert(q.poll(s, base + 710'000, 7, true).command == DoorCommand::OpenTarget);
+        s = pos_snapshot(DoorState::Open, 199, base + 800'000);
+        assert(q.poll(s, base + 800'000, 7, true).kind == DoorTarget::Kind::Settled);
+        q.request(false, false, base + 850'000, base + 2'850'000, 30, 7);
+        s = pos_snapshot(DoorState::Open, 199, base + 1'799'999);
+        assert(q.poll(s, base + 1'799'999, 7, true).kind == DoorTarget::Kind::None);
+        s = pos_snapshot(DoorState::Open, 199, base + 1'800'000);
+        assert(q.poll(s, base + 1'800'000, 7, true).command == DoorCommand::CloseTarget);
     }
     {
         DoorTarget p;
@@ -539,13 +600,49 @@ void position_fsm_edge_cases() {
         assert(!p.status().pending && p.reason() == DoorTarget::Reason::External);
     }
     {
-        // StopAtTarget reaching Open without 0x0140 settles cleanly.
+        // StopAtTarget reaching Open (100%) for a 50% target without 0x0140 reports a miss
+        // instead of Settled, preserves rest dwell, and never issues corrective motion.
         DoorTarget p;
         auto       s = pos_snapshot(DoorState::Opening, 98, base + 800'000);
         p.request_position(100, false, base + 800'000, base + 2'800'000, 15, 7);
         assert(p.poll(s, base + 800'000, 7, true).command == DoorCommand::Stop);
-        s = pos_snapshot(DoorState::Open, 200, base + 850'000);
-        assert(p.poll(s, base + 850'000, 7, true).kind == DoorTarget::Kind::Settled);
+        s      = pos_snapshot(DoorState::Open, 200, base + 850'000);
+        auto a = p.poll(s, base + 850'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::Cancel && a.command == DoorCommand::None);
+        assert(p.reason() == DoorTarget::Reason::TargetMissed && !p.status().pending);
+        // Subsequent explicit request respects the 1 s settle dwell after rest_seen_.
+        p.request_position(100, false, base + 900'000, base + 2'900'000, 22, 7);
+        assert(p.poll(s, base + 1'400'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.poll(s, base + 1'850'000, 7, true).command == DoorCommand::CloseTarget);
+    }
+    {
+        // StopAtTarget after 0x0140: coasting outside deadband_200 cancels with TargetMissed
+        // and issues no corrective motion; landing right on the boundary settles.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 98, base + 800'000);
+        p.request_position(100, false, base + 800'000, base + 2'800'000, 23, 7);
+        assert(p.poll(s, base + 800'000, 7, true).command == DoorCommand::Stop);
+        p.pulse(0x0140, base + 820'000);
+        // State becomes Stopped before post-stop position refreshes: wait, do not confirm stale
+        // pos.
+        s                  = pos_snapshot(DoorState::Stopped, 100, base + 860'000);
+        s.last_position_us = base + 810'000;
+        assert(p.poll(s, base + 860'000, 7, true).kind == DoorTarget::Kind::None);
+        // Post-stop position arrives outside tolerance (107 vs target 100, diff 7 > deadband 6).
+        s      = pos_snapshot(DoorState::Stopped, 107, base + 900'000);
+        auto a = p.poll(s, base + 900'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::Cancel && a.command == DoorCommand::None);
+        assert(p.reason() == DoorTarget::Reason::TargetMissed && !p.status().pending);
+
+        // Landing exactly on the tolerance boundary (106 vs target 100, diff 6 == deadband)
+        // settles.
+        DoorTarget q;
+        s = pos_snapshot(DoorState::Opening, 98, base + 800'000);
+        q.request_position(100, false, base + 800'000, base + 2'800'000, 24, 7);
+        assert(q.poll(s, base + 800'000, 7, true).command == DoorCommand::Stop);
+        q.pulse(0x0140, base + 820'000);
+        s = pos_snapshot(DoorState::Stopped, 106, base + 900'000);
+        assert(q.poll(s, base + 900'000, 7, true).kind == DoorTarget::Kind::Settled);
     }
     {
         // Unexpected 0x0110 during StopAtTarget cancels cleanly.
@@ -557,15 +654,58 @@ void position_fsm_edge_cases() {
         assert(!p.status().pending && p.reason() == DoorTarget::Reason::External);
     }
     {
-        // Settle settles immediately if stopped position ended inside deadband_200.
+        // Settle settles immediately if fresh post-stop position ended inside deadband_200,
+        // and WaitRest must NOT transition to Settle on a stale pre-stop position.
         DoorTarget p;
-        auto       s = pos_snapshot(DoorState::Opening, 90, base + 1'000'000);
+        auto       s = pos_snapshot(DoorState::Opening, 84, base + 1'000'000);
         p.request_position(80, false, base + 1'000'000, base + 3'000'000, 17, 7);
         assert(p.poll(s, base + 1'000'000, 7, true).command == DoorCommand::Stop);
         p.pulse(0x0140, base + 1'020'000);
-        s = pos_snapshot(DoorState::Stopped, 84, base + 1'100'000);
+        // State became Stopped before position refreshed (still stale pre-stop 84 within deadband):
+        // must remain in WaitRest and NOT falsely settle in Settle!
+        s                  = pos_snapshot(DoorState::Stopped, 84, base + 1'080'000);
+        s.last_position_us = base + 1'010'000;
+        assert(p.poll(s, base + 1'080'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.phase() == DoorTarget::Phase::WaitRest);
+        assert(p.poll(s, base + 1'090'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.phase() == DoorTarget::Phase::WaitRest);
+        // Fresh post-stop position arrives outside deadband (coasted to 110): enters Settle,
+        // waits the 1 s settle dwell, and then starts moving toward 80.
+        s = pos_snapshot(DoorState::Stopped, 110, base + 1'100'000);
         assert(p.poll(s, base + 1'100'000, 7, true).kind == DoorTarget::Kind::None);
-        assert(p.poll(s, base + 1'110'000, 7, true).kind == DoorTarget::Kind::Settled);
+        assert(p.phase() == DoorTarget::Phase::Settle);
+        assert(p.poll(s, base + 1'500'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.poll(s, base + 2'100'000, 7, true).command == DoorCommand::CloseTarget);
+
+        // Fresh post-stop position inside deadband settles in Settle.
+        DoorTarget q;
+        s = pos_snapshot(DoorState::Opening, 90, base + 1'000'000);
+        q.request_position(80, false, base + 1'000'000, base + 3'000'000, 25, 7);
+        assert(q.poll(s, base + 1'000'000, 7, true).command == DoorCommand::Stop);
+        q.pulse(0x0140, base + 1'020'000);
+        s = pos_snapshot(DoorState::Stopped, 84, base + 1'100'000);
+        assert(q.poll(s, base + 1'100'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(q.poll(s, base + 1'110'000, 7, true).kind == DoorTarget::Kind::Settled);
+    }
+    {
+        // TrackPosition hitting an endpoint waits for fresh position and preserves rest dwell.
+        DoorTarget p;
+        auto       s = pos_snapshot(DoorState::Opening, 180, base + 1'000'000);
+        p.request_position(193, false, base + 1'000'000, base + 3'000'000, 26, 7);
+        assert(p.poll(s, base + 1'000'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.phase() == DoorTarget::Phase::TrackPosition);
+        // Endpoint state arrives before position updates: wait instead of failing prematurely.
+        s                  = pos_snapshot(DoorState::Open, 180, base + 1'200'000);
+        s.last_position_us = base + 1'100'000;
+        assert(p.poll(s, base + 1'200'000, 7, true).kind == DoorTarget::Kind::None);
+        // Fresh position 200 (diff 7 > deadband 6) cancels with TargetMissed and sets rest_seen_.
+        s      = pos_snapshot(DoorState::Open, 200, base + 1'250'000);
+        auto a = p.poll(s, base + 1'250'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::Cancel &&
+               p.reason() == DoorTarget::Reason::TargetMissed);
+        p.request_position(100, false, base + 1'300'000, base + 3'300'000, 27, 7);
+        assert(p.poll(s, base + 1'800'000, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.poll(s, base + 2'250'000, 7, true).command == DoorCommand::CloseTarget);
     }
 }
 } // namespace

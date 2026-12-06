@@ -225,8 +225,10 @@ int main(int argc, char** argv) {
         assert(!started && ready_writes == 0 && idle_sets == 0);
         if (supramatic_fake::semaphore_create_failure)
             assert(!worker && driver_installs == 0 && uart_replies == 0);
+        assert(supramatic::confirm_door_inhibit(0));
     } else if (uart_failure) {
         assert(!started && ready_writes == 1 && ready_queue.value == 2 && driver_installs == 0);
+        assert(supramatic::confirm_door_inhibit(0));
     } else {
         assert(std::strcmp(argv[1], "success") == 0 || ota_scenario);
         assert(started && ready_writes == 1 && driver_installs == 1);

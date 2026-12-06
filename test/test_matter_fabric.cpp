@@ -98,7 +98,7 @@ inline uint32_t pdMS_TO_TICKS(uint32_t ms) { return ms; }
 inline void     vTaskDelay(uint32_t) {}
 
 namespace supramatic::matter_setup {
-bool                  running = true;
+std::atomic<bool>     running{true};
 std::atomic<bool>     fault{}, commissioned{}, commissioning_window_open{};
 std::atomic<unsigned> fabrics{};
 bool                  close_on_update{};

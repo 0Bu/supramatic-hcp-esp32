@@ -366,9 +366,10 @@ bool erase_setup_storage() {
 }
 void factory_reset() {
     inhibit_door_commands();
-    // Defer the physical reset until the active flash or handoff transaction ends.
+    // Defer the physical reset until the active flash or handoff transaction ends
+    // and any active bus owner confirms inhibition and intent retirement.
     const ota::ManagementGuard management(true);
-    if (!management || ota::busy()) {
+    if (!management || ota::busy() || !confirm_door_inhibit(reset_pending ? 0 : 200)) {
         reset_pending = true;
         return;
     }
@@ -1180,6 +1181,37 @@ bool ensure_http_server() {
     diagnostics::print("SETUP_HTTP state=ready\n");
     return true;
 }
+void poll_matter_management() {
+    if (matter_setup::recovery_restart_required()) {
+        if (confirm_door_inhibit(0)) {
+            diagnostics::print("MATTER_EVENT incomplete_handoff_restarting; reopening BLE setup\n");
+            std::fflush(stdout);
+            esp_restart();
+        }
+        return;
+    }
+    Credentials matter_credentials{};
+    if (!storage_fault && matter_setup::take_credentials(matter_credentials)) {
+        Config next       = config;
+        next.active       = matter_credentials;
+        next.candidate    = {};
+        next.wifi_pending = 0;
+        const bool saved  = !config.wifi_pending && std::memcmp(&config.active, &matter_credentials,
+                                                                sizeof(matter_credentials)) == 0;
+        if (saved || persist(next)) {
+            matter_setup::credentials_saved();
+            operation = "matter_wifi_saved";
+        } else {
+            storage_fault = true;
+            publish_control_fault(true);
+        }
+        for (volatile char& ch : matter_credentials.ssid) ch = 0;
+        for (volatile char& ch : matter_credentials.password) ch = 0;
+        for (volatile char& ch : next.active.ssid) ch = 0;
+        for (volatile char& ch : next.active.password) ch = 0;
+    }
+    matter_setup::poll(!storage_fault && !http_failed && !hap_backend::storage_fault.load());
+}
 } // namespace
 
 bool initialize() {
@@ -1279,31 +1311,10 @@ void poll() {
         // Share upstream's upload/configuration guard; keep matter_setup::poll() paused during
         // OTA probation to preserve internal heap headroom for the 3-endpoint Matter node.
         const ota::ManagementGuard management(true);
-        if (management && !ota::busy()) {
-            Credentials matter_credentials{};
-            if (!storage_fault && matter_setup::take_credentials(matter_credentials)) {
-                Config next       = config;
-                next.active       = matter_credentials;
-                next.candidate    = {};
-                next.wifi_pending = 0;
-                const bool saved =
-                    !config.wifi_pending && std::memcmp(&config.active, &matter_credentials,
-                                                        sizeof(matter_credentials)) == 0;
-                if (saved || persist(next)) {
-                    matter_setup::credentials_saved();
-                    operation = "matter_wifi_saved";
-                } else {
-                    storage_fault = true;
-                    publish_control_fault(true);
-                }
-                std::memset(&matter_credentials, 0, sizeof(matter_credentials));
-            }
-            matter_setup::poll(!storage_fault && !http_failed &&
-                               !hap_backend::storage_fault.load());
-        }
+        if (management && !ota::busy()) poll_matter_management();
         network::Control control;
-        control.blocked = !management || ota::busy() || config.wifi_pending || waiting_for_stop ||
-                          storage_fault || http_failed;
+        control.blocked = !management || ota::busy() || matter_setup::recovery_restart_required() ||
+                          config.wifi_pending || waiting_for_stop || storage_fault || http_failed;
         control.allow_probe       = !matter_setup::owns_network();
         control.attempting        = !matter_setup::owns_network() && station_attempt_active.load();
         control.lease             = wifi::connected();
@@ -1393,6 +1404,7 @@ void run_recovery_button() {
     ButtonState    state;
     for (;;) {
         ota::poll();
+        if (reset_pending) factory_reset();
         const bool pressed = gpio_get_level(static_cast<gpio_num_t>(board::button_gpio)) == 0;
         // Only the reset: without HomeKit there is no commissioning window to reopen.
         if (button_boot_gate_open(gate, pressed))

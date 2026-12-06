@@ -573,6 +573,32 @@ int main() {
                read_hcp_observation().door_receipt.state == DoorReceiptState::TargetObserved;
     });
 
+    // End-to-end missed intermediate target: stopping outside tolerance reports Unknown
+    // (never TargetObserved) and emits zero corrective pulses.
+    advance_clock(2500000);
+    door_pos_feedback(0x4000, 0);
+    assert(submit_door_position(66, &revision));
+    wait_until([&] { return read_hcp_observation().door_control.revision == revision; });
+    const auto before_miss = pulses();
+    advance_clock(350000);
+    status_poll();
+    wait_until([&] { return pulses() == before_miss + 1; });
+    assert(actions.back() == 0x0110);
+    advance_clock(500000);
+    door_pos_feedback(0x0100, 62);
+    status_poll();
+    wait_until([&] { return pulses() == before_miss + 2; });
+    assert(actions.back() == 0x0140);
+    advance_clock(300000);
+    door_pos_feedback(0x0000, 120); // Coasted far past 66 (outside deadband_200).
+    wait_until([&] {
+        return !read_hcp_observation().door_control.pending &&
+               read_hcp_observation().door_receipt.state == DoorReceiptState::Unknown;
+    });
+    advance_clock(1500000);
+    status_poll();
+    assert(pulses() == before_miss + 2); // No automatic corrective motion.
+
     // Clear stale door_control while a newer queued revision is not yet published.
     pause_after_now.store(true);
     wait_until([] { return paused_after_now.load(); });
@@ -598,6 +624,23 @@ int main() {
                !obs.garage.position_valid;
     });
     assert(!submit_door_position(66, &revision));
+
+    // Factory reset inhibition: active bus owner must acknowledge inhibition and retire
+    // queued intents before confirm_door_inhibit() returns true.
+    advance_clock(2500000);
+    closed_feedback();
+    pause_after_now.store(true);
+    wait_until([] { return paused_after_now.load(); });
+    assert(submit_door_target(true, &revision));
+    const auto before_reset_inhibit = pulses();
+    inhibit_door_commands();
+    // While the worker is paused and has not retired the queued intent, confirmation stays false.
+    assert(!confirm_door_inhibit(5));
+    pause_after_now.store(false);
+    assert(confirm_door_inhibit(200));
+    advance_clock(500000);
+    status_poll();
+    assert(pulses() == before_reset_inhibit); // Retired intent never emitted a pulse.
 
     stopping.store(true);
     events.changed.notify_all();

@@ -14,10 +14,14 @@ bool toggle_light_command(uint64_t* revision = nullptr);
 LightControlStatus read_light_control_status();
 void               cancel_light_command();
 void               inhibit_door_commands();
-void               publish_control_fault(bool fault);
-bool               request_update_inhibit(); // Nonblocking; exclusive OTA/recovery owner only.
-bool               update_inhibit_acknowledged();
-bool               acquire_update_inhibit(); // waits for the sole owner to cancel and drain TX
+// Waits up to wait_ms for an active bus owner to retire queued intents and drain/acknowledge
+// inhibition. Returns true immediately after retiring queues if the bus owner never started or
+// failed startup so physical recovery remains possible.
+bool confirm_door_inhibit(uint32_t wait_ms = 200);
+void publish_control_fault(bool fault);
+bool request_update_inhibit(); // Nonblocking; exclusive OTA/recovery owner only.
+bool update_inhibit_acknowledged();
+bool acquire_update_inhibit(); // waits for the sole owner to cancel and drain TX
 bool acquire_hcp_pause(hcp::PauseReport* result = nullptr); // new receipt; never writes flash
 bool hcp_pause_valid(); // current attempt only, after ACK reply TX completion
 void release_update_inhibit();

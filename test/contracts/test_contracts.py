@@ -196,12 +196,15 @@ ota_1,app,ota_1,0x320000,0x300000
 
     def test_github_release_runs_only_on_published_deploy(self):
         workflow = (ROOT / ".github/workflows/ota-release.yml").read_text()
+        archive_job = workflow.split("\n  archive:\n", 1)[1].split("\n  deploy:\n", 1)[0]
         release_job = workflow.split("\n  github_release:\n", 1)[1]
-        self.assertRegex(release_job, r"(?m)^    needs: \[package, deploy\]$")
-        self.assertIn(
-            "    if: ${{ !cancelled() && inputs.publish && needs.package.result == 'success' && needs.deploy.result == 'success' }}\n",
-            release_job,
-        )
+        self.assertIn("--resume-current", archive_job)
+        self.assertIn("needs.preflight.outputs.resume == 'true'", archive_job)
+        self.assertRegex(release_job, r"(?m)^    needs: \[preflight, package, archive, deploy\]$")
+        self.assertIn("inputs.publish && needs.deploy.result == 'success'", release_job)
+        self.assertIn("needs.package.result == 'success'", release_job)
+        self.assertIn("needs.preflight.outputs.resume == 'true' && needs.archive.result == 'success'", release_job)
+        self.assertNotIn("redeploy_current", release_job)
         self.assertIn("      contents: write\n", release_job)
         self.assertNotIn("pages: write", release_job)
         self.assertNotIn("OTA_SIGNING_KEY", release_job)

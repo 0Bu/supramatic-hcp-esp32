@@ -294,27 +294,30 @@ bool UlpHcpBus::start() {
     if (!cold && !(channel().control.sequence & 1U))
         control_.trace_enabled = channel().control.trace_enabled == 1;
     diagnostics_.ulp.report_sampling.reset(control_.trace_enabled == 1);
-    action_sequence_ = report_.state.action_sequence;
-    started_         = true;
-    publish_control();
-    diagnostics_.ulp.attach_ready_uptime_us = esp_timer_get_time();
+    action_sequence_          = report_.state.action_sequence;
+    started_                  = true;
+    const uint64_t attach_now = static_cast<uint64_t>(esp_timer_get_time());
+    publish_control(attach_now);
+    drain_sequence_                         = control_.sequence;
+    diagnostics_.ulp.attach_ready_uptime_us = attach_now;
     return true;
 }
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
 bool UlpHcpBus::reattach() {
-    started_ = healthy_ = false;
-    control_            = {};
-    report_             = {};
-    garage_             = {};
-    counters_           = {};
-    next_control_us_ = next_report_us_ = 0;
-    reattaching_                       = true;
-    const bool result                  = start();
-    reattaching_                       = false;
+    started_ = healthy_ = report_recent_ = inhibit_published_ = false;
+    control_                                                  = {};
+    report_                                                   = {};
+    garage_                                                   = {};
+    counters_                                                 = {};
+    drain_sequence_                                           = 0;
+    next_control_us_ = next_report_us_ = inhibit_published_us_ = 0;
+    reattaching_                                               = true;
+    const bool result                                          = start();
+    reattaching_                                               = false;
     return result;
 }
 #endif
-void UlpHcpBus::publish_control() {
+void UlpHcpBus::publish_control(uint64_t now_us) {
     control_.sequence += 2U;
     control_.lease_until_ticks = rtc_time_get() + ulp::us_to_ticks(ulp::lease_us, hz_);
     auto& target               = channel().control;
@@ -325,11 +328,19 @@ void UlpHcpBus::publish_control() {
     for (unsigned i = 1; i < sizeof(control_) / 4; ++i) dst[i] = src[i];
     __sync_synchronize();
     target.sequence = control_.sequence;
+    if (control_.inhibit) {
+        if (!inhibit_published_) {
+            inhibit_published_    = true;
+            inhibit_published_us_ = now_us;
+        }
+    } else {
+        inhibit_published_ = false;
+    }
 }
 void UlpHcpBus::poll(uint64_t now) {
     if (!started_) return;
     if (now >= next_control_us_) {
-        publish_control();
+        publish_control(now);
         next_control_us_ = now + 10000;
     }
     // Bound HP traffic on the RTC memory bus. Cached receipts keep their age.
@@ -351,8 +362,9 @@ void UlpHcpBus::poll(uint64_t now) {
     if (sampling.enabled)
         sampling.sample(coherent, stamp >= s.rtc_ticks ? ulp::ticks_to_us(stamp - s.rtc_ticks, hz_)
                                                        : UINT64_MAX);
-    healthy_ = recent && s.magic == ulp::magic && s.schema == ulp::schema && s.cookie == cookie_ &&
-               s.entries == 1 && s.control_epoch == control_.epoch && !s.pin_faults &&
+    report_recent_ = recent && s.magic == ulp::magic && s.schema == ulp::schema &&
+                     s.cookie == cookie_ && s.entries == 1;
+    healthy_ = report_recent_ && s.control_epoch == control_.epoch && !s.pin_faults &&
                !s.stack_faults && !s.rx_timing_errors && !s.tx_timing_errors;
     garage_ = latest.garage;
     if (stamp < s.rtc_ticks) garage_ = {}; // An impossible future sample is never fresh.
@@ -445,14 +457,20 @@ void UlpHcpBus::set_diagnostics(bool enabled) {
 }
 void UlpHcpBus::set_inhibited(bool value) {
     if (control_.inhibit == static_cast<uint32_t>(value)) return;
-    control_.inhibit = value;
-    drain_sequence_  = control_.sequence + 2U;
-    next_control_us_ = 0;
+    control_.inhibit   = value;
+    drain_sequence_    = control_.sequence + 2U;
+    inhibit_published_ = false;
+    next_control_us_   = 0;
 }
 bool UlpHcpBus::drained() const {
     return started_ && healthy_ && control_.inhibit && report_.state.inhibited &&
            report_.state.control_epoch == control_.epoch &&
            static_cast<int32_t>(report_.state.control_sequence - drain_sequence_) >= 0;
+}
+bool UlpHcpBus::reset_inhibit_confirmed(uint64_t now_us) const {
+    return ulp::reset_inhibit_confirmed(started_, report_recent_, control_.inhibit != 0,
+                                        inhibit_published_, inhibit_published_us_, now_us,
+                                        control_.epoch, drain_sequence_, report_.state);
 }
 void UlpHcpBus::cancel_commands() {
     ++control_.cancel_all;

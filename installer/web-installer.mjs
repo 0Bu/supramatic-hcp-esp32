@@ -731,10 +731,22 @@ export async function inspectInstalledFirmware(loader, expectedTable, flashSize,
   const otadata = partitions.find((partition) => partition.type === 1 && partition.subtype === 0);
   const entries = [];
   if (otadata) {
-    for (const sector of [0, OTA_SELECT_SECTOR_BYTES]) entries.push(await read(otadata.offset + sector, 32));
+    if (otadata.size < OTA_SELECT_SECTOR_BYTES + 32) {
+      throw errorWithName("FlashReadError", "The OTA selection partition is too small to read both records.");
+    }
+    for (const sector of [0, OTA_SELECT_SECTOR_BYTES]) {
+      const entry = await read(otadata.offset + sector, 32);
+      if (!entry) throw errorWithName("FlashReadError", "The OTA selection data could not be read.");
+      entries.push(entry);
+    }
   }
   const app = selectBootPartition(partitions, entries);
-  const firmware = app ? parseAppDescription(await read(app.offset, APP_HEAD_BYTES)) : null;
+  let firmware = null;
+  if (app) {
+    const head = await read(app.offset, APP_HEAD_BYTES);
+    if (!head) throw errorWithName("FlashReadError", "The installed firmware header could not be read.");
+    firmware = parseAppDescription(head);
+  }
   return { layoutMatches, firmware, slot: app?.label || "" };
 }
 

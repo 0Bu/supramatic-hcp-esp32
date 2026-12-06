@@ -98,6 +98,8 @@ const esp_partition_t* selected_boot{};
 bool                   select_then_error{}, invalidate_fails{}, reset_after_confirmation{};
 esp_app_desc_t         description{};
 GarageObservation      observation;
+unsigned               observation_reads{}, flip_status_after_read{};
+uint64_t               flip_status_value_us{};
 std::vector<uint8_t>   body, written;
 size_t                 position{};
 std::map<std::string, std::string> headers;
@@ -107,9 +109,17 @@ void (*deadline_callback)(void*);
 } // namespace
 int64_t esp_timer_get_time() { return static_cast<int64_t>(clock_ms * 1000 + micro_offset); }
 const esp_app_desc_t* esp_app_get_description() { return &description; }
-GarageObservation     supramatic::read_hcp_observation() { return observation; }
-bool                  barrier_ok = true, barrier_held{};
-bool                  supramatic::acquire_update_inhibit() {
+GarageObservation     supramatic::read_hcp_observation() {
+    ++observation_reads;
+    const auto snapshot = observation;
+    if (flip_status_after_read && observation_reads == flip_status_after_read) {
+        observation.transport.ulp.last_status_us = flip_status_value_us;
+        flip_status_after_read                   = 0;
+    }
+    return snapshot;
+}
+bool barrier_ok = true, barrier_held{};
+bool supramatic::acquire_update_inhibit() {
     barrier_held = barrier_ok;
 #ifdef SUPRAMATIC_HCP_ULP
     observation.transport.ulp.inhibited = barrier_ok;
@@ -390,6 +400,9 @@ void reset(bool preserve_ticket = false) {
     std::memcpy(description.version, "0.2.20-dev", 11);
     std::memset(description.app_elf_sha256, 0x11, 32);
     observation                  = {};
+    observation_reads            = 0;
+    flip_status_after_read       = 0;
+    flip_status_value_us         = 0;
     observation.responder_ready  = true;
     observation.published_us     = clock_ms * 1000;
     observation.stack_free_bytes = 1800;

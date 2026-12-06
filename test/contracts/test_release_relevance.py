@@ -210,6 +210,93 @@ class PagesBaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate field"):
             guard.parse_json(b'{"version":"0.7.58-dev","version":"0.7.59"}')
 
+    def test_resume_detects_failed_pages_deploy_or_incomplete_github_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(guard, "GIT", [*guard.GIT, "-C", str(root)]):
+                guard.git_output("init", "--quiet", "-b", "main")
+                guard.git_output("config", "user.name", "Test")
+                guard.git_output("config", "user.email", "test@example.invalid")
+                guard.git_output("config", "core.hooksPath", "/dev/null")
+                guard.git_output("config", "commit.gpgsign", "false")
+                (root / "version.txt").write_text("0.7.61", encoding="utf-8")
+                (root / "main.cpp").write_text("v1", encoding="utf-8")
+                guard.git_output("add", "--all")
+                guard.git_output("commit", "--quiet", "-m", "archived")
+                head = guard.git_output("rev-parse", "HEAD")
+
+                pages_head, tree = "1" * 40, "2" * 40
+                rel_sha, art_sha, sig_sha = "3" * 40, "4" * 40, "5" * 40
+                metadata = {"version": "0.7.61", "git_commit": head, "ota_zip_sha256": "a" * 64}
+                rel_raw = json.dumps(metadata).encode()
+                art_raw = json.dumps(
+                    {"version": "0.7.61", "file": "supramatic-hcp-esp32-0.7.61.bin", "sha256": "b" * 64}
+                ).encode()
+                sig_raw = b"signature-bytes"
+                listing = {
+                    "sha": tree,
+                    "truncated": False,
+                    "tree": [
+                        {"path": "latest.json", "mode": "100644", "type": "blob", "sha": rel_sha},
+                        {"path": "versions/0.7.61/release.json", "mode": "100644", "type": "blob", "sha": rel_sha},
+                        {"path": "versions/0.7.61/ota-artifact.json", "mode": "100644", "type": "blob", "sha": art_sha},
+                        {"path": "versions/0.7.61/ota-artifact.sig", "mode": "100644", "type": "blob", "sha": sig_sha},
+                        {"path": "versions/0.7.61/ota.zip", "mode": "100644", "type": "blob", "sha": "6" * 40, "size": 1024},
+                        {"path": "versions/0.7.61/supramatic-hcp-esp32-0.7.61.bin", "mode": "100644", "type": "blob", "sha": "7" * 40, "size": 2048},
+                    ],
+                }
+                git_objects = {
+                    f"commits/{pages_head}": {"sha": pages_head, "tree": {"sha": tree}},
+                    f"trees/{tree}?recursive=1": listing,
+                    f"blobs/{rel_sha}": {"sha": rel_sha, "encoding": "base64", "size": len(rel_raw), "content": base64.b64encode(rel_raw).decode()},
+                    f"blobs/{art_sha}": {"sha": art_sha, "encoding": "base64", "size": len(art_raw), "content": base64.b64encode(art_raw).decode()},
+                    f"blobs/{sig_sha}": {"sha": sig_sha, "encoding": "base64", "size": len(sig_raw), "content": base64.b64encode(sig_raw).decode()},
+                }
+
+                with patch.object(guard, "github_json", side_effect=lambda _r, k: git_objects[k]):
+                    # 1. Archive pushed, Pages deployment failed or absent -> resume required.
+                    with patch.object(guard, "github_api_json", return_value=[{"id": 10, "sha": "9" * 40}]):
+                        self.assertFalse(guard.pages_deployment_complete("owner/project", head))
+                        self.assertTrue(guard.resume_needed("owner/project", head, pages_head, metadata))
+
+                    def failed_deploy(_repo, ep):
+                        if ep.startswith("deployments?"):
+                            return [{"id": 11, "sha": head}]
+                        return [{"state": "failure"}]
+
+                    with patch.object(guard, "github_api_json", side_effect=failed_deploy):
+                        self.assertFalse(guard.pages_deployment_complete("owner/project", head))
+                        self.assertTrue(guard.resume_needed("owner/project", head, pages_head, metadata))
+
+                    # 2. Pages succeeded for head, but GitHub Release is incomplete -> resume required.
+                    def ok_deploy(_repo, ep):
+                        if ep.startswith("deployments?"):
+                            return [{"id": 12, "sha": head}]
+                        return [{"state": "success"}]
+
+                    with patch.object(guard, "github_api_json", side_effect=ok_deploy):
+                        self.assertTrue(guard.pages_deployment_complete("owner/project", head))
+                        with patch.object(guard, "release_complete", return_value=False) as rel_chk:
+                            self.assertTrue(guard.resume_needed("owner/project", head, pages_head, metadata))
+                            expected = rel_chk.call_args.args[3]
+                            self.assertEqual(set(expected), {
+                                "ota.zip",
+                                "supramatic-hcp-esp32-0.7.61.bin",
+                                "ota-artifact.json",
+                                "ota-artifact.sig",
+                                "release.json",
+                            })
+                        # 3. Both Pages and GitHub Release complete -> no resume needed.
+                        with patch.object(guard, "release_complete", return_value=True):
+                            self.assertFalse(guard.resume_needed("owner/project", head, pages_head, metadata))
+
+                # 4. Different head commit (docs-only commit after archived release) never resumes.
+                (root / "README.md").write_text("docs", encoding="utf-8")
+                guard.git_output("add", "--all")
+                guard.git_output("commit", "--quiet", "-m", "docs")
+                newer_head = guard.git_output("rev-parse", "HEAD")
+                self.assertFalse(guard.resume_needed("owner/project", newer_head, pages_head, metadata))
+
 
 if __name__ == "__main__":
     unittest.main()
