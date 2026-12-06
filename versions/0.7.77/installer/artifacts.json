@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "manifest_sha256": "8c0bc582351cbf2f418a510de29b6d3fc2ad8272ec85f92024b6be156c4bcddf",
+  "manifest_sha256": "df73d06572625cb91039bfc19d07c959b083e995d05c5e2b1d5e177b9cab7f72",
   "artifacts": [
     {
       "path": "supramatic-hcp-esp32-web-bootloader.bin",
       "size": 20976,
-      "sha256": "604d985a9d713ae34633ca5218ed129e11c52914b20e25c75bc2f3aa931e7722"
+      "sha256": "72cb595e868f52b5df0552d0cde15f0fe846d8cb24c5f9532dcae6e6bd77e245"
     },
     {
       "path": "supramatic-hcp-esp32-web-ota_data_initial.bin",
@@ -20,7 +20,7 @@
     {
       "path": "supramatic-hcp-esp32.bin",
       "size": 2232320,
-      "sha256": "bbc3a801e0153a4410e81208194955bb758d755b068b4cd41e9946f6bc3f8884"
+      "sha256": "5376245c957870680517c5369d21126cf9af6a11114502a4f8c1ce7ba69ecb50"
     }
   ]
 }
