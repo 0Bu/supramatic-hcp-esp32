@@ -128,19 +128,34 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
                            for name, data in sorted(files.items())]}
     if public:
         copy_static_installer(site)
-    else:
-        shutil.rmtree(site, ignore_errors=True)
-        shutil.copytree(ROOT / "installer", site)
-    esptool_bundle = site / esptool_assets(ESPTOOL_JS_VERSION)[0]
-    if hashlib.sha256(esptool_bundle.read_bytes()).hexdigest() != ESPTOOL_JS_BUNDLE_SHA256:
-        raise ValueError("Installer bundle does not match the pinned esptool-js distribution")
-    shutil.copyfile(ROOT / "LICENSE", site / "LICENSE")
-    for name, data in files.items():
-        (site / name).write_bytes(data)
-    (site / "manifest.json").write_bytes(raw_manifest)
-    (site / "artifacts.json").write_text(json.dumps(index, indent=2) + "\n")
-    subprocess.run([sys.executable, str(ROOT / "scripts/check-web-installer-plan.py"),
-                    str(site / "manifest.json"), str(ROOT / "partitions.csv")], check=True)
+        esptool_bundle = site / esptool_assets(ESPTOOL_JS_VERSION)[0]
+        if hashlib.sha256(esptool_bundle.read_bytes()).hexdigest() != ESPTOOL_JS_BUNDLE_SHA256:
+            raise ValueError("Installer bundle does not match the pinned esptool-js distribution")
+        shutil.copyfile(ROOT / "LICENSE", site / "LICENSE")
+        for name, data in files.items():
+            (site / name).write_bytes(data)
+        (site / "manifest.json").write_bytes(raw_manifest)
+        (site / "artifacts.json").write_text(json.dumps(index, indent=2) + "\n")
+        subprocess.run([sys.executable, str(ROOT / "scripts/check-web-installer-plan.py"),
+                        str(site / "manifest.json"), str(ROOT / "partitions.csv")], check=True)
+        return manifest
+    site.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".installer-stage-", dir=site.parent) as folder:
+        staged = Path(folder) / "installer"
+        shutil.copytree(ROOT / "installer", staged)
+        esptool_bundle = staged / esptool_assets(ESPTOOL_JS_VERSION)[0]
+        if hashlib.sha256(esptool_bundle.read_bytes()).hexdigest() != ESPTOOL_JS_BUNDLE_SHA256:
+            raise ValueError("Installer bundle does not match the pinned esptool-js distribution")
+        shutil.copyfile(ROOT / "LICENSE", staged / "LICENSE")
+        for name, data in files.items():
+            (staged / name).write_bytes(data)
+        (staged / "manifest.json").write_bytes(raw_manifest)
+        (staged / "artifacts.json").write_text(json.dumps(index, indent=2) + "\n")
+        subprocess.run([sys.executable, str(ROOT / "scripts/check-web-installer-plan.py"),
+                        str(staged / "manifest.json"), str(ROOT / "partitions.csv")], check=True)
+        if site.exists() or site.is_symlink():
+            shutil.rmtree(site)
+        staged.replace(site)
     return manifest
 
 

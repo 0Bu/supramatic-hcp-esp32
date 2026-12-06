@@ -318,3 +318,28 @@ class MetadataContracts(unittest.TestCase):
         fork_renovate["head"]["repo"] = {"full_name": "contributor/supramatic-hcp-esp32"}
         with self.assertRaisesRegex(ValueError, "originate from this repository"):
             metadata.check_renovate_maintenance(fork_renovate)
+
+    def test_fetch_components_check_and_sign_ota_pin_guards(self):
+        import shutil
+        with tempfile.TemporaryDirectory(prefix="supramatic-pin-guards-") as directory:
+            temp_root = Path(directory) / "repo"
+            (temp_root / "scripts").mkdir(parents=True)
+            shutil.copy2(ROOT / "scripts/fetch-components.py", temp_root / "scripts/fetch-components.py")
+            shutil.copy2(ROOT / "dependencies.lock.json", temp_root / "dependencies.lock.json")
+            res = subprocess.run(
+                ["python3", str(temp_root / "scripts/fetch-components.py"), "--check"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse((temp_root / ".cache/vendor").exists())
+
+            shutil.copy2(ROOT / "scripts/sign-ota.sh", temp_root / "scripts/sign-ota.sh")
+            (temp_root / "esp-matter-toolchain.txt").write_text("release-v1.6_idf_v5.5.5\n", encoding="utf-8")
+            outside_key = Path(directory) / "outside-key.pem"
+            outside_key.write_text("dummy\n", encoding="utf-8")
+            bad_pin = subprocess.run(
+                ["bash", str(temp_root / "scripts/sign-ota.sh"), str(outside_key), "dist/out"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(bad_pin.returncode, 0)
+            self.assertIn("invalid esp-matter-toolchain.txt pin", bad_pin.stderr)

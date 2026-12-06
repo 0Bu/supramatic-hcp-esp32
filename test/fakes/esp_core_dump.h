@@ -8,7 +8,7 @@ struct esp_core_dump_summary_t {
     uint8_t  app_elf_sha256[65];
     struct {
         uint32_t bt[16];
-        int      depth;
+        uint32_t depth;
         bool     corrupted;
     } exc_bt_info;
 };

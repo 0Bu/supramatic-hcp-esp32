@@ -47,9 +47,9 @@ void     set_matter_identify(bool value) { active = value; }
 void     identify() { ++effects; }
 } // namespace supramatic::status_led
 namespace supramatic::matter_setup {
-bool              running = true, wifi_provisioned = false;
-std::atomic<bool> initial_fabric_state_known{true}, commissioned{}, credentials_dirty{},
-    ble_memory_released{}, last_fabric_removed{}, commissioning_window_open{};
+bool              running = true;
+std::atomic<bool> wifi_provisioned{false}, initial_fabric_state_known{true}, commissioned{},
+    credentials_dirty{}, ble_memory_released{}, last_fabric_removed{}, commissioning_window_open{};
 std::atomic<unsigned> fabrics{};
 #include "matter_callbacks.inc"
 } // namespace supramatic::matter_setup
@@ -79,7 +79,7 @@ int main() {
     event_cb(&event, 0);
     assert(!commissioned && fabrics.load() == 0 && last_fabric_removed && !credentials_dirty);
     assert(!http_start_ready());
-    wifi_provisioned           = true;
+    wifi_provisioned.store(true);
     initial_fabric_state_known = false;
     ble_memory_released        = false;
     assert(!http_start_ready()); // Initial fabric query is still in flight.

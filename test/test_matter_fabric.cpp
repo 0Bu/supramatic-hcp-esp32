@@ -3,6 +3,7 @@
 // deletes every fabric and never erases the Wi-Fi or HomeKit stores or restarts the CPU.
 #include <atomic>
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -62,8 +63,17 @@ unsigned Seconds32(unsigned seconds) { return seconds; }
 } // namespace System::Clock
 namespace DeviceLayer {
 struct Platform {
-    bool busy{};
-    bool TryLockChipStack() { return !busy; }
+    bool     busy{};
+    unsigned busy_checks{};
+    unsigned fail_attempts{};
+    bool     TryLockChipStack() {
+        ++busy_checks;
+        if (fail_attempts > 0) {
+            --fail_attempts;
+            return false;
+        }
+        return !busy;
+    }
     void UnlockChipStack() {}
 };
 Platform& PlatformMgr() {
@@ -84,11 +94,15 @@ int  nvs_flash_erase_partition(const char*) {
     return 0;
 }
 
+inline uint32_t pdMS_TO_TICKS(uint32_t ms) { return ms; }
+inline void     vTaskDelay(uint32_t) {}
+
 namespace supramatic::matter_setup {
 bool                  running = true;
 std::atomic<bool>     fault{}, commissioned{}, commissioning_window_open{};
 std::atomic<unsigned> fabrics{};
-void                  update_pairing_codes() { commissioning_window_open.store(true); }
+bool                  close_on_update{};
+void                  update_pairing_codes() { commissioning_window_open.store(!close_on_update); }
 #include "fabric_methods.inc"
 } // namespace supramatic::matter_setup
 
@@ -105,6 +119,11 @@ void reset() {
     commissioned         = true;
     fabrics.store(0);
     server.window.fail_open = false;
+    close_on_update         = false;
+    auto& platform          = chip::DeviceLayer::PlatformMgr();
+    platform.busy           = false;
+    platform.busy_checks    = 0;
+    platform.fail_attempts  = 0;
     restarts                = 0;
     nvs_erases              = 0;
 }
@@ -174,6 +193,30 @@ int main() {
     assert(!open_commissioning() && !commissioning_window_open);
     window.fail_open = false;
     assert(open_commissioning() && commissioning_window_open);
+
+    // Transient CHIP lock contention recovers within bounded retries.
+    reset();
+    window.open                                    = false;
+    commissioning_window_open                      = false;
+    chip::DeviceLayer::PlatformMgr().fail_attempts = 2;
+    assert(open_commissioning() && commissioning_window_open);
+    assert(chip::DeviceLayer::PlatformMgr().busy_checks == 3);
+
+    // Persistent CHIP lock contention fails bounded after 50 attempts.
+    reset();
+    window.open                           = false;
+    commissioning_window_open             = false;
+    chip::DeviceLayer::PlatformMgr().busy = true;
+    assert(!open_commissioning() && !commissioning_window_open);
+    assert(chip::DeviceLayer::PlatformMgr().busy_checks == 50);
+
+    // Failure to populate/open the commissioning window propagates false.
+    reset();
+    window.open               = false;
+    commissioning_window_open = false;
+    close_on_update           = true;
+    assert(!open_commissioning() && !commissioning_window_open);
+
     std::printf("matter fabric removal: all checks passed\n");
     return 0;
 }

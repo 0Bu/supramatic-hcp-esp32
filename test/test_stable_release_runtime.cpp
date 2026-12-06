@@ -130,7 +130,7 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t*, const char* key, const char* value) {
     assert(std::strcmp(key, "Cache-Control") == 0 && std::strcmp(value, "no-store") == 0);
     return ESP_OK;
 }
-esp_err_t httpd_resp_send(httpd_req_t*, const char* value, int length) {
+esp_err_t httpd_resp_send(httpd_req_t*, const char* value, ssize_t length) {
     assert(length == HTTPD_RESP_USE_STRLEN);
     response = value;
     return ESP_OK;

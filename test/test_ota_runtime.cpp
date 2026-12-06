@@ -297,7 +297,7 @@ esp_err_t httpd_resp_set_status(httpd_req_t*, const char* s) {
 }
 esp_err_t httpd_resp_set_type(httpd_req_t*, const char*) { return ESP_OK; }
 esp_err_t httpd_resp_set_hdr(httpd_req_t*, const char*, const char*) { return ESP_OK; }
-esp_err_t httpd_resp_send(httpd_req_t*, const char* data, int n) {
+esp_err_t httpd_resp_send(httpd_req_t*, const char* data, ssize_t n) {
     response.assign(data, n < 0 ? std::strlen(data) : static_cast<size_t>(n));
     return ESP_OK;
 }

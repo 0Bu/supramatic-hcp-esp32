@@ -88,7 +88,7 @@ esp_err_t httpd_resp_set_status(httpd_req_t*, const char* text) {
     status = text;
     return ESP_OK;
 }
-esp_err_t httpd_resp_send(httpd_req_t*, const char* text, int) {
+esp_err_t httpd_resp_send(httpd_req_t*, const char* text, ssize_t) {
     body = text;
     return ESP_OK;
 }

@@ -170,6 +170,13 @@ int main() {
     ++observation.counters.crc_errors;
     syslog::trace_hcp(observation, 60000, "test", elf);
     assert(diagnostics::ram_log.window(after) && after.last == before.last);
+    // Overflow drops accumulated between sends are published cleanly on an idle poll.
+    assert(syslog::configure(target));
+    syslog::poll(true, 61000);
+    const auto dropped_before = snapshot().dropped;
+    for (unsigned i = 0; i < 40; ++i) diagnostics::ram_log.append("overflow burst", 61100 + i);
+    for (unsigned i = 0; i < 40; ++i) syslog::poll(true, 62000 + i * 100);
+    assert(snapshot().dropped >= dropped_before + 8);
     std::puts("Syslog runtime: framing/severity, redaction, disabled/WiFi gates, socket reuse, "
               "bounded drops/backoff and checked configuration passed");
 }

@@ -148,7 +148,7 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t*, const char* key, const char* value) {
     headers[key] = value;
     return ESP_OK;
 }
-esp_err_t httpd_resp_send_chunk(httpd_req_t*, const char* data, size_t bytes) {
+esp_err_t httpd_resp_send_chunk(httpd_req_t*, const char* data, ssize_t bytes) {
     if (!data) {
         assert(bytes == 0);
         ++ends;
@@ -156,8 +156,8 @@ esp_err_t httpd_resp_send_chunk(httpd_req_t*, const char* data, size_t bytes) {
     }
     ++chunks;
     if (scenario == "send_error") return ESP_FAIL;
-    assert(bytes <= 512);
-    response.append(data, bytes);
+    assert(bytes >= 0 && bytes <= 512);
+    response.append(data, static_cast<size_t>(bytes));
     return ESP_OK;
 }
 int main(int argc, char** argv) {

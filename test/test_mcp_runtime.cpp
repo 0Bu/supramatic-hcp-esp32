@@ -50,7 +50,7 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t*, const char* key, const char* val) {
     resp_headers[key ? key : ""] = val ? val : "";
     return ESP_OK;
 }
-esp_err_t httpd_resp_send(httpd_req_t*, const char* buf, int len) {
+esp_err_t httpd_resp_send(httpd_req_t*, const char* buf, ssize_t len) {
     if (buf && len > 0)
         resp_body.assign(buf, static_cast<size_t>(len));
     else if (buf && len == HTTPD_RESP_USE_STRLEN)

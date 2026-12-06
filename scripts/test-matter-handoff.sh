@@ -35,7 +35,7 @@ for signature in ('void event_cb(', 'esp_err_t identify_cb(', 'bool http_start_r
     callbacks.append(source[start:end])
 (work / 'matter_callbacks.inc').write_text('\n'.join(callbacks) + '\n')
 fabric = []
-for signature in ('bool remove_fabrics()', 'open_commissioning()', 'unpair()'):
+for signature in ('bool try_lock_chip_stack()', 'bool remove_fabrics()', 'open_commissioning()', 'unpair()'):
     start = source.rindex('\n', 0, source.index(signature)) + 1
     brace = source.index('{', start)
     depth, end = 1, brace + 1

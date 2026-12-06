@@ -19,13 +19,15 @@ extern "C" {
 #include <stdexcept>
 #include <array>
 namespace {
-hap_acc_t   accessory;
-hap_serv_t  garage;
-unsigned    paired{}, identifies{}, reads{}, erased{}, hap_stops{}, acc_deletes{}, serv_deletes{};
-int         unpair_result{};
-bool        queued{}, queue_fail{}, setup_ok = true, session_closed{};
-bool        syslog_enabled = true;
-const char* memory_stage{};
+hap_acc_t  accessory;
+hap_serv_t garage;
+unsigned   paired{}, identifies{}, reads{}, erased{}, hap_stops{}, acc_deletes{}, serv_deletes{};
+unsigned   order_seq{};
+std::array<unsigned, 3> last_update_seq{}, last_success_seq{};
+int                     unpair_result{};
+bool                    queued{}, queue_fail{}, setup_ok = true, session_closed{};
+bool                    syslog_enabled = true;
+const char*             memory_stage{};
 void (*work)(void*);
 void* work_arg;
 void (*event_cb)(hap_event_t, void*);
@@ -74,6 +76,8 @@ const esp_app_desc_t* esp_app_get_description() {
 void hap_project_set_read_status(hap_char_t* c, int s) {
     if (c->status != s) c->notification = true;
     c->status = s;
+    if (s == HAP_STATUS_SUCCESS && c >= &garage.chars[0] && c <= &garage.chars[2])
+        last_success_seq[static_cast<size_t>(c - &garage.chars[0])] = ++order_seq;
 }
 void hap_project_notify(hap_char_t* c) { c->notification = true; }
 int  hap_char_update_val(hap_char_t* c, hap_val_t* v) {
@@ -84,6 +88,8 @@ int  hap_char_update_val(hap_char_t* c, hap_val_t* v) {
     else
         c->owner_ctrl = 0;
     c->value = *v;
+    if (c >= &garage.chars[0] && c <= &garage.chars[2])
+        last_update_seq[static_cast<size_t>(c - &garage.chars[0])] = ++order_seq;
     return 0;
 }
 const char* hap_req_get_ctrl_id(void*) { return "authenticated-controller"; }
@@ -260,6 +266,24 @@ int  main() {
     observation.published_us = clock_us;
     assert(hap_serv_def_bulk_read_cb(request, 3, nullptr, &garage) == HAP_FAIL);
     assert(statuses[1] == HAP_STATUS_COMM_ERR); // Stale contact discarded the target history.
+    // Value update must precede HAP_STATUS_SUCCESS when recovering from HAP_STATUS_COMM_ERR.
+    observation = {};
+    clock_us += 200000;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_COMM_ERR);
+    observation.responder_ready                 = true;
+    observation.published_us                    = clock_us;
+    observation.garage.bus_seen                 = observation.garage.state_valid =
+        observation.garage.actuator_error_valid = true;
+    observation.garage.last_bus_us              = observation.garage.last_state_us =
+        observation.garage.last_error_us        = clock_us;
+    observation.garage.state                    = DoorState::Open;
+    clock_us += 200000;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_SUCCESS && garage.chars[0].value.i == 0);
+    assert(last_update_seq[0] > 0 && last_update_seq[0] < last_success_seq[0]);
     observation = {};
     // Reads are acknowledged by the main owner, never directly from the HAP callback.
     assert(reads == 0);

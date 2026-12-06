@@ -2206,3 +2206,15 @@ test("the framed log reports Web Serial errors without changing visibility", asy
   assert.deepEqual([dom.root.dataset.log, dom.element("serial-log").attributes.get("aria-hidden"), dom.element("serial-log").inert],
     [undefined, undefined, undefined]);
 });
+
+test("quarantined port resolves portReleased immediately on Disconnect without hanging for timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = lifecyclePort("A");
+  const { controller, dom } = await attachedLifecycle(t, [a], { forget: true });
+  await controller.connect();
+  await finishSignalReset(t, controller.startMonitor());
+  a.close = async () => { a.closes++; };
+  await dom.element("disconnect-button").listeners.get("click")();
+  assert.equal(serialPortLease(a).phase, "quarantined");
+  assert.equal(a.forgets, 0);
+});

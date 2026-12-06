@@ -130,12 +130,14 @@ def main():
     if ARGS.verify_pins:
         print("Vendor URL/commit/hash pins valid")
         return
-    VENDOR.mkdir(parents=True, exist_ok=True)
+    if not ARGS.check:
+        VENDOR.mkdir(parents=True, exist_ok=True)
     for component in components:
         # Download before preparation so offline --check never uses the network.
         archive(component, offline=ARGS.check)
         target = VENDOR / component["name"]
-        with tempfile.TemporaryDirectory(prefix="vendor-check-", dir=VENDOR) as temp:
+        stage_parent = None if ARGS.check else VENDOR
+        with tempfile.TemporaryDirectory(prefix="vendor-check-", dir=stage_parent) as temp:
             expected = Path(temp)
             prepare(component, expected)
             if target.exists():
