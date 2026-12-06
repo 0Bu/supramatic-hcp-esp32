@@ -83,14 +83,17 @@ public:
 private:
     bool held_;
 };
-std::atomic<bool>     reset_inhibited{};
-std::atomic<bool>     control_fault{};
-portMUX_TYPE          light_mux = portMUX_INITIALIZER_UNLOCKED;
-LightTarget           light_target;
-std::atomic<uint32_t> update_request{}, update_ack{}, update_release{}, admission_epoch{};
-std::atomic<uint32_t> pause_request{}, pause_ack{};
-std::atomic<uint32_t> door_revision{};
-uint32_t              update_sequence{}; // serialized by the OTA activity guard
+enum class BusOwnerState : uint8_t { NotStarted, Starting, Active, Failed };
+std::atomic<BusOwnerState> bus_owner_state{BusOwnerState::NotStarted};
+std::atomic<bool>          reset_inhibited{};
+std::atomic<bool>          reset_inhibit_ack{};
+std::atomic<bool>          control_fault{};
+portMUX_TYPE               light_mux = portMUX_INITIALIZER_UNLOCKED;
+LightTarget                light_target;
+std::atomic<uint32_t>      update_request{}, update_ack{}, update_release{}, admission_epoch{};
+std::atomic<uint32_t>      pause_request{}, pause_ack{};
+std::atomic<uint32_t>      door_revision{};
+uint32_t                   update_sequence{}; // serialized by the OTA activity guard
 struct BusEvent {
     uint16_t kind, value;
     uint32_t age_ms;
@@ -181,6 +184,15 @@ bool transmit_drained(TickType_t wait) {
     return uart_wait_tx_done(port, wait) == ESP_OK;
 #endif
 }
+bool reset_transmit_drained(uint64_t now_us, TickType_t wait) {
+#ifdef SUPRAMATIC_HCP_ULP
+    (void)wait;
+    return bus.reset_inhibit_confirmed(now_us);
+#else
+    (void)now_us;
+    return uart_wait_tx_done(port, wait) == ESP_OK;
+#endif
+}
 void bus_worker(void*) {
 #ifdef SUPRAMATIC_HCP_ULP
     const esp_err_t result = bus.start() ? ESP_OK : ESP_FAIL;
@@ -206,6 +218,7 @@ void bus_worker(void*) {
     if (result == ESP_OK) result = uart_set_rx_timeout(port, 10);
     if (result == ESP_OK) uart_set_always_rx_timeout(port, true);
 #endif
+    bus_owner_state.store(result == ESP_OK ? BusOwnerState::Active : BusOwnerState::Failed);
     // This queue outlives app_main, including initialization finishing AFTER the
     // caller's timeout. Never notify a possibly deleted main-task handle.
     const uint32_t ready = result == ESP_OK ? 1U : 2U;
@@ -317,10 +330,14 @@ void bus_worker(void*) {
             door_target.interrupt(door_revision.load());
             door_receipt.finish(DoorReceiptState::Unknown);
             const auto request = update_request.load();
-            // OTA cannot begin erasing/writing until the owner has retired all earlier pulses.
-            if (request && retired && update_ack.load() != request &&
+            // OTA requires full healthy drain; physical reset and recovery reboot confirm
+            // bus/ULP inhibition without deadlocking on a faulted or halted ULP.
+            if (retired && request && update_ack.load() != request &&
                 transmit_drained(pdMS_TO_TICKS(10)))
                 update_ack.store(request);
+            if (retired && reset_inhibited.load() && !reset_inhibit_ack.load() &&
+                reset_transmit_drained(command_now, pdMS_TO_TICKS(10)))
+                reset_inhibit_ack.store(true);
             if (request && update_ack.load() == request && update_release.load() == request) {
                 bus.end_pause();
                 pause_ack.store(0);
@@ -505,9 +522,13 @@ bool start_hcp_responder() {
     if (!goals || !stops) return false;
     door_admission = xSemaphoreCreateMutexStatic(&door_admission_storage);
     if (!door_admission) return false;
+    bus_owner_state.store(BusOwnerState::Starting);
     bus_task = xTaskCreateStaticPinnedToCore(bus_worker, "hcp", task_stack_bytes, nullptr, 20,
                                              task_stack, &task_storage, 1);
-    if (bus_task == nullptr) return false;
+    if (bus_task == nullptr) {
+        bus_owner_state.store(BusOwnerState::Failed);
+        return false;
+    }
     uint32_t result{};
 #ifdef SUPRAMATIC_HCP_ULP
     // Warm attachment keeps the paced code hash (~1.7 s). Cold verification
@@ -520,7 +541,30 @@ bool start_hcp_responder() {
            result == 1;
 }
 
-void inhibit_door_commands() { reset_inhibited.store(true); }
+void inhibit_door_commands() {
+    if (!reset_inhibited.exchange(true)) admission_epoch.fetch_add(1);
+}
+bool confirm_door_inhibit(uint32_t wait_ms) {
+    if (!reset_inhibited.load()) inhibit_door_commands();
+    for (uint32_t elapsed = 0;; ++elapsed) {
+        const auto owner = bus_owner_state.load();
+        if (owner == BusOwnerState::NotStarted || owner == BusOwnerState::Failed) {
+            if (door_admission && (goals || stops)) {
+                AdmissionLock lock(pdMS_TO_TICKS(20));
+                if (!lock) return false;
+                if (goals) (void)xQueueReset(goals);
+                if (stops) (void)xQueueReset(stops);
+            } else {
+                if (goals) (void)xQueueReset(goals);
+                if (stops) (void)xQueueReset(stops);
+            }
+            return true;
+        }
+        if (owner == BusOwnerState::Active && reset_inhibit_ack.load()) return true;
+        if (elapsed >= wait_ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
 void publish_control_fault(bool fault) { control_fault.store(fault); }
 bool request_update_inhibit() {
     if (!bus_task || update_request.load()) return false;

@@ -62,17 +62,51 @@ inline bool source(const Receipt& r, const flash::Receipt& f, const RestartRecei
     return r.magic == 0 && passed(f, elf, o.transport.ulp.cookie) && restart_valid(restart, elf) &&
            restart.cookie == o.transport.ulp.cookie && f.scans == o.counters.scan_polls;
 }
-inline bool held(const Receipt& r, const flash::Receipt& f, const uint8_t* elf,
-                 const uint8_t* contract, const GarageObservation& o, uint64_t now,
-                 uint32_t crc_count = 0) {
+inline bool continuity_intact(const Receipt& r, const flash::Receipt& f, const uint8_t* elf,
+                              const uint8_t* contract, const GarageObservation& o, uint64_t now,
+                              uint32_t crc_count = 0) {
     const auto& u      = o.transport.ulp;
     const bool  sender = (r.state == Receiving || r.state == Selected) &&
                         !std::memcmp(r.from, elf, 32) && u.control_epoch == r.epoch;
     const bool candidate = (r.state == Probation || r.state == CommitReady) &&
                            !std::memcmp(r.to, elf, 32) && u.control_epoch != r.epoch;
-    return root_valid(r, f, contract) && (sender || candidate) && live(o, now, crc_count) &&
-           u.inhibited && u.cookie == r.cookie && u.bit_cycles == r.bit_cycles &&
-           o.counters.scan_polls == r.scans && u.max_status_gap_ticks == r.gap &&
-           o.counters.status_polls >= r.polls && o.transport.replies >= r.replies;
+    return root_valid(r, f, contract) && (sender || candidate) && o.responder_ready &&
+           observation_fresh(true, o.published_us, now, bus_worker_max_age_us) &&
+           o.counters.status_polls >= r.polls && o.counters.status_polls > 0 &&
+           o.transport.replies >= r.replies &&
+           !(o.garage.state_valid && door_moving(o.garage.state)) && u.enabled &&
+           u.verified_at_boot && u.inhibited && u.cookie == r.cookie && u.entries == 1 &&
+           u.control_epoch && u.bit_cycles == r.bit_cycles && u.bit_cycles >= 200 &&
+           u.bit_cycles <= 500 && !u.pin_faults && !u.stack_faults && !u.rx_timing_errors &&
+           !u.tx_timing_errors && !o.transport.rx_overflows && !o.transport.parity_errors &&
+           !o.transport.frame_errors && !o.transport.rx_driver_errors && !o.transport.tx_errors &&
+           !o.counters.malformed_frames && !o.counters.exceptions && !o.counters.output_too_small &&
+           !o.transport.fifo_overflows && !o.transport.buffer_full && !o.transport.breaks &&
+           !o.transport.event_drops && u.rx_max_late < u.bit_cycles / 3 &&
+           u.tx_max_late < u.bit_cycles / 3 && o.counters.crc_errors == crc_count &&
+           crc_count != UINT32_MAX && o.counters.scan_polls == r.scans &&
+           u.max_status_gap_ticks == r.gap;
+}
+enum class ContinuityState : uint8_t { Lost, AwaitingFirstStatus, Held };
+inline ContinuityState continuity_state(const Receipt& r, const flash::Receipt& f,
+                                        const uint8_t* elf, const uint8_t* contract,
+                                        const GarageObservation& o, uint64_t now,
+                                        uint32_t crc_count = 0) {
+    if (!continuity_intact(r, f, elf, contract, o, now, crc_count)) return ContinuityState::Lost;
+    if (live(o, now, crc_count)) return ContinuityState::Held;
+    if (r.state == Probation && o.transport.ulp.last_status_us == 0)
+        return ContinuityState::AwaitingFirstStatus;
+    return ContinuityState::Lost;
+}
+inline bool held(const Receipt& r, const flash::Receipt& f, const uint8_t* elf,
+                 const uint8_t* contract, const GarageObservation& o, uint64_t now,
+                 uint32_t crc_count = 0) {
+    return continuity_state(r, f, elf, contract, o, now, crc_count) == ContinuityState::Held;
+}
+inline bool awaiting_first_status(const Receipt& r, const flash::Receipt& f, const uint8_t* elf,
+                                  const uint8_t* contract, const GarageObservation& o, uint64_t now,
+                                  uint32_t crc_count = 0) {
+    return continuity_state(r, f, elf, contract, o, now, crc_count) ==
+           ContinuityState::AwaitingFirstStatus;
 }
 } // namespace supramatic::ulp::continuation

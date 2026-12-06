@@ -26,8 +26,10 @@ jobs:
     permissions:
       actions: read
       contents: read
+      deployments: read
     outputs:
       eligible: ${{ steps.relevance.outputs.eligible }}
+      resume: ${{ steps.relevance.outputs.resume }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,12 +58,16 @@ jobs:
         id: relevance
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
-          eligible=$(python3 scripts/check-release-relevance.py)
-          if [ "$eligible" = true ]; then
+          out=$(mktemp)
+          trap 'rm -f -- "$out"' EXIT
+          eligible=$(python3 scripts/check-release-relevance.py --github-output "$out")
+          resume=$(awk -F= '$1 == "resume" { print $2 }' "$out")
+          if [ "$eligible" = true ] || [ "$resume" = true ]; then
             python3 scripts/check-publication.py --index
           fi
-          echo "eligible=$eligible" >> "$GITHUB_OUTPUT"
+          cat "$out" >> "$GITHUB_OUTPUT"
 
   package:
     needs: preflight
@@ -129,7 +135,8 @@ jobs:
   archive:
     if: >-
       ${{ !cancelled() && needs.preflight.result == 'success' &&
-      (inputs.redeploy_current || (inputs.publish && needs.package.result == 'success')) }}
+      (inputs.redeploy_current || (inputs.publish &&
+      (needs.package.result == 'success' || needs.preflight.outputs.resume == 'true'))) }}
     needs: [preflight, package]
     runs-on: ubuntu-24.04
     permissions:
@@ -141,7 +148,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.publish
+        if: ${{ inputs.publish && needs.package.result == 'success' }}
         with:
           name: ota-download
           path: ${{ runner.temp }}/ota-download
@@ -150,10 +157,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REDEPLOY_CURRENT: ${{ inputs.redeploy_current }}
+          RESUME: ${{ needs.preflight.outputs.resume }}
         run: |
-          payload="$RUNNER_TEMP/ota-download"
-          if [ "$REDEPLOY_CURRENT" = true ]; then payload=--redeploy-current; fi
-          scripts/archive-ota-site.sh "$payload" "$RUNNER_TEMP/ota-site"
+          if [ "$REDEPLOY_CURRENT" = true ]; then
+            scripts/archive-ota-site.sh --redeploy-current "$RUNNER_TEMP/ota-site"
+          elif [ "$RESUME" = true ]; then
+            scripts/archive-ota-site.sh --resume-current "$RUNNER_TEMP/ota-site" "$RUNNER_TEMP/ota-download"
+          else
+            scripts/archive-ota-site.sh "$RUNNER_TEMP/ota-download" "$RUNNER_TEMP/ota-site"
+          fi
+      - name: Stage the verified archived payload for GitHub Release resume
+        if: ${{ inputs.publish && needs.preflight.outputs.resume == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ota-download
+          path: ${{ runner.temp }}/ota-download/
+          if-no-files-found: error
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/ota-site
@@ -185,8 +204,11 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   github_release:
-    needs: [package, deploy]
-    if: ${{ !cancelled() && inputs.publish && needs.package.result == 'success' && needs.deploy.result == 'success' }}
+    needs: [preflight, package, archive, deploy]
+    if: >-
+      ${{ !cancelled() && inputs.publish && needs.deploy.result == 'success' &&
+      (needs.package.result == 'success' ||
+      (needs.preflight.outputs.resume == 'true' && needs.archive.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

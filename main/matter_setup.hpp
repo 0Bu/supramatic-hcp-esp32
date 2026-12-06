@@ -13,6 +13,7 @@ bool        start(bool wifi_configured);
 void        probe();
 bool        owns_network();
 bool        http_start_ready();
+bool        recovery_restart_required();
 bool        take_credentials(setup::Credentials& credentials);
 void        credentials_saved();
 void        poll(bool storage_ok);
@@ -32,6 +33,7 @@ inline bool        repair_network(bool) { return false; }
 inline bool        start(bool) { return true; }
 inline bool        owns_network() { return false; }
 inline bool        http_start_ready() { return true; }
+inline bool        recovery_restart_required() { return false; }
 inline bool        take_credentials(setup::Credentials&) { return false; }
 inline void        credentials_saved() {}
 inline void        poll(bool) {}

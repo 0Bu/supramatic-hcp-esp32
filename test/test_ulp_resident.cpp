@@ -188,6 +188,56 @@ int main() {
         bad.check = migration::checksum(bad);
         assert(!migration::passed(bad));
     }
+    // Reset/recovery inhibition confirmation must not deadlock on a faulted or halted ULP.
+    {
+        State state{};
+        state.control_epoch    = 7;
+        state.control_sequence = 12;
+        state.inhibited        = 1;
+        // Not started, not inhibited, or inhibit control block not yet published -> false.
+        assert(
+            !reset_inhibit_confirmed(false, true, true, true, 1'000'000, 1'001'000, 7, 12, state));
+        assert(
+            !reset_inhibit_confirmed(true, true, false, true, 1'000'000, 1'001'000, 7, 12, state));
+        assert(
+            !reset_inhibit_confirmed(true, true, true, false, 1'000'000, 1'001'000, 7, 12, state));
+        // Alive ULP must still echo epoch, inhibited=1, and control_sequence >= drain_sequence.
+        assert(reset_inhibit_confirmed(true, true, true, true, 1'000'000, 1'001'000, 7, 12, state));
+        state.control_sequence = 10;
+        assert(
+            !reset_inhibit_confirmed(true, true, true, true, 1'000'000, 1'001'000, 7, 12, state));
+        state.control_sequence = 12;
+        state.inhibited        = 0;
+        assert(
+            !reset_inhibit_confirmed(true, true, true, true, 1'000'000, 1'001'000, 7, 12, state));
+        state.inhibited     = 1;
+        state.control_epoch = 6;
+        assert(
+            !reset_inhibit_confirmed(true, true, true, true, 1'000'000, 1'001'000, 7, 12, state));
+        // Alive ULP with monotonic timing/pin/stack faults still confirms reset inhibition once
+        // it echoes drain_sequence and inhibited=1.
+        state.control_epoch    = 7;
+        state.rx_timing_errors = 1;
+        state.tx_timing_errors = 1;
+        state.pin_faults       = 1;
+        state.stack_faults     = 1;
+        assert(reset_inhibit_confirmed(true, true, true, true, 1'000'000, 1'001'000, 7, 12, state));
+        state.control_sequence = 10;
+        assert(
+            !reset_inhibit_confirmed(true, true, true, true, 1'000'000, 1'001'000, 7, 12, state));
+        // Sequence wraparound across UINT32_MAX.
+        state.control_sequence = 0;
+        assert(reset_inhibit_confirmed(true, true, true, true, 1'000'000, 1'001'000, 7, 0xfffffffeU,
+                                       state));
+        // Halted ULP (report_recent == false): must wait strictly past lease_us after publishing
+        // inhibit=1 before confirming, and must reject non-monotonic clock regression.
+        state.inhibited = 0;
+        assert(!reset_inhibit_confirmed(true, false, true, true, 1'000'000, 999'999, 7, 12, state));
+        assert(!reset_inhibit_confirmed(true, false, true, true, 1'000'000, 1'000'000 + lease_us, 7,
+                                        12, state));
+        assert(reset_inhibit_confirmed(true, false, true, true, 1'000'000, 1'000'001 + lease_us, 7,
+                                       12, state));
+    }
     std::puts("ULP resident view: old/new opaque layouts, bounds, torn reads and original "
               "timestamps passed");
 }

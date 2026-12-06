@@ -21,6 +21,7 @@ def method(name,source=source):
 (work/'network_methods.inc').write_text(''.join(method(name) for name in
     ('desired','connect_current','scheduled_connect','reconnect','advance_station_restart')))
 (work/'setup_http.inc').write_text(method('ensure_http_server'))
+(work/'matter_management.inc').write_text(method('poll_matter_management'))
 def declaration(name):
     start=source.index('struct '+name+' {');end=source.index('\n};',start)+3
     return source[start:end]+'\n'
@@ -40,3 +41,6 @@ fi
 "${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$work" \
     "$root/test/test_setup_http.cpp" -o "$work/setup-http"
 "$work/setup-http"
+"${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$work" \
+    "$root/test/test_provisioning_matter_recovery.cpp" -o "$work/matter-management"
+"$work/matter-management"

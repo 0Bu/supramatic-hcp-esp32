@@ -297,8 +297,12 @@ def main():
         if diag['board'] != bundle.manifest['board']:
             raise DeploymentError('Running board differs from the signed target')
         if diag['elf_sha256'] == bundle.manifest['elf_sha256']:
-            if (status['pending_verify'] or status['phase'] != 'confirmed' or
-                    not status.get('boot_confirmed', True)):
+            boot_confirmed = status.get('boot_confirmed')
+            confirmed_phase = (
+                (status['phase'] == 'confirmed' and (boot_confirmed is True or boot_confirmed is None)) or
+                (status['phase'] == 'ready' and boot_confirmed is True)
+            )
+            if status['pending_verify'] or not confirmed_phase:
                 raise DeploymentError('Target ELF is running but boot confirmation is pending')
             print(f'{diag["version"]} is already running and confirmed')
             return 0

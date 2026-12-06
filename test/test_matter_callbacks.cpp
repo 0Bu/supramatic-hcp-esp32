@@ -47,9 +47,10 @@ void     set_matter_identify(bool value) { active = value; }
 void     identify() { ++effects; }
 } // namespace supramatic::status_led
 namespace supramatic::matter_setup {
-bool              running = true;
+std::atomic<bool> running{true};
 std::atomic<bool> wifi_provisioned{false}, initial_fabric_state_known{true}, commissioned{},
-    credentials_dirty{}, ble_memory_released{}, last_fabric_removed{}, commissioning_window_open{};
+    credentials_dirty{}, ble_memory_released{}, last_fabric_removed{}, handoff_recovery_reboot{},
+    commissioning_window_open{};
 std::atomic<unsigned> fabrics{};
 #include "matter_callbacks.inc"
 } // namespace supramatic::matter_setup
@@ -64,6 +65,7 @@ int main() {
     event.Type = DeviceEventType::kBLEDeinitialized;
     event_cb(&event, 0);
     assert(http_start_ready());
+    assert(!handoff_recovery_reboot.load());
     assert(std::strcmp(diagnostics::last_memory_stage, "matter_ble_released") == 0);
     chip::Server::GetInstance().table.remaining = 2;
     event.Type                                  = DeviceEventType::kSecureSessionEstablished;
@@ -87,6 +89,11 @@ int main() {
     assert(http_start_ready()); // Saved Wi-Fi, zero fabrics after reboot.
     commissioned = true;
     assert(!http_start_ready()); // Retained fabric still awaits BLE reclamation.
+    // Successful commissioning clears any prior recovery reboot request.
+    handoff_recovery_reboot.store(true);
+    event.Type = DeviceEventType::kCommissioningComplete;
+    event_cb(&event, 0);
+    assert(!handoff_recovery_reboot.load());
     running = false;
     assert(http_start_ready());
     using namespace esp_matter::identification;

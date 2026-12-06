@@ -2005,6 +2005,58 @@ test("installed firmware inspection follows the ESP-IDF partition, otadata and a
   assert.deepEqual(erasedReads, [0x8000], "an erased table ends in its first step");
   const short = { async readFlash() { return new Uint8Array(4); } };
   await assert.rejects(inspectInstalledFirmware(short, PARTITION_TABLE, "8MB"), { name: "FlashReadError" });
+
+  // Short reads in either OTA selection sector must fail instead of falling back to the inactive slot.
+  const dualSlotFlash = flashImage({
+    0x8000: PARTITION_TABLE,
+    0x20000: otadataEntry(1),
+    0x21000: otadataEntry(2),
+    0x80000: appHead("supramatic-hcp-esp32", "0.7.75"),
+    0x400000: appHead("foreign-firmware", "9.9.9")
+  });
+  const fullDual = { async readFlash(offset, length) { return dualSlotFlash(offset, length); } };
+  assert.deepEqual(await inspectInstalledFirmware(fullDual, PARTITION_TABLE, "8MB"), {
+    layoutMatches: true, firmware: { version: "9.9.9", project: "foreign-firmware" }, slot: "ota_1"
+  });
+  for (const shortOffset of [0x20000, 0x21000, 0x400000]) {
+    const shortSectorLoader = {
+      async readFlash(offset, length) {
+        if (offset === shortOffset) return new Uint8Array(length - 1).fill(0xff);
+        return dualSlotFlash(offset, length);
+      }
+    };
+    await assert.rejects(inspectInstalledFirmware(shortSectorLoader, PARTITION_TABLE, "8MB"), { name: "FlashReadError" });
+  }
+  // An erased (all-0xff, full 32-byte) OTA record is distinct from an incomplete read and falls back to the valid sector.
+  const erasedSecond = flashImage({
+    0x8000: PARTITION_TABLE,
+    0x20000: otadataEntry(1),
+    0x80000: appHead("supramatic-hcp-esp32", "0.7.75"),
+    0x400000: appHead("foreign-firmware", "9.9.9")
+  });
+  const erasedSecondLoader = { async readFlash(offset, length) { return erasedSecond(offset, length); } };
+  assert.deepEqual(await inspectInstalledFirmware(erasedSecondLoader, PARTITION_TABLE, "8MB"), {
+    layoutMatches: true, firmware: { version: "0.7.75", project: "supramatic-hcp-esp32" }, slot: "ota_0"
+  });
+
+  // NVS-preserving Flash must reject when either OTA selection read is short, even if ota_0 matches.
+  for (const shortOffset of [0x20000, 0x21000]) {
+    const fixture = firmwareFixture();
+    const offer = await fixture.load();
+    const fake = fakeEsptool();
+    class ShortOtaLoader extends fake.Loader {
+      async readFlash(offset, length) {
+        if (offset === shortOffset) return new Uint8Array(16);
+        return dualSlotFlash(offset, length);
+      }
+    }
+    await assert.rejects(flashDevice({
+      port: { getInfo() { return {}; } }, offer, eraseFirst: false,
+      TransportCtor: fake.Transport, ESPLoaderCtor: ShortOtaLoader, fetchImpl: fixture.fetch
+    }), { name: "FlashReadError" });
+    assert.equal(fake.calls.includes("write"), false);
+    assert.equal(fake.calls.includes("erase"), false);
+  }
 });
 
 test("the probe compares the installed layout only with the verified offer's partition table", async () => {

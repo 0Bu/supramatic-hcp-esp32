@@ -55,7 +55,7 @@ namespace supramatic::matter_setup {
 namespace {
 std::atomic<bool>        monitor_running{}, monitor_pending{};
 Config                   config;
-bool                     running{};
+std::atomic<bool>        running{};
 std::atomic<bool>        wifi_provisioned{};
 std::atomic<bool>        fault{}; // Read by the CHIP command task and written by the setup owner.
 std::atomic<const char*> fault_reason{"none"};
@@ -64,6 +64,7 @@ std::atomic<bool>        light_report_queued{}, code_report_queued{};
 std::atomic<bool>        commissioned{}, credentials_dirty{}, initial_fabric_state_known{};
 std::atomic<unsigned>    fabrics{};
 std::atomic<bool>        ble_memory_released{}, last_fabric_removed{};
+std::atomic<bool>        handoff_recovery_reboot{};
 std::atomic<bool>        network_repair_pending{}, commissioning_window_open{};
 char                     cached_qr[128]{}, cached_manual[32]{};
 // Guards the cache only. Code generation itself stays on the CHIP task.
@@ -398,6 +399,14 @@ to_chip_main_state(matter_closure::MainState state) {
     return MainStateEnum::kError;
 }
 
+void invalidate_closure_caches() {
+    // CHIP's ClosureControl and ClosureDimension clusters mutate MainState / OverallTargetState /
+    // TargetState after a successful delegate call. Force the next report pass to reconcile both
+    // clusters against authoritative HCP feedback even when the HCP-mapped state did not change.
+    closure_state_published   = false;
+    dimension_state_published = false;
+}
+
 class ClosureDelegate final
     : public chip::app::Clusters::ClosureControl::ClosureControlClusterDelegate {
 public:
@@ -412,6 +421,7 @@ public:
         }
         uint32_t   revision{};
         const bool accepted = submit_door_command(DoorCommand::Stop, &revision);
+        if (accepted) invalidate_closure_caches();
         diagnostics::print("MATTER_DOOR command=stop accepted=%u revision=%u\n", accepted ? 1U : 0U,
                            static_cast<unsigned>(revision));
         return accepted ? Status::Success : Status::InvalidInState;
@@ -434,6 +444,7 @@ public:
             const bool open = (action == matter_closure::CommandAction::AcceptOpen);
             uint32_t   revision{};
             const bool accepted = submit_door_target(open, &revision);
+            if (accepted) invalidate_closure_caches();
             diagnostics::print("MATTER_DOOR command=%s accepted=%u revision=%u\n",
                                open ? "open" : "close", accepted ? 1U : 0U,
                                static_cast<unsigned>(revision));
@@ -482,6 +493,7 @@ public:
         case matter_closure::CommandAction::AcceptPosition: {
             uint32_t   revision{};
             const bool accepted = submit_door_position(result.target_200, &revision);
+            if (accepted) invalidate_closure_caches();
             diagnostics::print(
                 "MATTER_DOOR command=position target_200=%u accepted=%u revision=%u\n",
                 static_cast<unsigned>(result.target_200), accepted ? 1U : 0U,
@@ -518,6 +530,7 @@ public:
         case matter_closure::CommandAction::AcceptPosition: {
             uint32_t   revision{};
             const bool accepted = submit_door_position(result.target_200, &revision);
+            if (accepted) invalidate_closure_caches();
             diagnostics::print("MATTER_DOOR command=step target_200=%u accepted=%u revision=%u\n",
                                static_cast<unsigned>(result.target_200), accepted ? 1U : 0U,
                                static_cast<unsigned>(revision));
@@ -692,6 +705,7 @@ void event_cb(const chip::DeviceLayer::ChipDeviceEvent* event, intptr_t) {
         fabrics.store(count ? count : 1U);
         commissioned.store(true);
         commissioning_window_open.store(false);
+        handoff_recovery_reboot.store(false);
         credentials_dirty.store(true);
         std::printf("MATTER_EVENT commissioning_complete\n");
     } else if (event->Type == DeviceEventType::kBLEDeinitialized) {
@@ -777,6 +791,46 @@ void update_pairing_codes() {
     }
 }
 void print_codes(intptr_t) { update_pairing_codes(); }
+void complete_initial_fabric_sync(intptr_t context) {
+    report_light(0);
+    report_closure(0);
+    if (fault) return;
+    std::printf("MATTER_LIGHT endpoint=%u type=0x0100\n", light_endpoint_id);
+    std::printf("MATTER_DOOR endpoint=%u type=0x0230\n", closure_endpoint_id);
+    std::printf("MATTER_DOOR_PANEL endpoint=%u type=0x0231\n", closure_panel_endpoint_id);
+    const auto     mode   = static_cast<Mode>(context);
+    auto&          server = chip::Server::GetInstance();
+    const unsigned count  = static_cast<unsigned>(server.GetFabricTable().FabricCount());
+    fabrics.store(count);
+    if (count != 0 && !wifi_provisioned.load() && !commissioned.load()) {
+        // Incomplete first-commissioning handoff: CHIP persisted a fabric before durable Wi-Fi
+        // storage completed, and station Wi-Fi is RAM-only. With
+        // CONFIG_USE_BLE_ONLY_FOR_COMMISSIONING=y, esp_matter already queued BLE shutdown for
+        // FabricCount() > 0 ahead of this callback (disabling BleLayer/mServiceMode even if
+        // kBLEDeinitialized has not fired or never fires). Clear the orphaned fabric(s) without
+        // touching Wi-Fi or HomeKit stores, then request a clean reboot into FabricCount() == 0 so
+        // BLE commissioning initializes cleanly.
+        auto& mgr = server.GetCommissioningWindowManager();
+        mgr.CloseCommissioningWindow();
+        if (!remove_fabrics()) {
+            record_fault("handoff_recovery");
+            initial_fabric_state_known.store(true);
+            return;
+        }
+        fabrics.store(0);
+        commissioned.store(false);
+        credentials_dirty.store(false);
+        last_fabric_removed.store(false);
+        commissioning_window_open.store(false);
+        handoff_recovery_reboot.store(true);
+        std::printf("MATTER_EVENT incomplete_handoff_recovered removed=%u restart=1\n", count);
+    } else if (count != 0) {
+        commissioned.store(true);
+    } else if (mode == Mode::Commissioning) {
+        print_codes(0);
+    }
+    initial_fabric_state_known.store(true);
+}
 void network_diagnostics() {
     static char     previous[80]{};
     static uint64_t next_report{}, next_probe{};
@@ -922,11 +976,18 @@ bool start(bool wifi_configured) {
     }
     const auto started = esp_matter::start(event_cb);
     if (started != ESP_OK) {
+        if (esp_matter::is_started()) {
+            // CHIP and its endpoints are already active; preserve them and defer any
+            // matter_nvs erasure to the safe pre-start phase on the next boot.
+            running.store(true);
+            record_fault("stack_start", started);
+            return false;
+        }
         cleanup_prestart();
         record_fault("stack_start", started);
         return false;
     }
-    running = true; // CHIP network/matter tasks are active; suppress project reconnects
+    running.store(true); // CHIP network/matter tasks are active; suppress project reconnects
     chip::app::DataModel::Provider::SemanticTag garage_tag{};
     garage_tag.namespaceID = kNamespaceClosure;
     garage_tag.tag         = kTagGarageDoor;
@@ -935,25 +996,7 @@ bool start(bool wifi_configured) {
         return false;
     }
     const CHIP_ERROR scheduled = chip::DeviceLayer::PlatformMgr().ScheduleWork(
-        [](intptr_t context) {
-            report_light(0);
-            report_closure(0);
-            if (fault) return;
-            std::printf("MATTER_LIGHT endpoint=%u type=0x0100\n", light_endpoint_id);
-            std::printf("MATTER_DOOR endpoint=%u type=0x0230\n", closure_endpoint_id);
-            std::printf("MATTER_DOOR_PANEL endpoint=%u type=0x0231\n", closure_panel_endpoint_id);
-            const auto     mode = static_cast<Mode>(context);
-            const unsigned count =
-                static_cast<unsigned>(chip::Server::GetInstance().GetFabricTable().FabricCount());
-            fabrics.store(count);
-            if (count != 0) {
-                commissioned.store(true);
-                if (!wifi_provisioned.load()) credentials_dirty.store(true);
-            } else if (mode == Mode::Commissioning)
-                print_codes(0);
-            initial_fabric_state_known.store(true);
-        },
-        static_cast<intptr_t>(config.mode));
+        complete_initial_fabric_sync, static_cast<intptr_t>(config.mode));
     if (scheduled != CHIP_NO_ERROR) {
         record_fault("initial_schedule", scheduled.AsInteger());
         return false;
@@ -973,14 +1016,15 @@ void probe() {
         0);
     if (result != CHIP_NO_ERROR) monitor_pending.store(false);
 }
-bool owns_network() { return running && !wifi_provisioned.load(); }
+bool owns_network() { return running.load() && !wifi_provisioned.load(); }
 bool http_start_ready() {
-    if (!running) return true;
+    if (!running.load()) return true;
     if (!initial_fabric_state_known.load()) return false;
     return commissioned.load() ? ble_memory_released.load() : wifi_provisioned.load();
 }
+bool recovery_restart_required() { return running.load() && handoff_recovery_reboot.load(); }
 bool repair_network(bool dhcp_only) {
-    if (!running || fault) return false;
+    if (!running.load() || fault || handoff_recovery_reboot.load()) return false;
     if (network_repair_pending.exchange(true)) return true;
     const auto result = chip::DeviceLayer::PlatformMgr().ScheduleWork(
         [](intptr_t context) {
@@ -998,7 +1042,8 @@ bool repair_network(bool dhcp_only) {
 }
 
 bool take_credentials(setup::Credentials& output) {
-    if (!running || fault || !credentials_dirty.load()) return false;
+    if (!running.load() || fault || handoff_recovery_reboot.load() || !credentials_dirty.load())
+        return false;
     wifi_ap_record_t    ap{};
     wifi_config_t       wifi{};
     auto*               netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
@@ -1010,20 +1055,21 @@ bool take_credentials(setup::Credentials& output) {
     setup::Credentials next{};
     std::memcpy(next.ssid, wifi.sta.ssid, sizeof(wifi.sta.ssid));
     std::memcpy(next.password, wifi.sta.password, sizeof(wifi.sta.password));
-    std::memset(&wifi, 0, sizeof(wifi));
-    if (!setup::credentials_valid(next, false) ||
-        std::memcmp(ap.ssid, next.ssid, sizeof(ap.ssid)) != 0)
-        return false;
-    output = next;
-    std::memset(&next, 0, sizeof(next));
-    return true;
+    auto* wifi_bytes = reinterpret_cast<volatile unsigned char*>(&wifi);
+    for (size_t i = 0; i < sizeof(wifi); ++i) wifi_bytes[i] = 0;
+    const bool valid = setup::credentials_valid(next, false) &&
+                       std::memcmp(ap.ssid, next.ssid, sizeof(ap.ssid)) == 0;
+    if (valid) output = next;
+    for (volatile char& ch : next.ssid) ch = 0;
+    for (volatile char& ch : next.password) ch = 0;
+    return valid;
 }
 void credentials_saved() {
     credentials_dirty.store(false);
     wifi_provisioned.store(true);
 }
 void poll(bool storage_ok) {
-    if (!running || fault || !storage_ok) return;
+    if (!running.load() || fault || handoff_recovery_reboot.load() || !storage_ok) return;
     network_diagnostics();
     const auto now = now_ms();
     if (last_fabric_removed.exchange(false))
@@ -1060,20 +1106,24 @@ void poll(bool storage_ok) {
     }
 }
 bool erase() {
-    if (running) {
-        if (!try_lock_chip_stack()) return false;
-        const bool removed = remove_fabrics();
-        if (removed) fabrics.store(0);
-        chip::DeviceLayer::PlatformMgr().UnlockChipStack();
-        if (!removed) return false;
+    const bool stack_active = running.load() || esp_matter::is_started();
+    if (stack_active) {
+        running.store(true);
+        bool removed = false;
+        if (try_lock_chip_stack()) {
+            removed = remove_fabrics();
+            if (removed) fabrics.store(0);
+            chip::DeviceLayer::PlatformMgr().UnlockChipStack();
+        }
+        if (!removed && !fault.load()) return false;
     }
-    if (!running && nvs_flash_erase_partition("matter_nvs") != ESP_OK) return false;
+    if (!stack_active && nvs_flash_erase_partition("matter_nvs") != ESP_OK) return false;
     nvs_handle_t handle{};
     esp_err_t    result = nvs_open("sm_matter", NVS_READWRITE, &handle);
     if (result == ESP_OK) {
-        result = running ? nvs_set_u8(handle, "reset", 1) : nvs_erase_all(handle);
+        result = stack_active ? nvs_set_u8(handle, "reset", 1) : nvs_erase_all(handle);
         if (result == ESP_OK) result = nvs_commit(handle);
-        if (result == ESP_OK && running) {
+        if (result == ESP_OK && stack_active) {
             uint8_t readback{};
             result = nvs_get_u8(handle, "reset", &readback);
             if (result == ESP_OK && readback != 1) result = ESP_ERR_INVALID_STATE;
@@ -1087,7 +1137,7 @@ bool erase() {
 bool     is_commissioned() { return commissioned.load(); }
 unsigned fabric_count() { return fabrics.load(); }
 // Owner/HTTP task only: reads the CHIP-task-maintained flag. Never queries CHIP here.
-bool        is_commissioning_open() { return running && commissioning_window_open.load(); }
+bool        is_commissioning_open() { return running.load() && commissioning_window_open.load(); }
 const char* state() {
     if (fault) return "error";
     if (commissioned.load()) return "active";
@@ -1097,7 +1147,7 @@ const char* state() {
 const char* error_reason() { return fault_reason.load(); }
 uint32_t    error_code() { return fault_code.load(); }
 bool        open_commissioning() {
-    if (!running || fault.load()) return false;
+    if (!running.load() || fault.load()) return false;
     if (!try_lock_chip_stack()) return false;
     auto&      server = chip::Server::GetInstance();
     auto&      mgr    = server.GetCommissioningWindowManager();
@@ -1111,7 +1161,7 @@ bool        open_commissioning() {
     return ready;
 }
 bool unpair() {
-    if (!running || fault.load()) return false;
+    if (!running.load() || fault.load()) return false;
     if (!try_lock_chip_stack()) return false;
     chip::Server::GetInstance().GetCommissioningWindowManager().CloseCommissioningWindow();
     const bool removed = remove_fabrics();

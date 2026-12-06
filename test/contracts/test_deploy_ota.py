@@ -81,6 +81,35 @@ class ClientFlow(unittest.TestCase):
                     self.assertEqual(ota.main(), status)
                 receiver.post.assert_not_called()
 
+    def test_already_installed_accepts_confirmed_usb_baseline_and_rejects_unconfirmed(self):
+        payload = bytes(range(256)) * 2
+        target_elf = "2" * 64
+        body = ota.Bundle({"version": "0.7.75", "board": "atoms3_lite_a131",
+                           "elf_sha256": target_elf}, payload)
+        cases = (
+            ("usb_ready_confirmed", {"pending_verify": False, "phase": "ready", "boot_confirmed": True}, 0),
+            ("ota_confirmed", {"pending_verify": False, "phase": "confirmed", "boot_confirmed": True}, 0),
+            ("legacy_confirmed_without_flag", {"pending_verify": False, "phase": "confirmed"}, 0),
+            ("confirmed_with_non_bool_flag", {"pending_verify": False, "phase": "confirmed", "boot_confirmed": "false"}, 1),
+            ("ready_boot_not_confirmed", {"pending_verify": False, "phase": "ready", "boot_confirmed": False}, 1),
+            ("ready_without_boot_flag", {"pending_verify": False, "phase": "ready"}, 1),
+            ("pending_verify", {"pending_verify": True, "phase": "probation", "boot_confirmed": False}, 1),
+            ("fault_phase", {"pending_verify": False, "phase": "fault", "boot_confirmed": False}, 1),
+        )
+        for label, status_payload, expected_rc in cases:
+            with self.subTest(label=label):
+                receiver = Mock()
+                receiver.diagnostics.return_value = {
+                    "version": "0.7.75", "board": "atoms3_lite_a131", "elf_sha256": target_elf,
+                    "hcp": {"transport": {"ulp": {"code_sha": body.resident_code_sha256}}},
+                }
+                receiver.get.return_value = {"slot": "ota_0", "development_ota": True, **status_payload}
+                args = ["deploy-ota.py", "http://192.0.2.1", "fixture", "--check"]
+                with patch.object(sys, "argv", args), patch.object(ota.Bundle, "load", return_value=body), \
+                        patch.object(ota, "Device", return_value=receiver):
+                    self.assertEqual(ota.main(), expected_rc)
+                receiver.post.assert_not_called()
+
     def test_retry_requires_receiver_proof_and_rollback_requires_explicit_new_attempt(self):
         origin = {'version': '0.7.58-dev', 'elf_sha256': '1' * 64, 'slot': 'ota_0'}
         second = {'version': '0.7.59', 'elf_sha256': '2' * 64, 'slot': 'ota_1'}

@@ -36,7 +36,8 @@ public:
         DriveFault,
         Sensor,
         External,
-        Rejected
+        Rejected,
+        TargetMissed
     };
     struct Action {
         Kind        kind{};
@@ -143,10 +144,10 @@ public:
         return phase < 8 ? names[phase] : "unknown";
     }
     static const char* reason_name(unsigned reason) {
-        constexpr const char* names[] = {"none",    "inhibited", "ownership",
-                                         "expired", "feedback",  "drive_fault",
-                                         "sensor",  "external",  "rejected"};
-        return reason < 9 ? names[reason] : "unknown";
+        constexpr const char* names[] = {"none",     "inhibited",    "ownership", "expired",
+                                         "feedback", "drive_fault",  "sensor",    "external",
+                                         "rejected", "target_missed"};
+        return reason < 10 ? names[reason] : "unknown";
     }
     void pulse(uint16_t word, uint64_t now) {
         if (word == 0x0110 || word == 0x0120) {
@@ -240,7 +241,10 @@ public:
             return direction(now);
         }
         if (phase_ == Phase::DirectionQueued && s.last_state_us > direction_requested_) {
-            if (matching) return finish(Kind::Settled);
+            if (matching) {
+                if (!moving) rest_seen_ = now;
+                return finish(Kind::Settled);
+            }
             if (moving)
                 return finish(Kind::Cancel, Reason::External); // No retry after unexpected travel.
         }
@@ -298,6 +302,9 @@ private:
         if (raw > max_lead_200) return max_lead_200;
         return static_cast<uint8_t>(raw);
     }
+    bool within_position_tolerance(uint8_t pos) const noexcept {
+        return abs_diff(pos, target_200_) <= deadband_200;
+    }
     bool target_reached_with_lead(uint8_t pos) const noexcept {
         const uint8_t lead = current_lead();
         return open_ ? (static_cast<uint16_t>(pos) + lead >= target_200_)
@@ -314,8 +321,7 @@ private:
     Action poll_position(const GarageSnapshot& s, uint64_t now, bool moving) {
         if (phase_ == Phase::Choose) {
             if (!moving && !start_word_ && !force_stop_) {
-                if (abs_diff(s.position_200, target_200_) <= deadband_200)
-                    return finish(Kind::Settled);
+                if (within_position_tolerance(s.position_200)) return finish(Kind::Settled);
                 open_ = target_200_ > s.position_200;
                 if (!open_ && s.obstruction_valid && s.obstruction_detected)
                     return finish(Kind::Cancel, Reason::Sensor);
@@ -355,6 +361,7 @@ private:
                 if (phase_ == Phase::StopQueued && stop_moving_ && s.state != DoorState::Open &&
                     s.state != DoorState::Closed)
                     return finish(Kind::Cancel, Reason::External);
+                if (s.last_position_us <= after || s.last_position_us < s.last_state_us) return {};
                 rest_seen_          = now;
                 const uint64_t next = now + settle_us + GarageCommands::lifetime_us;
                 direction_deadline_ = next < travel_deadline_ ? next : travel_deadline_;
@@ -364,7 +371,7 @@ private:
         }
         if (phase_ == Phase::Settle) {
             if (moving) return finish(Kind::Cancel, Reason::External);
-            if (abs_diff(s.position_200, target_200_) <= deadband_200) return finish(Kind::Settled);
+            if (within_position_tolerance(s.position_200)) return finish(Kind::Settled);
             if (now - rest_seen_ < settle_us || now < ready_) return {};
             open_ = target_200_ > s.position_200;
             if (!open_ && s.obstruction_valid && s.obstruction_detected)
@@ -376,7 +383,14 @@ private:
                 return finish(Kind::Cancel, Reason::Sensor);
             const DoorState expected = open_ ? DoorState::Opening : DoorState::Closing;
             const DoorState endpoint = open_ ? DoorState::Open : DoorState::Closed;
-            if (s.state == endpoint) return finish(Kind::Settled);
+            if (s.state == endpoint) {
+                if (s.last_position_us <= direction_requested_ ||
+                    s.last_position_us < s.last_state_us)
+                    return {};
+                rest_seen_ = now;
+                if (within_position_tolerance(s.position_200)) return finish(Kind::Settled);
+                return finish(Kind::Cancel, Reason::TargetMissed);
+            }
             if (s.state == expected) {
                 if (target_reached_with_lead(s.position_200)) return stop_at_target(now);
                 phase_ = Phase::TrackPosition;
@@ -389,8 +403,13 @@ private:
                 return finish(Kind::Cancel, Reason::Sensor);
             if (!moving) {
                 const DoorState endpoint = open_ ? DoorState::Open : DoorState::Closed;
-                return finish(s.state == endpoint ? Kind::Settled : Kind::Cancel,
-                              s.state == endpoint ? Reason::None : Reason::External);
+                if (s.state == endpoint) {
+                    if (s.last_position_us < s.last_state_us) return {};
+                    rest_seen_ = now;
+                    if (within_position_tolerance(s.position_200)) return finish(Kind::Settled);
+                    return finish(Kind::Cancel, Reason::TargetMissed);
+                }
+                return finish(Kind::Cancel, Reason::External);
             }
             const DoorState expected = open_ ? DoorState::Opening : DoorState::Closing;
             if (s.state != expected) return finish(Kind::Cancel, Reason::External);
@@ -402,8 +421,10 @@ private:
             if (!moving && s.last_state_us > after) {
                 if (!stop_seen_ && s.state != DoorState::Open && s.state != DoorState::Closed)
                     return finish(Kind::Cancel, Reason::External);
+                if (s.last_position_us <= after || s.last_position_us < s.last_state_us) return {};
                 rest_seen_ = now;
-                return finish(Kind::Settled);
+                if (within_position_tolerance(s.position_200)) return finish(Kind::Settled);
+                return finish(Kind::Cancel, Reason::TargetMissed);
             }
             return {};
         }

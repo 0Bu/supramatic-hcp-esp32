@@ -14,14 +14,29 @@ require_current_main() {
 require_current_main
 
 redeploy=false
+resume=false
+payload_export=""
 if [[ "$1" == --redeploy-current ]]; then
     redeploy=true
+elif [[ "$1" == --resume-current ]]; then
+    resume=true
+    payload_export="${3:-}"
+    if [[ -z "$payload_export" || -e "$payload_export" || -L "$payload_export" ]]; then
+        echo "archive-ota-site: --resume-current requires a fresh payload export path" >&2
+        exit 1
+    fi
 else
-    [[ ! -L "$1" ]]
+    if [[ -L "$1" ]]; then
+        echo "archive-ota-site: payload directory must not be a symlink" >&2
+        exit 1
+    fi
     payload=$(cd "$1" && pwd -P)
     python3 "$scripts/check-ota-site.py" "$payload"
     version=$(jq -er '.version' "$payload/release.json")
-    [[ "$(jq -er '.git_commit' "$payload/release.json")" == "$GITHUB_SHA" ]]
+    if [[ "$(jq -er '.git_commit' "$payload/release.json")" != "$GITHUB_SHA" ]]; then
+        echo "archive-ota-site: payload git_commit != $GITHUB_SHA" >&2
+        exit 1
+    fi
 fi
 
 work=$(mktemp -d "$RUNNER_TEMP/ota-site-source.XXXXXX")
@@ -41,15 +56,29 @@ git -C "$work" switch --quiet -C gh-pages FETCH_HEAD
 current=$(jq -er '.version' "$work/latest.json")
 if [[ "$redeploy" == true ]]; then
     version=$current
+elif [[ "$resume" == true ]]; then
+    version=$current
+    expected_version=$(tr -d '\r\n' < "$source/version.txt")
+    if [[ "$version" != "$expected_version" ]]; then
+        echo "archive-ota-site: archived version $version != source version $expected_version" >&2
+        exit 1
+    fi
 else
-    [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -n1)" == "$version" ]]
+    if [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -n1)" != "$version" ]]; then
+        echo "archive-ota-site: version $version is older than archived version $current" >&2
+        exit 1
+    fi
 fi
 release="$work/versions/$version"
 
 if [[ "$version" == "$current" ]]; then
     if [[ "$redeploy" == false ]]; then
-        # A retry keeps the original signed bytes for the same revision.
-        [[ "$(jq -er '.git_commit' "$release/release.json")" == "$GITHUB_SHA" ]]
+        # A retry or resume keeps the original signed bytes for the exact same revision.
+        archived_sha=$(jq -er '.git_commit' "$release/release.json")
+        if [[ "$archived_sha" != "$GITHUB_SHA" ]]; then
+            echo "archive-ota-site: archived commit $archived_sha != $GITHUB_SHA" >&2
+            exit 1
+        fi
     fi
 else
     mkdir "$release"
@@ -76,4 +105,9 @@ if ! git -C "$work" diff --cached --quiet; then
 fi
 mkdir "$site"
 git -C "$work" archive --format=tar "$tree" | tar -xf - -C "$site"
+if [[ -n "$payload_export" ]]; then
+    mkdir "$payload_export"
+    git -C "$work" archive --format=tar "$tree:versions/$version" | tar -xf - -C "$payload_export"
+    python3 "$scripts/check-ota-site.py" "$payload_export"
+fi
 printf 'pages_commit=%s\n' "$(git -C "$work" rev-parse HEAD)" >> "$GITHUB_OUTPUT"

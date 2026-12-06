@@ -281,6 +281,115 @@ class OtaSiteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not an ancestor"):
             checker.validate_source_checkout({"version": STABLE, "git_commit": "a" * 40}, self.source_repo)
 
+    def test_archive_resume_current_exports_site_and_verified_payload(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # Local copy of scripts/ + security key so archive-ota-site.sh verifies our fixture RSA signature.
+            shutil.copytree(ROOT / "scripts", root / "scripts")
+            shutil.copytree(self.fixture / "security", root / "security")
+
+            bare = root / "remote.git"
+            bare.mkdir()
+            git(bare, "init", "--quiet", "--bare", "--template=")
+
+            # Prepare source checkout on main with matching version.txt and commit.
+            src = root / "source"
+            src.mkdir()
+            git(src, "init", "--quiet", "-b", "main", "--template=")
+            (src / "LICENSE").write_text("Source fixture")
+            (src / "version.txt").write_text(STABLE)
+            git(src, "add", "LICENSE", "version.txt")
+            git(src, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Release commit")
+            main_sha = git(src, "rev-parse", "HEAD").decode().strip()
+            git(src, "push", "--quiet", bare.as_uri(), "HEAD:refs/heads/main")
+
+            # Prepare verified gh-pages archive matching main_sha and STABLE.
+            pages = root / "pages"
+            pages.mkdir()
+            git(pages, "init", "--quiet", "-b", "gh-pages", "--template=")
+            create_files(pages, checker.SITE_FILES)
+            release_dir = pages / "versions" / STABLE
+            self.release(release_dir, STABLE)
+            # Rewrite release.json git_commit to match main_sha.
+            rel_meta = json.loads((release_dir / "release.json").read_text())
+            rel_meta["git_commit"] = main_sha
+            (release_dir / "release.json").write_text(json.dumps(rel_meta))
+            (pages / "latest.json").write_bytes((release_dir / "release.json").read_bytes())
+            (pages / "stable.json").write_text(f'{{"version":"{STABLE}"}}\n')
+            (pages / "index.html").write_bytes(
+                checker.render_installer_index((release_dir / "installer/index.html").read_bytes(), STABLE)
+            )
+            git(pages, "add", "--all")
+            git(pages, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Archive 0.7.59")
+            pages_sha = git(pages, "rev-parse", "HEAD").decode().strip()
+            git(pages, "push", "--quiet", bare.as_uri(), "HEAD:refs/heads/gh-pages")
+
+            # Fake gh shim and git URL rewrite pointing to our local bare remote.
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == api && \"$2\" == repos/*/git/ref/heads/main ]]; then\n"
+                f"  printf '%s\\n' \"{main_sha}\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            fake_gh.chmod(0o755)
+            gitconfig = root / "gitconfig"
+            gitconfig.write_text(f'[url "{bare.as_uri()}"]\n\tinsteadOf = https://github.com/owner/project.git\n')
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            gh_output = root / "gh-output.txt"
+            site_out = runner_temp / "ota-site"
+            payload_out = runner_temp / "ota-download"
+
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "GIT_CONFIG_GLOBAL": str(gitconfig),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": main_sha,
+                "GITHUB_REPOSITORY": "owner/project",
+                "GITHUB_OUTPUT": str(gh_output),
+                "RUNNER_TEMP": str(runner_temp),
+            }
+            subprocess.run(
+                ["bash", str(root / "scripts/archive-ota-site.sh"), "--resume-current",
+                 str(site_out), str(payload_out)],
+                cwd=src, env=env, check=True,
+            )
+            self.assertEqual(gh_output.read_text().strip(), f"pages_commit={pages_sha}")
+            self.assertEqual(git(bare, "rev-parse", "refs/heads/gh-pages").decode().strip(), pages_sha)
+            self.assertTrue((site_out / "latest.json").is_file())
+            self.assertTrue((payload_out / "ota.zip").is_file())
+            self.assertEqual(json.loads((payload_out / "release.json").read_text())["git_commit"], main_sha)
+
+            # A newer commit on main without an updated archive must fail --resume-current.
+            (src / "version.txt").write_text("0.7.60")
+            git(src, "add", "version.txt")
+            git(src, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Bump version")
+            newer_sha = git(src, "rev-parse", "HEAD").decode().strip()
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == api && \"$2\" == repos/*/git/ref/heads/main ]]; then\n"
+                f"  printf '%s\\n' \"{newer_sha}\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            res = subprocess.run(
+                ["bash", str(root / "scripts/archive-ota-site.sh"), "--resume-current",
+                 str(runner_temp / "site2"), str(runner_temp / "payload2")],
+                cwd=src, env={**env, "GITHUB_SHA": newer_sha}, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

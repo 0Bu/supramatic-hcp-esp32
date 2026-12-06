@@ -80,4 +80,17 @@ bool read_resident_report(const Contract& c, const ResidentLayout& l, Read read,
     }
     return false;
 }
+// Physical factory reset and recovery reboots must confirm ULP intent retirement without
+// deadlocking when the ULP already faulted (timing/pin/stack faults latch inhibited=1) or
+// stopped reporting past its control lease. OTA continues to require full healthy drained().
+inline bool reset_inhibit_confirmed(bool started, bool report_recent, bool control_inhibit,
+                                    bool inhibit_published, uint64_t inhibit_published_us,
+                                    uint64_t now_us, uint32_t control_epoch,
+                                    uint32_t drain_sequence, State const& state) {
+    if (!started || !control_inhibit || !inhibit_published) return false;
+    if (report_recent)
+        return state.inhibited && state.control_epoch == control_epoch &&
+               static_cast<int32_t>(state.control_sequence - drain_sequence) >= 0;
+    return now_us >= inhibit_published_us && now_us - inhibit_published_us > lease_us;
+}
 } // namespace supramatic::ulp

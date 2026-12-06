@@ -197,14 +197,27 @@ bool begin(const uint8_t* target, uint32_t nonce, const ulp::RestartReceipt& res
     publish(r);
     return true;
 }
-bool held() {
-    const auto o     = read_hcp_observation();
+ProbationContinuity probation_continuity(const GarageObservation& o, uint64_t now_us) {
     const auto f     = evidence();
     const auto r     = snapshot();
     const auto count = o.counters.crc_errors;
-    return ulp::watermark_matches(hcp_ulp_ota_watermarks.upload, r.cookie, r.nonce, count) &&
-           c::held(r, f, elf(), contract(), o, esp_timer_get_time(), count);
+    if (!ulp::watermark_matches(hcp_ulp_ota_watermarks.upload, r.cookie, r.nonce, count))
+        return ProbationContinuity::Lost;
+    switch (c::continuity_state(r, f, elf(), contract(), o, now_us, count)) {
+    case c::ContinuityState::Held:
+        return ProbationContinuity::Held;
+    case c::ContinuityState::AwaitingFirstStatus:
+        return ProbationContinuity::AwaitingFirstStatus;
+    case c::ContinuityState::Lost:
+        break;
+    }
+    return ProbationContinuity::Lost;
 }
+ProbationContinuity probation_continuity() {
+    const auto o = read_hcp_observation();
+    return probation_continuity(o, static_cast<uint64_t>(esp_timer_get_time()));
+}
+bool held() { return probation_continuity() == ProbationContinuity::Held; }
 bool selected() { return held() && state(c::Selected, c::Receiving); }
 bool prepare_confirmation() { return held() && state(c::CommitReady, c::Probation); }
 bool confirmed() { return state(c::Confirmed, c::CommitReady); }

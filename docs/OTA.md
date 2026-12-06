@@ -19,9 +19,10 @@ Check `GET /ota/status` before building for a live device. It reports
 running firmware decides whether it can admit an update.
 
 [Build, sign and verify](BUILD.md) once. Use the exact signed bundle and the
-device's LAN origin. The first command checks the bundle and makes only
-GET requests. The second can restart the running image, qualify scratch flash
-and install the update.
+device's LAN origin. The first command validates the bundle and makes only
+read-only requests (`GET /session`, `POST /mcp` for `get_diagnostics`, and
+`GET /ota/status`). The second can restart the running image, qualify scratch
+flash and install the update.
 
 ```sh
 python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/example --check

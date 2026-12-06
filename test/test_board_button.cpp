@@ -26,6 +26,8 @@ std::vector<std::string> handles, erased;
 std::string              failing; // namespace whose erase fails
 size_t                   legacy_used_entries = 1;
 unsigned                 commits{}, closes{}, restarts{}, command_inhibits{}, readbacks{};
+unsigned                 inhibit_confirms{};
+bool                     inhibit_confirmed = true;
 } // namespace
 const char* esp_err_to_name(esp_err_t) { return "ESP_FAIL"; }
 esp_err_t   nvs_open(const char* name, int mode, nvs_handle_t* handle) {
@@ -65,6 +67,10 @@ void                       set_button(led::Override state) { shown.push_back(sta
 namespace supramatic {
 void publish_control_fault(bool) {}
 void inhibit_door_commands() { ++command_inhibits; }
+bool confirm_door_inhibit(uint32_t = 200) {
+    ++inhibit_confirms;
+    return inhibit_confirmed;
+}
 } // namespace supramatic
 namespace supramatic::ota {
 bool transaction_active{};
@@ -177,6 +183,20 @@ int main() {
     supramatic::ota::transaction_active = false;
     supramatic::setup::factory_reset();
     assert(!supramatic::setup::reset_pending && erased == all && restarts == 4);
+    // Delayed bus-owner inhibition acknowledgement defers NVS erasure until confirmed.
+    erased.clear();
+    inhibit_confirmed          = false;
+    const auto confirms_before = inhibit_confirms;
+    supramatic::setup::factory_reset();
+    assert(supramatic::setup::reset_pending && erased.empty() && restarts == 4 &&
+           inhibit_confirms == confirms_before + 1);
+    supramatic::setup::factory_reset();
+    assert(supramatic::setup::reset_pending && erased.empty() && restarts == 4 &&
+           inhibit_confirms == confirms_before + 2);
+    inhibit_confirmed = true;
+    supramatic::setup::factory_reset();
+    assert(!supramatic::setup::reset_pending && erased == all && restarts == 5 &&
+           inhibit_confirms == confirms_before + 3);
     std::printf(
         "Board %s: actual button pin, release-before-hold, debounce, 3-s warning, 5-s reset "
         "and one-shot passed\n",

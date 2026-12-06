@@ -382,6 +382,118 @@ hcp_ulp_ota_watermarks.restart = ulp::watermark(7, 42, 1);
 ota::probe_ulp_flash(&requalify_request, std::string(32, 'a').c_str(), authorized);
 assert(http_status == 202 && flash_probe::queued == 1 &&
        hcp_ulp_update_receipt.state == ulp::continuation::Empty);
+// Warm attachment where the ULP owner acknowledges motion inhibition before HP observes
+// its first fresh status reply: keep inhibition active while waiting within the bounded
+// interval, confirm once fresh status arrives, and fail on timeout or lost continuity.
+{
+    auto warm_boot_without_status = [&] {
+        reset();
+        source_proof();
+        assert(upload() == ESP_OK);
+        commit_boot();
+        reset(true);
+        running    = &part1;
+        boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+        std::strcpy(description.version, "0.2.21-dev");
+        std::memset(description.app_elf_sha256, 0x22, 32);
+        live_ulp(2, 2000);
+        observation.transport.ulp.last_status_us = 0; // Inhibit ACK precedes first fresh reply.
+        ota::initialize();
+    };
+    auto tick_without_status = [&](uint64_t at) {
+        clock_ms                 = at;
+        observation.published_us = clock_ms * 1000;
+        refresh_ulp();
+        observation.transport.ulp.last_status_us = 0;
+        ota::publish_health({clock_ms, true, true, false, false, 180000, 131072, 8000});
+        ota::poll();
+    };
+    // 1. Fresh status arrives within the bounded interval -> probation succeeds and confirms.
+    warm_boot_without_status();
+    assert(ota::pending.load() && ota::approved_boot && barrier_held &&
+           observation.transport.ulp.inhibited);
+    assert(hcp_ulp_update_receipt.state == ulp::continuation::Probation);
+    tick_without_status(1500);
+    assert((ota::current_attempt.issues & ota::HcpProtocol) &&
+           !(ota::current_attempt.issues & ota::UlpContinuity) && barrier_held);
+    assert(hcp_ulp_update_receipt.state == ulp::continuation::Probation &&
+           !ota::probation.tracking);
+    tick_without_status(2500);
+    assert((ota::current_attempt.issues & ota::HcpProtocol) &&
+           !(ota::current_attempt.issues & ota::UlpContinuity) && barrier_held);
+    assert(hcp_ulp_update_receipt.state == ulp::continuation::Probation);
+    for (uint64_t t = 2800; t <= 33500; t += 250) healthy_tick(t);
+    assert(confirmations == 1 && !ota::pending.load() && !barrier_held &&
+           hcp_ulp_update_receipt.state == ulp::continuation::Confirmed);
+
+    // 2. Timeout before any fresh status reply -> fail continuity and roll back.
+    warm_boot_without_status();
+    assert(ota::pending.load() && ota::approved_boot && barrier_held);
+    tick_without_status(3999);
+    assert(!(ota::current_attempt.issues & ota::UlpContinuity) &&
+           hcp_ulp_update_receipt.state == ulp::continuation::Probation);
+    tick_without_status(4000);
+    assert((ota::current_attempt.issues & ota::UlpContinuity) &&
+           hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+    healthy_tick(4500);
+    assert((ota::current_attempt.issues & ota::UlpContinuity) && confirmations == 0);
+    try {
+        healthy_tick(61000);
+        assert(false);
+    } catch (const Restart&) {}
+    assert(rollbacks == 1 && hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+
+    // 3. Proven continuity loss (CRC increase) before timeout -> fail immediately.
+    warm_boot_without_status();
+    assert(ota::pending.load() && ota::approved_boot && barrier_held);
+    ++observation.counters.crc_errors;
+    tick_without_status(1500);
+    assert((ota::current_attempt.issues & ota::UlpContinuity) &&
+           hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+
+    // 4. Dual-core TOCTOU protection: if the first fresh status reply arrives immediately after
+    // the single snapshot sampled in ota::initialize() or ota::poll(), continuity is evaluated
+    // atomically from that snapshot and never falsely fails.
+    reset();
+    source_proof();
+    assert(upload() == ESP_OK);
+    commit_boot();
+    reset(true);
+    running    = &part1;
+    boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+    std::strcpy(description.version, "0.2.21-dev");
+    std::memset(description.app_elf_sha256, 0x22, 32);
+    live_ulp(2, 2000);
+    observation.transport.ulp.last_status_us = 0;
+    // Read #1 happens in ulp_update::initialize(); read #2 is probation_continuity() in
+    // ota::initialize(). Flipping last_status_us right after read #2 would poison a 2-read check.
+    flip_status_after_read = observation_reads + 2;
+    flip_status_value_us   = clock_ms * 1000;
+    ota::initialize();
+    assert(ota::pending.load() && ota::approved_boot && barrier_held &&
+           hcp_ulp_update_receipt.state == ulp::continuation::Probation);
+    assert(observation.transport.ulp.last_status_us == clock_ms * 1000);
+
+    // Same atomic snapshot check during ota::poll(): read #1 is observe_crc(), read #2 is bus in
+    // ota::poll(). Flipping last_status_us right after read #2 must not re-read or fail continuity.
+    clock_ms                 = 1500;
+    observation.published_us = clock_ms * 1000;
+    refresh_ulp();
+    observation.transport.ulp.last_status_us = 0;
+    const auto reads_before_poll             = observation_reads;
+    flip_status_after_read                   = reads_before_poll + 2;
+    flip_status_value_us                     = clock_ms * 1000;
+    ota::publish_health({clock_ms, true, true, false, false, 180000, 131072, 8000});
+    ota::poll();
+    assert(observation_reads == reads_before_poll + 2);
+    assert((ota::current_attempt.issues & ota::HcpProtocol) &&
+           !(ota::current_attempt.issues & ota::UlpContinuity) &&
+           hcp_ulp_update_receipt.state == ulp::continuation::Probation);
+    assert(observation.transport.ulp.last_status_us == clock_ms * 1000);
+    for (uint64_t t = 1750; t <= 32500; t += 250) healthy_tick(t);
+    assert(confirmations == 1 && !ota::pending.load() && !barrier_held &&
+           hcp_ulp_update_receipt.state == ulp::continuation::Confirmed);
+}
 // Corrupt retained context, a missing ticket and an unchanged HP epoch cannot
 // authorize the candidate merely because the signed app is pending.
 for (unsigned scenario = 0; scenario < 3; ++scenario) {
