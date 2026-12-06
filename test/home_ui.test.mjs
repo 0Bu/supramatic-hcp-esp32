@@ -228,6 +228,19 @@ test('installer heap refusal is reported below the page after the dialog closes'
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
 });
 
+test('ulp migration requirement renders localized bridge OTA guidance',async()=>{
+ for(const [locale,expected] of [
+  ['en-US','This update changes the ULP bus kernel and requires a ULP kernel migration (bridge OTA).'],
+  ['de-DE','Dieses Update ändert den ULP-Bus-Kernel und erfordert eine ULP-Kernel-Migration (Bridge-OTA).']
+ ]){
+  const ui=stableUi({offer:{state:'error',reason:'ulp_migration_required'},locale});
+  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+  assert.equal(ui.element('firmwareDialog').open,false);
+  assert.equal(ui.element('statusToast').textContent,expected);
+  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+ }
+});
+
 test('a stale restart nonce cannot permit scratch writes',async()=>{
  const ui=stableUi({staleRestartProof:true});
  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);

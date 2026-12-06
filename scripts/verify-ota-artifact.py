@@ -4,10 +4,12 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PINNED_IMAGE = re.compile(r'^[A-Za-z0-9._-]+@sha256:([0-9a-f]{64})\Z')
 spec = importlib.util.spec_from_file_location('ota_artifact', ROOT/'scripts/ota-artifact.py')
 artifact = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(artifact)
@@ -32,8 +34,14 @@ def verify(args):
         raise ValueError('resident import requires a ULP bundle')
     if info.get('profile', 'homekit') not in ('homekit', 'homekit_matter'):
         raise ValueError('unsupported firmware profile')
-    if info.get('profile') == 'homekit_matter' and info.get('matter_sdk_image') != (ROOT/'esp-matter-toolchain.txt').read_text().strip():
-        raise ValueError('Matter SDK provenance differs from the pinned SDK')
+    if info.get('profile') == 'homekit_matter':
+        matter_sdk = info.get('matter_sdk_image')
+        if args.resident_only:
+            match = PINNED_IMAGE.fullmatch(matter_sdk) if isinstance(matter_sdk, str) else None
+            if not match or match.group(1) == '0' * 64:
+                raise ValueError('Matter SDK provenance is missing or not digest-pinned')
+        elif matter_sdk != (ROOT/'esp-matter-toolchain.txt').read_text().strip():
+            raise ValueError('Matter SDK provenance differs from the pinned SDK')
     name = info['file']
     if Path(name).name != name or not name.endswith('.bin'):
         raise ValueError('invalid artifact path')

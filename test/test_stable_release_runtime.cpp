@@ -32,6 +32,7 @@ size_t                             free_heap{available_heap}, largest_heap{avail
 bool           permission{true}, management{}, fail_creation{}, empty_heap_after_open{};
 bool           stream_floor_after_open{};
 bool           competing_management{}, image_open{}, ota_busy{}, incompatible_image{};
+const char*    check_error{};
 bool           saw_connection_close{};
 unsigned       creates{}, fetches{}, opens{}, closes{}, writes{}, quiesce_depth{};
 unsigned       writer_calls{}, delay_calls{}, release_management_after_delays{};
@@ -192,6 +193,10 @@ namespace supramatic::ota::release_source {
 const char* fetch_offer(Offer& result, bool& newer) {
     assert(management);
     ++fetches;
+    if (check_error) {
+        newer = false;
+        return check_error;
+    }
     newer             = true;
     result.image.size = 8192;
     std::strcpy(result.image.version, "0.7.59");
@@ -318,6 +323,16 @@ int main() {
     expect(200, "update_blocked");
     assert(opens == 0 && closes == 0 && writer_calls == 0);
     incompatible_image = false;
+
+    check_error = "ulp_migration_required";
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    status("checking");
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"ulp_migration_required\"");
+    assert(opens == 0 && closes == 0 && writes == 0 && writer_calls == 0 && !management);
+    check_error = nullptr;
 
     check_available();
     empty_heap_after_open = true;

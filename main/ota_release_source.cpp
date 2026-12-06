@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ota_release_source.hpp"
+#include "diagnostics.hpp"
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
@@ -43,11 +44,12 @@ constexpr int64_t image_us       = 300'000'000;
 constexpr int64_t read_us        = 750'000;
 constexpr int     sync_ms        = 5'000;
 
-constexpr char time_unavailable[]    = "time_unavailable";
-constexpr char release_unavailable[] = "release_unavailable";
-constexpr char invalid_release[]     = "invalid_release";
-constexpr char update_blocked[]      = "update_blocked";
-constexpr char download_failed[]     = "download_failed";
+constexpr char time_unavailable[]       = "time_unavailable";
+constexpr char release_unavailable[]    = "release_unavailable";
+constexpr char invalid_release[]        = "invalid_release";
+constexpr char update_blocked[]         = "update_blocked";
+constexpr char ulp_migration_required[] = "ulp_migration_required";
+constexpr char download_failed[]        = "download_failed";
 
 bool clock_ready() {
     // Reject a reset/uninitialized clock before opening a TLS connection.
@@ -369,7 +371,10 @@ const char* retrieve_offer(Offer& offer, bool& newer) {
                                   ? version(field(reinterpret_cast<const uint8_t*>(description->version),
                                                   sizeof(description->version)))
                                   : Version{};
-    if (!current.valid) return update_blocked;
+    if (!current.valid) {
+        diagnostics::print("OTA stable=update_blocked reason=invalid_running_version\n");
+        return update_blocked;
+    }
 
     char path[112];
     auto index = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[index_bytes + 1]);
@@ -405,9 +410,19 @@ const char* retrieve_offer(Offer& offer, bool& newer) {
 
     if (version(release).part <= current.part) return nullptr;
     const auto* resident = running_ulp_contract();
-    if (!resident || mbedtls_sha256(resident, 128, active_ulp.data(), 0) != 0 ||
-        advertised_ulp != active_ulp)
+    if (!resident || mbedtls_sha256(resident, 128, active_ulp.data(), 0) != 0) {
+        diagnostics::print("OTA stable=update_blocked reason=missing_ulp_contract release=%s\n",
+                           release);
         return update_blocked;
+    }
+    if (advertised_ulp != active_ulp) {
+        diagnostics::print("OTA stable=ulp_migration_required release=%s "
+                           "active=%02x%02x%02x%02x advertised=%02x%02x%02x%02x\n",
+                           release, active_ulp[0], active_ulp[1], active_ulp[2], active_ulp[3],
+                           advertised_ulp[0], advertised_ulp[1], advertised_ulp[2],
+                           advertised_ulp[3]);
+        return ulp_migration_required;
+    }
 
     offer.image.size = static_cast<size_t>(size);
     std::memcpy(offer.image.version, release, sizeof(release));
