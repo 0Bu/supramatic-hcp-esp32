@@ -1,10 +1,14 @@
 """Host-side metadata rejection; native RSA/SDK and USB evidence are separate."""
 import importlib.util
+import hashlib
+import json
 import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -159,3 +163,112 @@ class OtaArtifact(unittest.TestCase):
             bad = bytearray(data); bad[at:at+32] = bytes(32)
             with self.assertRaises(ValueError): module.image_info(bad)
         with self.assertRaises(ValueError): module.image_info(data[:511])
+
+    def test_verify_ota_artifact_resident_only_allows_older_pinned_matter_sdk(self):
+        verify_spec = importlib.util.spec_from_file_location(
+            'verify_ota_artifact', ROOT / 'scripts/verify-ota-artifact.py')
+        verify_mod = importlib.util.module_from_spec(verify_spec)
+        verify_spec.loader.exec_module(verify_mod)
+
+        with tempfile.TemporaryDirectory() as directory:
+            temp_root = Path(directory).resolve()
+            (temp_root / 'esp-matter-toolchain.txt').write_text(
+                'release-v1.6_idf_v5.5.5@sha256:' + '2' * 64 + '\n')
+            (temp_root / 'security').mkdir()
+            (temp_root / 'security/ota-public-key.txt').write_bytes(b'pub')
+
+            elf = b'fake-elf'
+            elf_digest = hashlib.sha256(elf).digest()
+            ulp = b'ulp-binary-payload'
+            ulp_sha = hashlib.sha256(ulp).hexdigest()
+            data = self.image()
+            data[0x30:0x50] = b'0.7.70' + bytes(26)
+            data[0xb0:0xd0] = elf_digest
+            data[288:352] = module.app_identity('stable', ulp=True)
+            data[352:384] = struct.pack('<16s4I', b'SMHCP-CAPS-v1', 2, 2, 1, 0)
+            contract = bytearray(
+                struct.pack('<8s6I', b'HCPULP1', 1, 8160, 6000, 6200, 552, 104)
+                + hashlib.sha256(ulp).digest() + bytes([1]) * 64)
+            data[384:512] = contract
+            off = 1024
+            data[off:off + len(ulp)] = ulp
+            payload = bytes(data)
+
+            ulp_report = {
+                'contract_sha256': hashlib.sha256(contract).hexdigest(),
+                'ulp_sha256': ulp_sha,
+            }
+            ulp_report_bytes = (json.dumps(ulp_report, indent=2) + '\n').encode()
+
+            bundle = temp_root / 'bundle'
+            bundle.mkdir()
+            (bundle / 'supramatic-hcp-esp32-0.7.70.bin').write_bytes(payload)
+            (bundle / 'supramatic-hcp-esp32.elf').write_bytes(elf)
+            (bundle / 'ulp_hcp.bin').write_bytes(ulp)
+            (bundle / 'ulp-contract.json').write_bytes(ulp_report_bytes)
+
+            info = {
+                'profile': 'homekit_matter',
+                'project': 'supramatic-hcp-esp32',
+                'version': '0.7.70',
+                'board': 'atoms3_lite_a131',
+                'channel': 'stable',
+                'elf_sha256': hashlib.sha256(elf).hexdigest(),
+                'transport': 'ulp',
+                'rtc_schema': 2,
+                'ulp_contract_sha256': ulp_report['contract_sha256'],
+                'ota_enabled': False,
+                'hardware_validated': False,
+                'development_ota_trial': True,
+                'ulp_binary_sha256': ulp_sha,
+                'ulp_report_sha256': hashlib.sha256(ulp_report_bytes).hexdigest(),
+                'matter_sdk_image': 'release-v1.6_idf_v5.5.5@sha256:' + '1' * 64,
+                'file': 'supramatic-hcp-esp32-0.7.70.bin',
+                'bytes': len(payload),
+                'sha256': hashlib.sha256(payload).hexdigest(),
+            }
+            (bundle / 'ota-artifact.json').write_text(json.dumps(info))
+
+            with patch.object(verify_mod, 'ROOT', temp_root), \
+                 patch.object(verify_mod.subprocess, 'run',
+                              return_value=subprocess.CompletedProcess([], 0)) as mock_run:
+                verify_mod.verify(SimpleNamespace(directory=bundle, resident_only=True))
+                self.assertEqual(mock_run.call_count, 1)
+
+                for bad_sdk in (None, 'release-v1.6_idf_v5.5.5:latest',
+                                'release-v1.6_idf_v5.5.5@sha256:' + '0' * 64):
+                    bad_info = dict(info)
+                    if bad_sdk is None:
+                        bad_info.pop('matter_sdk_image', None)
+                    else:
+                        bad_info['matter_sdk_image'] = bad_sdk
+                    (bundle / 'ota-artifact.json').write_text(json.dumps(bad_info))
+                    with self.subTest(bad_sdk=bad_sdk), \
+                         self.assertRaisesRegex(ValueError, 'missing or not digest-pinned'):
+                        verify_mod.verify(SimpleNamespace(directory=bundle, resident_only=True))
+
+                (bundle / 'ota-artifact.json').write_text(json.dumps(info))
+                (bundle / 'ota-artifact.sig').write_bytes(b'sig')
+                fake_crypto = ModuleType('cryptography')
+                fake_hazmat = ModuleType('cryptography.hazmat')
+                fake_prims = ModuleType('cryptography.hazmat.primitives')
+                fake_hashes = ModuleType('cryptography.hazmat.primitives.hashes')
+                fake_hashes.SHA256 = lambda: None
+                fake_ser = ModuleType('cryptography.hazmat.primitives.serialization')
+                fake_ser.load_pem_public_key = lambda _b: SimpleNamespace(verify=lambda *a: None)
+                fake_asym = ModuleType('cryptography.hazmat.primitives.asymmetric')
+                fake_pad = ModuleType('cryptography.hazmat.primitives.asymmetric.padding')
+                fake_pad.MGF1 = lambda _h: None
+                fake_pad.PSS = lambda **kw: None
+                fake_mods = {
+                    'cryptography': fake_crypto,
+                    'cryptography.hazmat': fake_hazmat,
+                    'cryptography.hazmat.primitives': fake_prims,
+                    'cryptography.hazmat.primitives.hashes': fake_hashes,
+                    'cryptography.hazmat.primitives.serialization': fake_ser,
+                    'cryptography.hazmat.primitives.asymmetric': fake_asym,
+                    'cryptography.hazmat.primitives.asymmetric.padding': fake_pad,
+                }
+                with patch.dict(sys.modules, fake_mods), \
+                     self.assertRaisesRegex(ValueError, 'Matter SDK provenance differs'):
+                    verify_mod.verify(SimpleNamespace(directory=bundle, resident_only=False))

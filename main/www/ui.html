@@ -539,6 +539,7 @@ const translations={
  firmwareUnavailable:["The release service is unavailable.", "Der Release-Dienst ist nicht erreichbar."],
  firmwareInvalid:["The device could not verify the release.", "Das Gerät konnte das Release nicht verifizieren."],
  firmwareBlocked:["The device blocked the update. Check MCP or Syslog diagnostics.", "Das Gerät hat das Update gesperrt. Prüfe die Diagnose über MCP oder Syslog."],
+ firmwareUlpMigration:["This update changes the ULP bus kernel and requires a ULP kernel migration (bridge OTA).", "Dieses Update ändert den ULP-Bus-Kernel und erfordert eine ULP-Kernel-Migration (Bridge-OTA)."],
  firmwareInsufficientMemory:["Not enough memory for the firmware update.", "Zu wenig freier Speicher für das Firmware-Update."],
  firmwareDownloadFailed:["The firmware download failed.", "Der Firmware-Download ist fehlgeschlagen."],
  firmwareInstallRejected:["The device rejected the installation. Check MCP or Syslog diagnostics.", "Das Gerät hat die Installation abgelehnt. Prüfe die Diagnose über MCP oder Syslog."]
@@ -1195,7 +1196,7 @@ const stableVersion=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,4})(\.(0|[
 const versionNumber=version=>version.split('.').reduce((number,part)=>number*65536+Number(part),0);
 const firmwareErrors={
  time_unavailable:'firmwareClock',release_unavailable:'firmwareUnavailable',invalid_release:'firmwareInvalid',
- update_blocked:'firmwareBlocked',busy:'managementBusy',insufficient_memory:'firmwareInsufficientMemory',
+ update_blocked:'firmwareBlocked',ulp_migration_required:'firmwareUlpMigration',busy:'managementBusy',insufficient_memory:'firmwareInsufficientMemory',
  session_expired:'firmwareSessionChanged',download_failed:'firmwareDownloadFailed',
  install_rejected:'firmwareInstallRejected'
 };
