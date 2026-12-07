@@ -42,6 +42,8 @@ scripts/check-local.sh
 
 When the worktree is clean, `scripts/check-local.sh` writes a HEAD-SHA receipt to `<git-dir>/supramatic-local-checks.json` and prints the PR checklist for that exact commit.
 
+For firmware-relevant changes with an unchanged ULP kernel, the repository also follows a soft pre-push live OTA round-trip rule (documented in `AGENTS.md` and `.agents/skills/ota/SKILL.md`, without a hard `pr-gates` push block or PR-policy stamp): before `git push` or PR creation, run `scripts/deploy-ota.py http://supramatic-hcp-esp32.local dist/ota/<unique-build> --roundtrip` to verify forward LAN OTA, candidate ULP qualification, `POST /ota/stable/check` with `X-OTA-Stream-Probe: 1`, and previous-slot rollback back to the running baseline.
+
 ## Lightweight PR Policy and Required Stamps
 
 Pull requests do not run heavy Docker SDK firmware builds in GitHub Actions:

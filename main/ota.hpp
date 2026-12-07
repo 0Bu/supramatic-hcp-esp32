@@ -50,9 +50,16 @@ struct StableImage {
     std::array<uint8_t, 32> sha256{}, elf{};
 };
 #if defined(SUPRAMATIC_STABLE_OTA) && defined(SUPRAMATIC_HCP_ULP)
-// Takes ownership of input. True means verification succeeded and reboot is pending.
+// Acquires activity=2 and confirmed ULP update inhibit after verifying a fresh stationary drive.
+// Returns nullptr on success, or an error reason ("busy", "update_blocked") without holding
+// inhibit.
+const char* begin_stable_inhibit();
+void        end_stable_inhibit();
+// Takes ownership of input (and of the active stable inhibit when inhibit_held is true).
+// True means verification succeeded and reboot is pending.
 bool           install_stable(StableInput input, const StableImage& image, uint32_t nonce,
-                              const char* session, Authorized authorized);
+                              const char* session, Authorized authorized, bool inhibit_held = false);
+bool           stream_probe_health();
 const uint8_t* running_ulp_contract(); // 128 bytes from the trusted active descriptor.
 #endif
 int upload(httpd_req* request, const char* session, Authorized authorized);
