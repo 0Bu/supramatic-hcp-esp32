@@ -179,12 +179,18 @@ inline constexpr uint32_t heap_reserve_bytes = 48000;
 // Once an HTTPS release stream is open, mbedTLS holds a 16 KiB dynamic RX record
 // buffer (~16.7 KiB) until the record drains; keep a 32 KiB streaming floor above
 // the 24 KiB post-close RSA verification floor without double-counting that buffer.
-inline constexpr uint32_t stream_heap_reserve_bytes   = 32000;
-inline constexpr uint32_t largest_block_reserve_bytes = 16000;
+// With a 31,744-byte steady-state largest block, that single ~16.7 KiB RX record
+// splits the largest block to ~15 KiB (or ~11 KiB if overlapping with HTTP header
+// setup), so open HTTPS streams enforce an 8 KiB contiguous floor matching the
+// healthy supervisor block floor while pre-open checks still require 48 KiB / 16 KiB.
+inline constexpr uint32_t stream_heap_reserve_bytes          = 32000;
+inline constexpr uint32_t largest_block_reserve_bytes        = 16000;
+inline constexpr uint32_t stream_largest_block_reserve_bytes = 8192;
 #else
-inline constexpr uint32_t heap_reserve_bytes          = 96000;
-inline constexpr uint32_t stream_heap_reserve_bytes   = 96000;
-inline constexpr uint32_t largest_block_reserve_bytes = 64000;
+inline constexpr uint32_t heap_reserve_bytes                 = 96000;
+inline constexpr uint32_t stream_heap_reserve_bytes          = 96000;
+inline constexpr uint32_t largest_block_reserve_bytes        = 64000;
+inline constexpr uint32_t stream_largest_block_reserve_bytes = 64000;
 #endif
 inline constexpr uint32_t validation_heap_reserve_bytes  = 24000;
 inline constexpr uint32_t validation_largest_block_bytes = 12000;

@@ -43,7 +43,7 @@ struct Heap {
         return free >= heap_reserve_bytes + extra && largest >= largest_block_reserve_bytes;
     }
     bool sufficient_stream() const {
-        return free >= stream_heap_reserve_bytes && largest >= largest_block_reserve_bytes;
+        return free >= stream_heap_reserve_bytes && largest >= stream_largest_block_reserve_bytes;
     }
 };
 Heap sample_heap() {
