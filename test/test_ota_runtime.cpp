@@ -7,6 +7,7 @@
 #include "../main/ulp_update_guard.cpp"
 #endif
 #include <cassert>
+#include <functional>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -88,6 +89,8 @@ const unsigned* expected_stable_close{};
 unsigned begins{}, writes{}, ends{}, aborts{}, selections{}, confirmations{}, rollbacks{},
     restarts{}, stops{}, deletes{};
 unsigned               delay_calls{}, release_management_after_delays{};
+std::function<void()>  on_delay;
+uint64_t               log_baseline{};
 size_t                 fake_free_internal = 128000, fake_largest_internal = 64000;
 size_t                 fake_recovered_free = 128000, fake_recovered_largest = 64000;
 unsigned               heap_query_count{}, fake_dip_at_query{}, fake_heap_recover_at_query{};
@@ -279,6 +282,7 @@ void vTaskDelay(TickType_t delay) {
         ota::end_management();
     }
     clock_ms += delay;
+    if (on_delay) on_delay();
     refresh_ulp();
 }
 size_t heap_caps_get_free_size(unsigned) {
@@ -382,6 +386,9 @@ void reset(bool preserve_ticket = false) {
     begins = writes = ends = aborts = selections = confirmations = rollbacks = restarts = stops =
         deletes                                                                         = 0;
     delay_calls = release_management_after_delays = 0;
+    on_delay                                      = {};
+    supramatic::diagnostics::LogWindow log_window{};
+    log_baseline       = supramatic::diagnostics::ram_log.window(log_window) ? log_window.last : 0;
     fake_free_internal = fake_recovered_free = 128000;
     fake_largest_internal = fake_recovered_largest = 64000;
     heap_query_count = fake_dip_at_query = fake_heap_recover_at_query = 0;
@@ -436,15 +443,18 @@ void stable_candidate() {
 }
 #ifdef SUPRAMATIC_STABLE_OTA
 struct StableSource {
-    unsigned         reads{}, closes{};
-    bool             inhibited_on_close{};
-    int              first_result{127};
-    int              stream_result{127};
-    ota::StableInput input() { return {this, read, close}; }
-    static int       read(void* context, uint8_t* out, size_t size) {
+    unsigned              reads{}, closes{};
+    bool                  inhibited_on_close{};
+    int                   first_result{127};
+    int                   stream_result{127};
+    std::function<void()> on_first_read;
+    std::function<void()> on_close;
+    ota::StableInput      input() { return {this, read, close}; }
+    static int            read(void* context, uint8_t* out, size_t size) {
         auto& source = *static_cast<StableSource*>(context);
         assert(source.closes == 0);
         const auto result = ++source.reads == 1 ? source.first_result : source.stream_result;
+        if (source.reads == 1 && source.on_first_read) source.on_first_read();
         if (result <= 0) return result;
         return httpd_req_recv(nullptr, reinterpret_cast<char*>(out), size);
     }
@@ -452,6 +462,7 @@ struct StableSource {
         auto& source = *static_cast<StableSource*>(context);
         ++source.closes;
         source.inhibited_on_close = barrier_held;
+        if (source.on_close) source.on_close();
     }
 };
 ota::StableImage signed_offer() {
