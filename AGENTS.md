@@ -25,7 +25,7 @@ Use **supramatic-hcp-esp32** as the project and product name. Write all project 
 
 - **Sole bus owner**: The HCP responder (ULP / Core 1 worker) owns the HCP2 bus; HomeKit, Matter, HTTP, and setup ownership stay on Core 0. All control surfaces submit bounded intents to the sole HCP owner.
 - **Motion safety**: Motion requires fresh valid drive feedback, is inserted only into a matching status poll, expires, and is never retried automatically. Never reverse a travelling door at speed (opposing request stops it; 500 ms stop-lock, 1 s settle after stop). Never invent position or obstruction readings. Keep motion inhibited during OTA upload, flash probes, reboot, and probation while neutral bus replies continue.
-- **Dual-stack memory**: In `homekit_matter`, native HAP and ESP-Matter coexist permanently without required PSRAM. The binding heap metric is internal `largest_free_block` (and `esp_ota_end()` requires two samples >= 24 KiB free internal / 12 KiB largest contiguous block). Keep `/mcp` and `get_diagnostics` buffers static or chunked off the heap.
+- **Dual-stack memory**: In `homekit_matter`, native HAP and ESP-Matter coexist permanently without required PSRAM. The binding heap metric is internal `largest_free_block` (and both `esp_ota_end()` and deferred `esp_ota_set_boot_partition()` run under OTA quiesce after two consecutive samples >= 24 KiB free internal / 12 KiB largest contiguous block). Keep `/mcp` and `get_diagnostics` buffers static or chunked off the heap.
 
 ## Multi-agent operating model
 

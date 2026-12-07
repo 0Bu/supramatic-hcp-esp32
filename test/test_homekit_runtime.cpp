@@ -458,6 +458,31 @@ void client_stop_roundtrip() {
                 assert(submitted_commands == before + 3);
                 for (const auto& client : clients) assert(client[0] == next && client[1] == next);
             }
+    // Externally started MovingToHalf / MovingToVent has no binary HAP CurrentDoorState; any
+    // HomeKit target write must request Stop only so no follow-up travel starts after stopping.
+    for (const auto preset_state : {DoorState::MovingToHalf, DoorState::MovingToVent}) {
+        for (int goal : {0, 1}) {
+            feedback(DoorState::Closed);
+            deliver();
+            feedback(preset_state);
+            deliver();
+            const auto before_cmds = submitted_commands;
+            write_target(goal);
+            assert(submitted_commands == before_cmds + 1);
+            assert(last_command == DoorCommand::Stop);
+            assert(pending_stop_revision != 0 && !observation.door_control.pending);
+            feedback(DoorState::Stopped);
+            deliver();
+            assert(submitted_commands == before_cmds + 1 && !observation.door_control.pending);
+            // A subsequent explicit write after stopping requests the new direction normally.
+            write_target(goal);
+            assert(submitted_commands == before_cmds + 2);
+            assert(last_command == (goal == 0 ? DoorCommand::Open : DoorCommand::Close));
+            feedback(goal == 0 ? DoorState::Opening : DoorState::Closing);
+            deliver();
+            assert(!observation.door_control.pending);
+        }
+    }
     diagnostics::LogWindow before{}, after{};
     assert(diagnostics::ram_log.window(before));
     syslog_enabled = false;

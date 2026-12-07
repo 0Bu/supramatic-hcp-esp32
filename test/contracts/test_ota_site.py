@@ -369,6 +369,66 @@ class OtaSiteTests(unittest.TestCase):
             self.assertTrue((payload_out / "ota.zip").is_file())
             self.assertEqual(json.loads((payload_out / "release.json").read_text())["git_commit"], main_sha)
 
+            # A maintenance (docs-only) commit on main with the same version.txt and zero firmware
+            # input changes must still allow --resume-current to export the verified archived commit.
+            (src / "README.md").write_text("maintenance note\n")
+            git(src, "add", "README.md")
+            git(src, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Maintenance commit")
+            maint_sha = git(src, "rev-parse", "HEAD").decode().strip()
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == api && \"$2\" == repos/*/git/ref/heads/main ]]; then\n"
+                f"  printf '%s\\n' \"{maint_sha}\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            maint_payload = runner_temp / "payload-maint"
+            subprocess.run(
+                ["bash", str(root / "scripts/archive-ota-site.sh"), "--resume-current",
+                 str(runner_temp / "site-maint"), str(maint_payload)],
+                cwd=src, env={**env, "GITHUB_SHA": maint_sha}, check=True,
+            )
+            self.assertEqual(json.loads((maint_payload / "release.json").read_text())["git_commit"], main_sha)
+
+            # A shallow main checkout (CI default fetch-depth=1) must unshallow refs/heads/main
+            # and verify ancestry cleanly during --resume-current after a maintenance commit.
+            git(src, "push", "--quiet", bare.as_uri(), "HEAD:refs/heads/main")
+            shallow_src = root / "source-shallow"
+            git(root, "clone", "--quiet", "--depth=1", "--branch", "main", bare.as_uri(), str(shallow_src))
+            self.assertEqual(git(shallow_src, "rev-parse", "--is-shallow-repository").decode().strip(), "true")
+            shallow_payload = runner_temp / "payload-shallow"
+            subprocess.run(
+                ["bash", str(root / "scripts/archive-ota-site.sh"), "--resume-current",
+                 str(runner_temp / "site-shallow"), str(shallow_payload)],
+                cwd=shallow_src, env={**env, "GITHUB_SHA": maint_sha}, check=True,
+            )
+            self.assertEqual(git(shallow_src, "rev-parse", "--is-shallow-repository").decode().strip(), "false")
+            self.assertEqual(json.loads((shallow_payload / "release.json").read_text())["git_commit"], main_sha)
+
+            # A firmware-relevant change without a version bump must fail --resume-current.
+            (src / "main").mkdir()
+            (src / "main/app_main.cpp").write_text("int main() { return 0; }\n")
+            git(src, "add", "main/app_main.cpp")
+            git(src, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Firmware change")
+            fw_sha = git(src, "rev-parse", "HEAD").decode().strip()
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == api && \"$2\" == repos/*/git/ref/heads/main ]]; then\n"
+                f"  printf '%s\\n' \"{fw_sha}\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            res_fw = subprocess.run(
+                ["bash", str(root / "scripts/archive-ota-site.sh"), "--resume-current",
+                 str(runner_temp / "site-fw"), str(runner_temp / "payload-fw")],
+                cwd=src, env={**env, "GITHUB_SHA": fw_sha}, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_fw.returncode, 0)
+
             # A newer commit on main without an updated archive must fail --resume-current.
             (src / "version.txt").write_text("0.7.60")
             git(src, "add", "version.txt")

@@ -931,6 +931,79 @@ test('door supports keyboard activation and keeps drive errors visible in the sh
  assert.equal(ui.posts().length,1);
 });
 
+test('moving door with drive error keeps stop enabled while blocking drag and stationary motion', async () => {
+ let door = { ...status.door, state: 'closing', position_200: 120, error: true, age_ms: 50 };
+ const ui = loadUi((path, options, fallback) => path === '/status' ?
+  ok({ ...status, door: { ...door } }) : fallback(path));
+ await settle();
+ assert.equal(ui.element('statusToast').textContent, 'Antriebsfehler');
+ assert.equal(ui.element('doorArt').disabled, false);
+ assert.equal(ui.element('doorArt').getAttribute('aria-label'), 'Garagentor anhalten');
+ assert.equal(ui.element('doorArt').getAttribute('data-grabbable'), null);
+ await ui.fire('doorArt:click', { detail: 0 });
+ assert.equal(ui.posts().length, 1);
+ assert.equal(ui.posts()[0].options.body.get('command'), 'stop');
+ // Drag gesture during moving error must not submit a position command.
+ await ui.fire('doorArt:pointerdown', { isPrimary: true, button: 0, pointerId: 1, clientX: 80, clientY: 150 });
+ await ui.fire('doorArt:pointermove', { isPrimary: true, button: 0, pointerId: 1, clientX: 80, clientY: 90 });
+ await ui.fire('doorArt:pointerup', { isPrimary: true, button: 0, pointerId: 1, clientX: 80, clientY: 90 });
+ assert.equal(ui.posts().length, 1);
+ // Once stationary with the error still present, the door control disables again.
+ door = { ...door, state: 'stopped', position_200: 100, error: true };
+ await ui.poll();
+ assert.equal(ui.element('doorArt').disabled, true);
+ assert.equal(ui.element('doorArt').getAttribute('aria-label'), 'Garagentor');
+});
+
+test('aging bus feedback expires at 2000 ms combined age and fast-polls at 500 ms while keeping healthy 3 s polls responsive', async () => {
+ let now = 1000;
+ let door = { ...status.door, state: 'closed', position_200: 0, error: false, age_ms: 50 };
+ const ui = loadUi((path, options, fallback) => path === '/status' ?
+  ok({ ...status, door: { ...door } }) : fallback(path), { qrcode, performance: { now: () => now } });
+ await settle();
+ // Healthy feedback stays interactive 2.5 s after the last 3 s poll (no dropped click).
+ now += 2500;
+ await ui.fire('doorArt:click', { detail: 0 });
+ assert.equal(ui.posts().length, 1);
+ assert.equal(ui.posts()[0].options.body.get('command'), 'open');
+ // Aging feedback (1900 ms) is already stale 400 ms later (1900 + 400 = 2300 ms > 2000 ms)
+ // and immediately blocks interaction + updates UI while fast-polling at 500 ms.
+ door = { ...door, age_ms: 1900 };
+ now += 500;
+ await ui.poll();
+ assert.equal(ui.element('doorArt').disabled, false);
+ now += 400; // 1900 + 400 = 2300 ms > 2000 ms combined age.
+ await ui.fire('doorArt:click', { detail: 0 });
+ assert.equal(ui.posts().length, 1);
+ assert.equal(ui.element('doorArt').disabled, true);
+ assert.equal(ui.element('statusToast').textContent, 'Tor nicht verfügbar');
+ // Pointerdown on expired aging feedback also immediately disables and surfaces unavailable.
+ await ui.poll();
+ assert.equal(ui.element('doorArt').disabled, false);
+ now += 400;
+ await ui.fire('doorArt:pointerdown', { isPrimary: true, button: 0, pointerId: 2, clientX: 80, clientY: 150 });
+ assert.equal(ui.posts().length, 1);
+ assert.equal(ui.element('doorArt').disabled, true);
+ assert.equal(ui.element('statusToast').textContent, 'Tor nicht verfügbar');
+ // Light-only aging feedback (unknown door state, light valid) still schedules the 500 ms fast-poll
+ // and disables doorLight immediately if clicked past 2000 ms combined age.
+ door = { ...door, state: 'unknown', light: true, age_ms: 1200 };
+ now += 100;
+ await ui.expire(500);
+ assert.equal(ui.element('doorLight').disabled, false);
+ now += 900; // 1200 + 900 = 2100 ms > 2000 ms combined age.
+ await ui.fire('doorLight:click');
+ assert.equal(ui.posts().length, 1);
+ assert.equal(ui.element('doorLight').disabled, true);
+ // Re-poll with fresh 1200 ms age, then fast-poll refreshes and sees the now-stale 2400 ms age.
+ await ui.poll();
+ assert.equal(ui.element('doorLight').disabled, false);
+ door = { ...door, age_ms: 2400 };
+ now += 500;
+ await ui.expire(500);
+ assert.equal(ui.element('doorLight').disabled, true);
+});
+
 test('door messages follow only the acknowledged command revision and reported drive evidence',async()=>{
  let now=1000,door={...status.door},uptime=status.uptime_ms;
  const ui=loadUi((path,options,fallback)=>{

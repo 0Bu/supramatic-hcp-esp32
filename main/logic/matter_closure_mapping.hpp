@@ -7,8 +7,9 @@
 
 namespace supramatic::matter_closure {
 
-inline constexpr uint16_t dimension_resolution_100ths = 50U; // 0.50 % = 1 position_200 unit
-inline constexpr uint8_t  endpoint_snap_200           = 6U;  // 3 %, must match DoorTarget
+inline constexpr uint16_t dimension_resolution_100ths = 50U;  // 0.50 % = 1 position_200 unit
+inline constexpr uint8_t  endpoint_snap_200           = 6U;   // 3 %, must match DoorTarget
+inline constexpr uint16_t dimension_step_value_100ths = 500U; // 5.00 % = 10 units (> 3 % deadband)
 
 enum class MainState : uint8_t {
     Stopped          = 0,
@@ -83,6 +84,10 @@ inline bool door_feedback_available(const GarageObservation& observation, uint64
            observation.garage.state != DoorState::Unknown;
 }
 
+inline bool drive_fault_active(const GarageObservation& observation) noexcept {
+    return observation.garage.actuator_error_valid && observation.garage.actuator_error;
+}
+
 inline ClosureState map_state(const GarageObservation& observation, uint64_t now_us, bool fault,
                               bool inhibited) noexcept {
     if (!door_feedback_available(observation, now_us, fault, inhibited)) {
@@ -114,12 +119,12 @@ inline ClosureState map_state(const GarageObservation& observation, uint64_t now
     const bool goal_pending =
         observation.door_control.pending && observation.door_control.expires_us > now_us;
 
-    if (has_error)
-        result.main_state = MainState::Error;
-    else if (moving)
+    if (moving)
         result.main_state = MainState::Moving;
     else if (goal_pending)
         result.main_state = MainState::WaitingForMotion;
+    else if (has_error)
+        result.main_state = MainState::Error;
     else
         result.main_state = MainState::Stopped;
 
@@ -147,6 +152,7 @@ inline CommandAction evaluate_move_to(bool has_position, uint8_t target_position
         return CommandAction::RejectConstraintError;
     if (!door_feedback_available(observation, now_us, fault, inhibited))
         return CommandAction::RejectInvalidInState;
+    if (drive_fault_active(observation)) return CommandAction::RejectInvalidInState;
     if (target_position == static_cast<uint8_t>(Target::Close) &&
         observation.garage.obstruction_valid && observation.garage.obstruction_detected) {
         return CommandAction::RejectInvalidInState;
@@ -214,7 +220,8 @@ inline DimensionCommandResult evaluate_set_target(bool has_position, uint16_t po
     if (has_latch || has_speed || position_100ths > 10000U)
         return {CommandAction::RejectConstraintError, 0};
     if (!door_feedback_available(observation, now_us, fault, inhibited) ||
-        !position_fresh(observation.garage, now_us, bus_max_age_us))
+        !position_fresh(observation.garage, now_us, bus_max_age_us) ||
+        drive_fault_active(observation))
         return {CommandAction::RejectInvalidInState, 0};
     const uint8_t target_200 =
         canonical_position_200(matter_100ths_to_position_200(position_100ths));
@@ -232,7 +239,8 @@ inline DimensionCommandResult evaluate_step(bool increase, uint16_t number_of_st
     if (number_of_steps == 0 || step_value == 0 || has_speed)
         return {CommandAction::RejectConstraintError, 0};
     if (!door_feedback_available(observation, now_us, fault, inhibited) ||
-        !position_fresh(observation.garage, now_us, bus_max_age_us))
+        !position_fresh(observation.garage, now_us, bus_max_age_us) ||
+        drive_fault_active(observation))
         return {CommandAction::RejectInvalidInState, 0};
     const uint32_t current = position_200_to_matter_100ths(observation.garage.position_200);
     const uint32_t delta   = static_cast<uint32_t>(number_of_steps) * step_value;

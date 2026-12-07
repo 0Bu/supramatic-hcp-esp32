@@ -217,6 +217,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ota-download
@@ -230,8 +232,16 @@ jobs:
       - name: Create Git tag and GitHub Release with verified assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          python3 scripts/publish-github-release.py
-          --payload "$RUNNER_TEMP/ota-download"
-          --repo "$GITHUB_REPOSITORY"
-          --sha "$GITHUB_SHA"
+          RESUME: ${{ needs.preflight.outputs.resume }}
+        run: |
+          target_sha="$GITHUB_SHA"
+          if [ "$RESUME" = true ]; then
+            target_sha="$(jq -er '.git_commit' "$RUNNER_TEMP/ota-download/release.json")"
+            target_version="$(jq -er '.version' "$RUNNER_TEMP/ota-download/release.json")"
+            python3 scripts/check-release-relevance.py --verify-resume-commit \
+              "$target_sha" "$GITHUB_SHA" "$target_version"
+          fi
+          python3 scripts/publish-github-release.py \
+            --payload "$RUNNER_TEMP/ota-download" \
+            --repo "$GITHUB_REPOSITORY" \
+            --sha "$target_sha"

@@ -56,10 +56,11 @@ Matter + native HAP operation:
   HTTP requests are shed with `503` and `Connection: close`, background mDNS
   refreshes and `io_task` probes/syslog forwarding quiesce boundedly, and
   `HeapWatch` excuses transient OTA allocations.
-- Receive buffers and SHA state leave the stack before `esp_ota_end()`, which
-  waits boundedly for two consecutive samples of at least 24 KiB free internal
-  heap and a 12 KiB largest contiguous internal block before RSA-3072 signature
-  verification.
+- Receive buffers and SHA state leave the stack before `esp_ota_end()`, and
+  both `esp_ota_end()` and the deferred `esp_ota_set_boot_partition()` call run
+  under OTA quiesce after waiting boundedly for two consecutive samples of at
+  least 24 KiB (`24576` B) free internal heap and a 12 KiB (`12288` B) largest
+  contiguous internal block before RSA-3072 signature verification.
 
 After a lost response, inspect the attempt and running slot. Start a new
 upload only after an explicit safe abort. For ULP blocks, use `/debug/ulp`,

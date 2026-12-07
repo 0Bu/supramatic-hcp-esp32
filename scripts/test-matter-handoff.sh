@@ -30,6 +30,7 @@ def extract(signatures):
 )))
 (work / 'matter_callbacks.inc').write_text(extract((
     'void event_cb(', 'esp_err_t identify_cb(', 'bool http_start_ready()',
+    'bool has_station_ip(', 'bool take_credentials(', 'void credentials_saved()',
 )))
 (work / 'fabric_methods.inc').write_text(extract((
     'bool try_lock_chip_stack()', 'bool remove_fabrics()', 'open_commissioning()', 'unpair()',
@@ -54,7 +55,8 @@ fi
 "${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$root/test/fakes" -I"$work" \
     "$root/test/test_matter_runtime.cpp" -o "$work/handoff"
 "$work/handoff"
-"${CXX:-c++}" "${flags[@]}" -I"$work" "$root/test/test_matter_callbacks.cpp" -o "$work/callbacks"
+"${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$work" "$root/test/test_matter_callbacks.cpp" \
+    -o "$work/callbacks"
 "$work/callbacks"
 # The irreversible fabric removal runs against a CHIP fabric-table fixture.
 "${CXX:-c++}" "${flags[@]}" -I"$work" "$root/test/test_matter_fabric.cpp" -o "$work/fabric"

@@ -74,6 +74,68 @@ void command_receipt() {
     receipt.finish(DoorReceiptState::Unknown);
     receipt.observe(feedback, expires, 6);
     assert(receipt.status().state == DoorReceiptState::Unknown);
+
+    // Normal travel exceeding the 2 s start window: DirectionObserved at 0.5 s must still
+    // transition to TargetObserved when the endpoint arrives at 10 s (for both Open and Close).
+    for (bool open_dir : {true, false}) {
+        const auto start = base + (open_dir ? 20'000'000ULL : 40'000'000ULL);
+        receipt.begin(open_dir ? 12 : 13, open_dir ? DoorCommand::Open : DoorCommand::Close, start,
+                      start + GarageCommands::lifetime_us, 10);
+        receipt.stage(true);
+        GarageObservation obs{
+            snapshot(open_dir ? DoorState::Opening : DoorState::Closing, start + 500'000), true};
+        obs.garage.raw_feedback_valid = true;
+        obs.garage.last_broadcast_us  = start + 500'000;
+        receipt.observe(obs, start + 500'000, 11);
+        assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+        // Past the 2 s command window while still travelling: stays DirectionObserved.
+        obs.garage.last_bus_us = obs.garage.last_state_us = obs.garage.last_error_us =
+            obs.garage.last_broadcast_us                  = start + 5'000'000;
+        receipt.observe(obs, start + 5'000'000, 12);
+        assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+        // Endpoint arrives at 10 s: transitions to TargetObserved.
+        obs.garage.state       = open_dir ? DoorState::Open : DoorState::Closed;
+        obs.garage.last_bus_us = obs.garage.last_state_us = obs.garage.last_error_us =
+            obs.garage.last_broadcast_us                  = start + 10'000'000;
+        receipt.observe(obs, start + 10'000'000, 13);
+        assert(receipt.status().state == DoorReceiptState::TargetObserved);
+    }
+
+    // Interruption during DirectionObserved transitions to Unknown so a later unrelated open
+    // cannot retroactively mark TargetObserved; travel timeout past 45 s also clears to Unknown.
+    {
+        const auto start = base + 60'000'000ULL;
+        receipt.begin(14, DoorCommand::Open, start, start + GarageCommands::lifetime_us, 20);
+        receipt.stage(true);
+        GarageObservation obs{snapshot(DoorState::Opening, start + 500'000), true};
+        obs.garage.raw_feedback_valid = true;
+        obs.garage.last_broadcast_us  = start + 500'000;
+        receipt.observe(obs, start + 500'000, 21);
+        assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+        obs.garage.state       = DoorState::Stopped;
+        obs.garage.last_bus_us = obs.garage.last_state_us = obs.garage.last_error_us =
+            obs.garage.last_broadcast_us                  = start + 4'000'000;
+        receipt.observe(obs, start + 4'000'000, 22);
+        assert(receipt.status().state == DoorReceiptState::Unknown);
+        obs.garage.state       = DoorState::Open;
+        obs.garage.last_bus_us = obs.garage.last_state_us = obs.garage.last_error_us =
+            obs.garage.last_broadcast_us                  = start + 8'000'000;
+        receipt.observe(obs, start + 8'000'000, 23);
+        assert(receipt.status().state == DoorReceiptState::Unknown);
+
+        receipt.begin(15, DoorCommand::Open, start, start + GarageCommands::lifetime_us, 30);
+        receipt.stage(true);
+        obs.garage.state       = DoorState::Opening;
+        obs.garage.last_bus_us = obs.garage.last_state_us = obs.garage.last_error_us =
+            obs.garage.last_broadcast_us                  = start + 500'000;
+        receipt.observe(obs, start + 500'000, 31);
+        assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+        const auto timed_out   = start + 500'000 + DoorReceipt::travel_timeout_us;
+        obs.garage.last_bus_us = obs.garage.last_state_us = obs.garage.last_error_us =
+            obs.garage.last_broadcast_us                  = timed_out;
+        receipt.observe(obs, timed_out, 32);
+        assert(receipt.status().state == DoorReceiptState::Unknown);
+    }
 }
 void reversal(bool opening, bool finish_original) {
     DoorTarget p;
@@ -164,6 +226,80 @@ void pending_direction() {
     assert(direct.poll(s, base + 1'399'999, 7, true).kind == DoorTarget::Kind::None);
     s = snapshot(DoorState::Open, base + 1'400'000);
     assert(direct.poll(s, base + 1'400'000, 7, true).command == DoorCommand::CloseTarget);
+
+    // Normal travel sequence (closed -> opening -> open, and symmetric open -> closing -> closed):
+    // DoorTarget settles on Opening/Closing, then observes the later moving -> endpoint transition
+    // while idle and enforces the full 1 s rest settle dwell before releasing the opposite
+    // direction.
+    for (bool open_first : {true, false}) {
+        DoorTarget     normal;
+        GarageCommands cmds;
+        const auto     t0 = base;
+        s                 = snapshot(open_first ? DoorState::Closed : DoorState::Open, t0);
+        normal.request(open_first, false, t0, t0 + 2'000'000, 10, 7);
+        auto a = normal.poll(s, t0 + 300'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::Send &&
+               a.command == (open_first ? DoorCommand::OpenTarget : DoorCommand::CloseTarget));
+        assert(cmds.submit(a.command, s, t0 + 300'000, a.expires));
+        const auto emitted = cmds.take(s, t0 + 310'000);
+        assert(emitted.reg2 == (open_first ? 0x0110 : 0x0120));
+        normal.pulse(emitted.reg2, t0 + 310'000);
+        // Drive reports Opening/Closing -> DoorTarget settles while motion continues.
+        s = snapshot(open_first ? DoorState::Opening : DoorState::Closing, t0 + 500'000);
+        cmds.observe(s, t0 + 500'000);
+        assert(normal.poll(s, t0 + 500'000, 7, true).kind == DoorTarget::Kind::Settled);
+        assert(!normal.status().pending);
+        // 10 s later, endpoint arrives while planner is idle.
+        const auto arrived = t0 + 10'000'000;
+        s                  = snapshot(open_first ? DoorState::Open : DoorState::Closed, arrived);
+        cmds.observe(s, arrived);
+        assert(normal.poll(s, arrived, 7, true).kind == DoorTarget::Kind::None);
+        // Opposite request arrives 1 ms later: must NOT fire at 301 ms or 999.999 ms.
+        normal.request(!open_first, false, arrived + 1'000, arrived + 2'001'000, 11, 7);
+        s = snapshot(open_first ? DoorState::Open : DoorState::Closed, arrived + 301'000);
+        assert(normal.poll(s, arrived + 301'000, 7, true).kind == DoorTarget::Kind::None);
+        s = snapshot(open_first ? DoorState::Open : DoorState::Closed, arrived + 999'999);
+        assert(normal.poll(s, arrived + 999'999, 7, true).kind == DoorTarget::Kind::None);
+        // Full 1 s settle dwell completes at arrived + 1'000'000.
+        s = snapshot(open_first ? DoorState::Open : DoorState::Closed, arrived + 1'000'000);
+        a = normal.poll(s, arrived + 1'000'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::Send &&
+               a.command == (open_first ? DoorCommand::CloseTarget : DoorCommand::OpenTarget));
+        assert(cmds.submit(a.command, s, arrived + 1'000'000, a.expires));
+        assert(cmds.take(s, arrived + 1'000'000).reg2 == (open_first ? 0x0120 : 0x0110));
+    }
+
+    // External travel (Opening -> Open while idle) also enforces the 1 s dwell for opposite
+    // requests while settling same-direction requests immediately.
+    {
+        DoorTarget ext;
+        s = snapshot(DoorState::Opening, base);
+        assert(ext.poll(s, base, 7, true).kind == DoorTarget::Kind::None);
+        s = snapshot(DoorState::Open, base + 500'000);
+        assert(ext.poll(s, base + 500'000, 7, true).kind == DoorTarget::Kind::None);
+        ext.request(true, false, base + 510'000, base + 2'510'000, 20, 7);
+        assert(ext.poll(s, base + 510'000, 7, true).kind == DoorTarget::Kind::Settled);
+        ext.request(false, false, base + 520'000, base + 2'520'000, 21, 7);
+        s = snapshot(DoorState::Open, base + 1'499'999);
+        assert(ext.poll(s, base + 1'499'999, 7, true).kind == DoorTarget::Kind::None);
+        s = snapshot(DoorState::Open, base + 1'500'000);
+        assert(ext.poll(s, base + 1'500'000, 7, true).command == DoorCommand::CloseTarget);
+    }
+
+    // Direct Stop (interrupt during travel) also starts the 1 s dwell when rest arrives.
+    {
+        DoorTarget stopped;
+        s = snapshot(DoorState::Opening, base);
+        assert(stopped.poll(s, base, 7, true).kind == DoorTarget::Kind::None);
+        stopped.interrupt(30);
+        s = snapshot(DoorState::Stopped, base + 400'000);
+        assert(stopped.poll(s, base + 400'000, 7, true).kind == DoorTarget::Kind::None);
+        stopped.request(false, false, base + 410'000, base + 2'410'000, 31, 7);
+        s = snapshot(DoorState::Stopped, base + 1'399'999);
+        assert(stopped.poll(s, base + 1'399'999, 7, true).kind == DoorTarget::Kind::None);
+        s = snapshot(DoorState::Stopped, base + 1'400'000);
+        assert(stopped.poll(s, base + 1'400'000, 7, true).command == DoorCommand::CloseTarget);
+    }
 }
 void core_continuation() {
     GarageCommands c;

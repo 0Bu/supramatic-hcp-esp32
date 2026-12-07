@@ -32,6 +32,7 @@ bool     manual_protocol{};
 bool     ota_active{};
 uint32_t manual_polls{}, manual_replies{};
 unsigned log_polls{};
+uint64_t last_syslog_poll_now{};
 monitoring::RestartLedger   stored;
 std::vector<TaskFunction_t> tasks;
 struct Stop {};
@@ -150,7 +151,10 @@ namespace syslog {
 bool configured() { return trace_boot_heap; }
 bool configuration_loaded() { return log_loaded; }
 void trace_hcp(const GarageObservation&, uint64_t, const char*, const uint8_t*, uint64_t) {}
-void poll(bool, uint64_t) { ++log_polls; }
+void poll(bool, uint64_t now) {
+    ++log_polls;
+    last_syslog_poll_now = now;
+}
 } // namespace syslog
 namespace ota {
 bool try_fault_recovery() { return qualify; }
@@ -285,6 +289,19 @@ int main(int argc, char** argv) {
         tasks[1](nullptr);
     } catch (const Stop&) {}
     assert(log_polls == 1 && probes > 0);
+    // io_task must pass the full 64-bit uptime clock to syslog::poll() across the 32-bit
+    // millisecond wrap (~49.7 days) so syslog's 64-bit send deadline never stalls permanently.
+    {
+        const auto saved_clock = clock_ms;
+        clock_ms               = (1ULL << 32) - 50;
+        stop_after             = 2;
+        delays                 = 0;
+        try {
+            tasks[1](nullptr);
+        } catch (const Stop&) {}
+        assert(last_syslog_poll_now == (1ULL << 32) + 50);
+        clock_ms = saved_clock;
+    }
     // Active OTA transfer quiesces io_task probes and syslog forwarding while keeping Io beat
     // alive.
     ota_active               = true;

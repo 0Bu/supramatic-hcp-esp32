@@ -1302,7 +1302,8 @@ void poll() {
     if (reset_pending) factory_reset();
     advance_station_restart(now);
     static uint64_t next_connect{};
-    if (!matter_setup::owns_network() && !wifi::connected() && now >= next_connect) {
+    if (!matter_setup::owns_network() && !wifi::connected() && !wifi::associated() &&
+        now >= next_connect) {
         next_connect = now + 5000;
         scheduled_connect();
     }

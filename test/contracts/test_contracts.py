@@ -144,6 +144,10 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertIn("profiles=(bus_only homekit)", build)
         self.assertIn("-DIDF_TARGET=esp32s3", build)
         self.assertIn("-DSUPRAMATIC_PROFILE=$profile", build)
+        self.assertIn("ESP_MATTER_PATH and Matter/CHIP git metadata are required", build)
+        matter = json.loads((ROOT / "dependencies.lock.json").read_text()).get("matter", {})
+        self.assertRegex(matter.get("esp_matter_commit", ""), r"^[0-9a-f]{40}$")
+        self.assertRegex(matter.get("chip_commit", ""), r"^[0-9a-f]{40}$")
 
     def test_no_publish_or_secret_in_build_workflow(self):
         text = (ROOT / ".github/workflows/build.yml").read_text()
@@ -209,6 +213,9 @@ ota_1,app,ota_1,0x320000,0x300000
         self.assertNotIn("pages: write", release_job)
         self.assertNotIn("OTA_SIGNING_KEY", release_job)
         self.assertIn('test "$GITHUB_REF" = refs/heads/main', release_job)
+        self.assertIn("fetch-depth: 0", release_job)
+        self.assertIn("fetch-tags: false", release_job)
+        self.assertIn("--verify-resume-commit", release_job)
         self.assertIn("python3 scripts/publish-github-release.py", release_job)
 
     def test_actions_are_commit_pinned(self):

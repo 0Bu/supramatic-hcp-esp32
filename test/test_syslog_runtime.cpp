@@ -177,6 +177,18 @@ int main() {
     for (unsigned i = 0; i < 40; ++i) diagnostics::ram_log.append("overflow burst", 61100 + i);
     for (unsigned i = 0; i < 40; ++i) syslog::poll(true, 62000 + i * 100);
     assert(snapshot().dropped >= dropped_before + 8);
+    // Crossing the 32-bit millisecond boundary (~49.7 days) with a 64-bit monotonic clock must
+    // keep sending without stalling on next_send.
+    constexpr uint64_t pre_wrap  = 0xFFFFFFC0ULL;
+    constexpr uint64_t post_wrap = pre_wrap + 100ULL;
+    diagnostics::ram_log.append("pre-wrap line", pre_wrap);
+    diagnostics::ram_log.append("post-wrap line", post_wrap);
+    const auto sent_before_wrap = snapshot().sent;
+    syslog::poll(true, pre_wrap);
+    assert(snapshot().sent == sent_before_wrap + 1);
+    syslog::poll(true, post_wrap);
+    assert(snapshot().sent == sent_before_wrap + 2 &&
+           packets.back().find("post-wrap line") != std::string::npos);
     std::puts("Syslog runtime: framing/severity, redaction, disabled/WiFi gates, socket reuse, "
               "bounded drops/backoff and checked configuration passed");
 }

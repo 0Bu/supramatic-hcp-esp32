@@ -290,12 +290,68 @@ class PagesBaselineTests(unittest.TestCase):
                         with patch.object(guard, "release_complete", return_value=True):
                             self.assertFalse(guard.resume_needed("owner/project", head, pages_head, metadata))
 
-                # 4. Different head commit (docs-only commit after archived release) never resumes.
-                (root / "README.md").write_text("docs", encoding="utf-8")
+                    # 4. A maintenance (docs-only) commit after an archived release preserves resume
+                    # when publication is incomplete (checking the release against archived `head`),
+                    # and skips resume once both Pages and GitHub Release are complete.
+                    (root / "README.md").write_text("docs", encoding="utf-8")
+                    guard.git_output("add", "--all")
+                    guard.git_output("commit", "--quiet", "-m", "docs")
+                    newer_head = guard.git_output("rev-parse", "HEAD")
+
+                    with patch.object(guard, "github_api_json", side_effect=ok_deploy):
+                        with patch.object(guard, "release_complete", return_value=False) as rel_chk:
+                            self.assertTrue(guard.resume_needed("owner/project", newer_head, pages_head, metadata))
+                            self.assertEqual(rel_chk.call_args.args[2], head)
+                        with patch.object(guard, "release_complete", return_value=True) as rel_chk:
+                            self.assertFalse(guard.resume_needed("owner/project", newer_head, pages_head, metadata))
+                            self.assertEqual(rel_chk.call_args.args[2], head)
+
+                    def ok_deploy_newer(_repo, ep):
+                        if ep.startswith("deployments?"):
+                            return [{"id": 13, "sha": newer_head}]
+                        return [{"state": "success"}]
+
+                    with patch.object(guard, "github_api_json", side_effect=ok_deploy_newer):
+                        with patch.object(guard, "release_complete", return_value=True):
+                            self.assertFalse(guard.resume_needed("owner/project", newer_head, pages_head, metadata))
+
+                    with patch.object(guard, "github_api_json", side_effect=failed_deploy):
+                        self.assertTrue(guard.resume_needed("owner/project", newer_head, pages_head, metadata))
+
+                    # 4b. A second maintenance commit after a resumed Pages deploy at `newer_head`
+                    # must still recognize `newer_head` (between archived `head` and `third_head`)
+                    # as complete, while a deployment from an older pre-archive commit must resume.
+                    (root / "README.md").write_text("docs 2", encoding="utf-8")
+                    guard.git_output("add", "--all")
+                    guard.git_output("commit", "--quiet", "-m", "docs 2")
+                    third_head = guard.git_output("rev-parse", "HEAD")
+
+                    with patch.object(guard, "github_api_json", side_effect=ok_deploy_newer):
+                        with patch.object(guard, "release_complete", return_value=True):
+                            self.assertFalse(guard.resume_needed("owner/project", third_head, pages_head, metadata))
+
+                    def ok_deploy_pre_archive(_repo, ep):
+                        if ep.startswith("deployments?"):
+                            return [{"id": 14, "sha": "0" * 40}]
+                        return [{"state": "success"}]
+
+                    with patch.object(guard, "github_api_json", side_effect=ok_deploy_pre_archive):
+                        with patch.object(guard, "release_complete", return_value=True):
+                            self.assertTrue(guard.resume_needed("owner/project", third_head, pages_head, metadata))
+
+                # 5. A firmware-relevant commit or version bump after the archive never resumes.
+                (root / "main").mkdir(parents=True, exist_ok=True)
+                (root / "main/app_main.cpp").write_text("int main() { return 1; }\n", encoding="utf-8")
                 guard.git_output("add", "--all")
-                guard.git_output("commit", "--quiet", "-m", "docs")
-                newer_head = guard.git_output("rev-parse", "HEAD")
-                self.assertFalse(guard.resume_needed("owner/project", newer_head, pages_head, metadata))
+                guard.git_output("commit", "--quiet", "-m", "firmware change")
+                fw_head = guard.git_output("rev-parse", "HEAD")
+                self.assertFalse(guard.resume_needed("owner/project", fw_head, pages_head, metadata))
+
+                (root / "version.txt").write_text("0.7.62\n", encoding="utf-8")
+                guard.git_output("add", "--all")
+                guard.git_output("commit", "--quiet", "-m", "bump version")
+                bumped_head = guard.git_output("rev-parse", "HEAD")
+                self.assertFalse(guard.resume_needed("owner/project", bumped_head, pages_head, metadata))
 
 
 if __name__ == "__main__":

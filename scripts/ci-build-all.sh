@@ -65,6 +65,22 @@ for profile in "${profiles[@]}"; do
     defaults="sdkconfig.defaults;profiles/$profile/sdkconfig.defaults"
     if [ "$profile" = homekit_matter ]; then
         defaults="sdkconfig.defaults;profiles/homekit/sdkconfig.defaults;profiles/homekit_matter/sdkconfig.defaults"
+        if [ -z "${ESP_MATTER_PATH:-}" ] || [ ! -e "$ESP_MATTER_PATH/.git" ] || \
+           [ ! -e "$ESP_MATTER_PATH/connectedhomeip/connectedhomeip/.git" ]; then
+            echo 'ci-build-all: ESP_MATTER_PATH and Matter/CHIP git metadata are required to verify dependencies.lock.json' >&2
+            exit 1
+        fi
+        actual_matter="$(git -c safe.directory='*' -C "$ESP_MATTER_PATH" rev-parse HEAD)"
+        actual_chip="$(git -c safe.directory='*' -C "$ESP_MATTER_PATH/connectedhomeip/connectedhomeip" rev-parse HEAD)"
+        python3 - "$actual_matter" "$actual_chip" <<'PY'
+import json, sys
+from pathlib import Path
+matter = json.loads(Path("dependencies.lock.json").read_text())["matter"]
+if sys.argv[1] != matter["esp_matter_commit"]:
+    sys.exit(f"ci-build-all: esp-matter commit drift: image={sys.argv[1]} lock={matter['esp_matter_commit']}")
+if sys.argv[2] != matter["chip_commit"]:
+    sys.exit(f"ci-build-all: connectedhomeip commit drift: image={sys.argv[2]} lock={matter['chip_commit']}")
+PY
     fi
     if [ "$transport" = ulp ]; then defaults="$defaults;profiles/ulp/sdkconfig.defaults"; fi
     idf.py -B "$build_dir" \

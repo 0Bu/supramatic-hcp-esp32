@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { createHash, webcrypto } from "node:crypto";
+import { ESPLoader as BundledESPLoader } from "../installer/vendor/esptool-js-0.7.1.bundle.js";
 import {
   acquireSerialPortLease, forgetSerialPort, releaseSerialPortLease, serialPortLease
 } from "../installer/serial-port-release.mjs";
@@ -20,6 +21,7 @@ import {
   hardwareBoard,
   inspectInstalledFirmware,
   loadFirmwareOffer,
+  md5Hex,
   otaSequenceCrc,
   parseAppDescription,
   parsePartitionTable,
@@ -1968,8 +1970,24 @@ test("installed firmware inspection follows the ESP-IDF partition, otadata and a
   assert.equal(boot([otadataEntry(1), otadataEntry(2)]), "ota_1");
   assert.equal(boot([otadataEntry(3), otadataEntry(2)]), "ota_0");
   assert.equal(boot([otadataEntry(1), otadataEntry(2, 2, 0)]), "ota_0", "wrong CRC");
+  assert.equal(boot([otadataEntry(1), otadataEntry(2, 0)]), "ota_1", "ESP_OTA_IMG_NEW");
+  assert.equal(boot([otadataEntry(1), otadataEntry(2, 1)]), "ota_0", "ESP_OTA_IMG_PENDING_VERIFY");
   assert.equal(boot([otadataEntry(1), otadataEntry(2, 3)]), "ota_0", "ESP_OTA_IMG_INVALID");
   assert.equal(boot([otadataEntry(1), otadataEntry(2, 4)]), "ota_0", "ESP_OTA_IMG_ABORTED");
+  assert.equal(boot([otadataEntry(1), otadataEntry(2, 0xffffffff)]), "ota_1", "ESP_OTA_IMG_UNDEFINED");
+
+  // Interrupted OTA probation (ota_1 in PENDING_VERIFY) boots ota_0 on the configured rollback bootloader.
+  const rollbackFlash = flashImage({
+    0x8000: PARTITION_TABLE,
+    0x20000: otadataEntry(1, 2),
+    0x21000: otadataEntry(2, 1),
+    0x80000: appHead("supramatic-hcp-esp32", "0.7.77"),
+    0x400000: appHead("supramatic-hcp-esp32", "0.7.78")
+  });
+  const rollbackLoader = { async readFlash(offset, length) { return rollbackFlash(offset, length); } };
+  assert.deepEqual(await inspectInstalledFirmware(rollbackLoader, PARTITION_TABLE, "8MB"), {
+    layoutMatches: true, firmware: { version: "0.7.77", project: "supramatic-hcp-esp32" }, slot: "ota_0"
+  });
   assert.deepEqual(parseAppDescription(appHead("supramatic-hcp-esp32", "0.2.10-setup")),
     { version: "0.2.10-setup", project: "supramatic-hcp-esp32" });
   const withoutMagic = appHead();
@@ -2269,4 +2287,102 @@ test("quarantined port resolves portReleased immediately on Disconnect without h
   await dom.element("disconnect-button").listeners.get("click")();
   assert.equal(serialPortLease(a).phase, "quarantined");
   assert.equal(a.forgets, 0);
+});
+
+test("md5Hex matches RFC 1321 and writeFlash enables per-part flash MD5 verification", async (t) => {
+  for (const [text, expected] of [
+    ["", "d41d8cd98f00b204e9800998ecf8427e"],
+    ["a", "0cc175b9c0f1b6a831c399e269772661"],
+    ["abc", "900150983cd24fb0d6963f7d28e17f72"],
+    ["message digest", "f96b697d7cb7938d525a2f31aaf161d0"],
+    ["abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"],
+    ["ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", "d174ab98d277d9f5a5611c2c9f419d9f"]
+  ]) {
+    const bytes = new TextEncoder().encode(text);
+    assert.equal(md5Hex(bytes), expected);
+    assert.equal(md5Hex(bytes), createHash("md5").update(bytes).digest("hex"));
+  }
+  // Edge padding lengths (55, 56, 63, 64, 65, 128, 4096 bytes) and non-zero subarray byteOffset.
+  for (const size of [1, 55, 56, 63, 64, 65, 128, 4096]) {
+    const padded = new Uint8Array(size + 7);
+    for (let i = 0; i < padded.length; i++) padded[i] = (i * 37 + 13) & 0xff;
+    const slice = padded.subarray(3, 3 + size);
+    assert.equal(md5Hex(slice), createHash("md5").update(slice).digest("hex"));
+  }
+  assert.throws(() => md5Hex("not-bytes"), TypeError);
+
+  const fixture = firmwareFixture();
+  const offer = await fixture.load();
+  const fake = fakeEsptool();
+  const port = { getInfo() { return { usbVendorId: 0x303a, usbProductId: 0x1001 }; } };
+  await flashDevice({
+    port, offer, eraseFirst: false, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+    fetchImpl: fixture.fetch
+  });
+  assert.equal(fake.writes.length, 1);
+  assert.equal(typeof fake.writes[0].calculateMD5Hash, "function");
+  for (const part of fake.writes[0].fileArray) {
+    assert.equal(
+      fake.writes[0].calculateMD5Hash(part.data),
+      createHash("md5").update(part.data).digest("hex")
+    );
+  }
+
+  // An MD5 mismatch thrown by esptool-js fails installation and never reports Installed.
+  const a = lifecyclePort("A");
+  const { controller, dom, fake: failFake } = await attachedLifecycle(t, [a]);
+  failFake.Loader.prototype.writeFlash = async function writeFlash(options) {
+    assert.equal(typeof options.calculateMD5Hash, "function");
+    throw new Error("MD5 of file does not match data in flash!");
+  };
+  await controller.connect();
+  await controller.install({ eraseFirst: false });
+  assert.equal(dom.root.dataset.finished, "false");
+  assert.match(logLines(dom, "error").at(-1), /MD5 of file does not match data in flash!/);
+  assert.ok(!logLines(dom).some((line) => line.includes("Installed ")));
+
+  // Real bundled esptool-js ESPLoader.writeFlash invokes md5Hex on padded Uint8Array and verifies
+  // against flashMd5sum (both passing and failing on mismatch).
+  const sample = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05]);
+  const padded = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0xff, 0xff, 0xff]);
+  const expectedMd5 = createHash("md5").update(padded).digest("hex");
+  const makeBundledLoader = (flashMd5) => {
+    const loader = Object.create(BundledESPLoader.prototype);
+    loader.debugLogging = false;
+    loader.IS_STUB = true;
+    loader.FLASH_WRITE_SIZE = 0x4000;
+    loader.info = () => {};
+    loader.debug = () => {};
+    loader.error = () => {};
+    loader.chip = { CHIP_NAME: "ESP32-S3", FLASH_WRITE_SIZE: 0x4000 };
+    loader._updateImageFlashParams = async (img) => img;
+    loader.flashDeflBegin = async () => 0;
+    loader.flashDeflBlock = async () => {};
+    loader.flashDeflFinish = async () => {};
+    loader.md5Calls = 0;
+    loader.flashMd5sum = async (addr, size) => {
+      loader.md5Calls++;
+      assert.equal(addr, 0x80000);
+      assert.equal(size, 8);
+      return flashMd5;
+    };
+    return loader;
+  };
+  const okBundled = makeBundledLoader(expectedMd5);
+  await okBundled.writeFlash({
+    fileArray: [{ data: sample, address: 0x80000 }],
+    flashSize: "keep", flashMode: "keep", flashFreq: "keep",
+    eraseAll: false, compress: true, calculateMD5Hash: md5Hex
+  });
+  assert.equal(okBundled.md5Calls, 1);
+  const badBundled = makeBundledLoader("0".repeat(32));
+  await assert.rejects(
+    badBundled.writeFlash({
+      fileArray: [{ data: sample, address: 0x80000 }],
+      flashSize: "keep", flashMode: "keep", flashFreq: "keep",
+      eraseAll: false, compress: true, calculateMD5Hash: md5Hex
+    }),
+    /MD5 of file does not match data in flash!/
+  );
+  assert.equal(badBundled.md5Calls, 1);
 });
