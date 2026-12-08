@@ -260,8 +260,40 @@ bool valid_slot(const esp_partition_t* slot) {
 bool safe_slots(const esp_partition_t* running, const esp_partition_t* next) {
     return valid_slot(running) && valid_slot(next) && !same_slot(running, next);
 }
+void log_upload_health(const char* stage, uint32_t min_free, uint32_t min_largest) {
+    constexpr unsigned caps         = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const auto         h            = health_copy();
+    const auto         bus          = read_hcp_observation();
+    const auto         now          = static_cast<uint64_t>(esp_timer_get_time());
+    const auto         issues       = health_issues(h, bus, now, min_free, min_largest);
+    const auto         live_free    = static_cast<uint32_t>(heap_caps_get_free_size(caps));
+    const auto         live_largest = static_cast<uint32_t>(heap_caps_get_largest_free_block(caps));
+    diagnostics::print("OTA_UPLOAD_HEALTH stage=%s issues=0x%04x snap_free=%u snap_largest=%u "
+                       "live_free=%u live_largest=%u min_free=%u min_largest=%u\n",
+                       stage, static_cast<unsigned>(issues), static_cast<unsigned>(h.free_internal),
+                       static_cast<unsigned>(h.largest_internal), static_cast<unsigned>(live_free),
+                       static_cast<unsigned>(live_largest), static_cast<unsigned>(min_free),
+                       static_cast<unsigned>(min_largest));
+}
+bool wait_stream_health_refresh(uint32_t min_free, uint32_t min_largest) {
+    constexpr unsigned caps           = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    constexpr uint32_t heap_only_mask = HeapReserve | LargestBlockReserve;
+    for (unsigned attempt = 0;; ++attempt) {
+        const auto h      = health_copy();
+        const auto bus    = read_hcp_observation();
+        const auto now    = static_cast<uint64_t>(esp_timer_get_time());
+        const auto issues = health_issues(h, bus, now, min_free, min_largest);
+        if (issues == 0) return true;
+        if (attempt >= 5 || (issues & ~heap_only_mask) != 0) return false;
+        const auto live_free    = static_cast<uint32_t>(heap_caps_get_free_size(caps));
+        const auto live_largest = static_cast<uint32_t>(heap_caps_get_largest_free_block(caps));
+        if (!headroom_ok(live_free, live_largest, min_free, min_largest)) return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
 const char* admission_block(bool     allow_transient_management = false,
-                            uint32_t min_free                   = heap_reserve_bytes) {
+                            uint32_t min_free                   = heap_reserve_bytes,
+                            uint32_t min_largest                = largest_block_reserve_bytes) {
 #ifdef SUPRAMATIC_HCP_ULP
     uint8_t target[32]{};
     if (ulp_update::cancelled_target(target)) return "boot_selection_recovery_required";
@@ -280,7 +312,7 @@ const char* admission_block(bool     allow_transient_management = false,
 #endif
     const auto h   = health_copy();
     const auto bus = read_hcp_observation();
-    if (!healthy(h, bus, static_cast<uint64_t>(esp_timer_get_time()), min_free))
+    if (!healthy(h, bus, static_cast<uint64_t>(esp_timer_get_time()), min_free, min_largest))
         return "update_health";
     return nullptr;
 }
@@ -1096,9 +1128,12 @@ struct Sha256Guard {
     if (st.offer && (field(prefix + 0x30, 32) != st.offered_version ||
                      std::memcmp(prefix + 0xb0, st.offer->elf.data(), st.offer->elf.size()) != 0))
         return st.fail("Application identity differs from the confirmed offer");
-    if (st.offer && !healthy(health_copy(), read_hcp_observation(), esp_timer_get_time(),
-                             stream_heap_reserve_bytes))
+    if (st.offer && !wait_stream_health_refresh(stream_heap_reserve_bytes,
+                                                stream_largest_block_reserve_bytes)) {
+        log_upload_health("post_prefix", stream_heap_reserve_bytes,
+                          stream_largest_block_reserve_bytes);
         return st.fail("update_health", 503);
+    }
 #ifdef SUPRAMATIC_HCP_ULP
     // Separate retained-owner proof: no drive pause acknowledgement is invented.
     if (!ulp_update::begin(prefix + 0xb0, st.continuation_nonce, previous_restart))
@@ -1116,13 +1151,15 @@ struct Sha256Guard {
 
     constexpr unsigned caps            = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     const uint32_t     upload_min_free = st.offer ? stream_heap_reserve_bytes : heap_reserve_bytes;
+    const uint32_t     upload_min_largest =
+        st.offer ? stream_largest_block_reserve_bytes : largest_block_reserve_bytes;
     for (unsigned attempt = 0; attempt < 15; ++attempt) {
         if (!st.allowed()) return st.fail(st.receive_error, 409);
         const auto free_bytes = static_cast<uint32_t>(heap_caps_get_free_size(caps));
         const auto largest    = static_cast<uint32_t>(heap_caps_get_largest_free_block(caps));
         update_op_min(op_min_free, free_bytes);
         update_op_min(op_min_largest, largest);
-        if (headroom_ok(free_bytes, largest, upload_min_free, largest_block_reserve_bytes)) break;
+        if (headroom_ok(free_bytes, largest, upload_min_free, upload_min_largest)) break;
         if (attempt == 14) return st.fail("Insufficient internal heap for firmware upload", 503);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -1175,9 +1212,17 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
     if (length < 8192 || length > slot_bytes) return {413, "Application does not fit OTA slot"};
     if (legacy && !bench_quiet(read_hcp_observation()))
         return {409, "Legacy bench client requires disconnected HCP; reload the UI"};
-    if (const auto* blocked =
-            admission_block(true, offer ? stream_heap_reserve_bytes : heap_reserve_bytes))
+    const uint32_t min_free = offer ? stream_heap_reserve_bytes : heap_reserve_bytes;
+    const uint32_t min_largest =
+        offer ? stream_largest_block_reserve_bytes : largest_block_reserve_bytes;
+    const char* blocked = admission_block(true, min_free, min_largest);
+    if (offer && blocked && same(blocked, "update_health") &&
+        wait_stream_health_refresh(min_free, min_largest))
+        blocked = admission_block(true, min_free, min_largest);
+    if (blocked) {
+        if (same(blocked, "update_health")) log_upload_health("admission", min_free, min_largest);
         return {same(blocked, "update_health") ? 503 : 409, blocked};
+    }
     const auto* running = esp_ota_get_running_partition();
     const auto* next    = esp_ota_get_next_update_partition(nullptr);
     if (!safe_slots(running, next) || next->size < length)

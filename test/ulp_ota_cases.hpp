@@ -210,19 +210,38 @@ assert(busy_source.closes == 1 && busy_source.reads == 0 && begins == 0);
 ota::end_management();
 
 // Stable HTTPS streams account for mbedTLS dynamic RX buffer overhead using
-// stream_heap_reserve_bytes.
+// stream_heap_reserve_bytes and stream_largest_block_reserve_bytes.
+auto has_log = [&](const std::string& needle) {
+    diagnostics::LogWindow window{};
+    if (!diagnostics::ram_log.window(window)) return false;
+    for (uint64_t seq = std::max(window.first, log_baseline + 1); seq <= window.last; ++seq) {
+        diagnostics::LogEntry entry{};
+        if (diagnostics::ram_log.read(seq, entry) &&
+            std::string_view(entry.text).find(needle) != std::string_view::npos)
+            return true;
+    }
+    return false;
+};
+
 prepare_stable();
 ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
-                     ota::largest_block_reserve_bytes, 8000});
+                     ota::stream_largest_block_reserve_bytes, 8000});
 fake_free_internal    = ota::stream_heap_reserve_bytes;
-fake_largest_internal = ota::largest_block_reserve_bytes;
+fake_largest_internal = ota::stream_largest_block_reserve_bytes;
 StableSource stream_floor_ok;
+stream_floor_ok.on_close = [&] {
+    fake_free_internal = std::max<size_t>(fake_free_internal, ota::validation_heap_reserve_bytes);
+    fake_largest_internal =
+        std::max<size_t>(fake_largest_internal, ota::validation_largest_block_bytes);
+};
 assert(stable_transfer(stream_floor_ok, signed_offer()));
 assert(stream_floor_ok.closes == 1 && begins == 1 && ends == 1);
 
 prepare_stable();
 ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes - 1,
-                     ota::largest_block_reserve_bytes, 8000});
+                     ota::stream_largest_block_reserve_bytes, 8000});
+fake_free_internal    = ota::stream_heap_reserve_bytes - 1;
+fake_largest_internal = ota::stream_largest_block_reserve_bytes;
 StableSource stream_health_low;
 const auto   health_offer = signed_offer();
 const auto   health_res =
@@ -230,16 +249,89 @@ const auto   health_res =
                   0x12345678, stable_session.c_str(), authorized, &health_offer);
 assert(health_res.status == 503 && std::strcmp(health_res.message, "update_health") == 0);
 assert(stream_health_low.closes == 1 && begins == 0 && !barrier_held);
+assert(has_log("OTA_UPLOAD_HEALTH stage=admission issues=0x0020"));
 
 prepare_stable();
 ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
-                     ota::largest_block_reserve_bytes, 8000});
+                     ota::stream_largest_block_reserve_bytes - 1, 8000});
+fake_free_internal    = ota::stream_heap_reserve_bytes;
+fake_largest_internal = ota::stream_largest_block_reserve_bytes - 1;
+StableSource stream_largest_health_low;
+const auto largest_health_res = ota::transfer(stream_largest_health_low.input(), health_offer.size,
+                                              ota::UploadMode::Development, 0x12345678,
+                                              stable_session.c_str(), authorized, &health_offer);
+assert(largest_health_res.status == 503 &&
+       std::strcmp(largest_health_res.message, "update_health") == 0);
+assert(stream_largest_health_low.closes == 1 && begins == 0 && !barrier_held);
+assert(has_log("OTA_UPLOAD_HEALTH stage=admission issues=0x0040"));
+
+prepare_stable();
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                     ota::stream_largest_block_reserve_bytes, 8000});
+fake_free_internal    = ota::stream_heap_reserve_bytes;
+fake_largest_internal = ota::stream_largest_block_reserve_bytes;
+StableSource post_prefix_low_source;
+post_prefix_low_source.on_first_read = [&] {
+    ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                         ota::stream_largest_block_reserve_bytes - 1, 8000});
+    fake_largest_internal = ota::stream_largest_block_reserve_bytes - 1;
+};
+const auto post_prefix_res =
+    ota::transfer(post_prefix_low_source.input(), health_offer.size, ota::UploadMode::Development,
+                  0x12345678, stable_session.c_str(), authorized, &health_offer);
+assert(post_prefix_res.status == 503 && std::strcmp(post_prefix_res.message, "update_health") == 0);
+assert(post_prefix_low_source.closes == 1 && begins == 0 && !barrier_held);
+assert(has_log("OTA_UPLOAD_HEALTH stage=post_prefix issues=0x0040"));
+
+prepare_stable();
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                     ota::stream_largest_block_reserve_bytes, 8000});
 fake_free_internal    = ota::stream_heap_reserve_bytes - 1;
-fake_largest_internal = ota::largest_block_reserve_bytes;
+fake_largest_internal = ota::stream_largest_block_reserve_bytes;
 StableSource stream_live_low;
 assert(!stable_transfer(stream_live_low, signed_offer()));
 assert(stream_live_low.closes == 1 && begins == 0 &&
        std::strcmp(ota::message, "Insufficient internal heap for firmware upload") == 0);
+
+prepare_stable();
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                     ota::stream_largest_block_reserve_bytes, 8000});
+fake_free_internal    = ota::stream_heap_reserve_bytes;
+fake_largest_internal = ota::stream_largest_block_reserve_bytes - 1;
+StableSource stream_live_largest_low;
+assert(!stable_transfer(stream_live_largest_low, signed_offer()));
+assert(stream_live_largest_low.closes == 1 && begins == 0 &&
+       std::strcmp(ota::message, "Insufficient internal heap for firmware upload") == 0);
+
+// A stale low-heap snapshot recovers within the bounded refresh loop once live heap and owner
+// refresh catch up.
+prepare_stable();
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes - 1,
+                     ota::stream_largest_block_reserve_bytes - 1, 8000});
+fake_free_internal    = ota::stream_heap_reserve_bytes;
+fake_largest_internal = ota::stream_largest_block_reserve_bytes;
+unsigned refresh_ticks{};
+on_delay = [&] {
+    if (++refresh_ticks == 2)
+        ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                             ota::stream_largest_block_reserve_bytes, 8000});
+};
+StableSource stale_recovered_source;
+stale_recovered_source.on_close = [&] {
+    fake_free_internal = std::max<size_t>(fake_free_internal, ota::validation_heap_reserve_bytes);
+    fake_largest_internal =
+        std::max<size_t>(fake_largest_internal, ota::validation_largest_block_bytes);
+};
+assert(stable_transfer(stale_recovered_source, signed_offer()));
+assert(stale_recovered_source.closes == 1 && begins == 1 && ends == 1);
+
+// LAN POST /ota continues to enforce largest_block_reserve_bytes strictly.
+reset();
+source_proof();
+ota::publish_health({clock_ms, true, true, false, false, ota::heap_reserve_bytes,
+                     ota::largest_block_reserve_bytes - 1, 8000});
+assert(upload() == ESP_FAIL && http_status == 503 && begins == 0 &&
+       response.find("update_health") != std::string::npos);
 
 prepare_stable();
 StableSource eof_source;
