@@ -12,4 +12,6 @@ struct Offer {
 const char* fetch_offer(Offer& offer, bool& newer);
 // Revalidates the confirmed offer. On success, the caller owns the input.
 const char* open_image(const Offer& offer, StableInput& input);
+// Opens the latest verified archived stable image over HTTPS for a read-only stream headroom probe.
+const char* open_archive_probe(Offer& offer, StableInput& input);
 } // namespace supramatic::ota::release_source

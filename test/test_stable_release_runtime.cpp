@@ -29,10 +29,19 @@ int                                http_status{};
 int64_t                            clock_us{};
 constexpr size_t                   available_heap = 200000;
 size_t                             free_heap{available_heap}, largest_heap{available_heap};
-bool           permission{true}, management{}, fail_creation{}, empty_heap_after_open{};
-bool           stream_floor_after_open{}, stream_low_largest_after_open{};
-bool           competing_management{}, image_open{}, ota_busy{}, incompatible_image{};
-const char*    check_error{};
+bool        permission{true}, management{}, fail_creation{}, empty_heap_after_open{};
+bool        stream_floor_after_open{}, stream_low_largest_after_open{};
+bool        image_open{}, ota_busy{}, incompatible_image{};
+bool        stable_inhibited{}, inhibit_blocked{}, reject_install{};
+const char* check_error{};
+const char* probe_open_error{};
+bool        probe_health_ok{true}, probe_read_fail{};
+size_t      probe_image_size{32768}, probe_chunk_size{1024}, probe_bytes_served{};
+size_t      probe_low_heap_after_bytes{}, probe_post_close_free{available_heap},
+    probe_post_close_largest{available_heap};
+bool           probe_low_largest_mid_stream{};
+unsigned       probe_timeout_left{}, probe_health_calls{};
+int64_t        probe_trickle_step_us{};
 bool           saw_connection_close{};
 unsigned       creates{}, fetches{}, opens{}, closes{}, writes{}, quiesce_depth{};
 unsigned       writer_calls{}, delay_calls{}, release_management_after_delays{};
@@ -65,7 +74,7 @@ void run_worker() {
     pending_worker  = nullptr;
     pending_context = nullptr;
     run(context);
-    assert(!pending_worker && !pending_context && quiesce_depth == 0);
+    assert(!pending_worker && !pending_context && quiesce_depth == 0 && !stable_inhibited);
 }
 void check_available() {
     assert(ota::release::check(&request, session, authorized) == ESP_OK);
@@ -86,10 +95,31 @@ int read_input(void*, uint8_t*, size_t) {
     assert(image_open);
     return 0;
 }
+int read_probe_input(void*, uint8_t* out, size_t count) {
+    assert(image_open && ota::busy() && stable_inhibited && ota::transfer_active());
+    if (probe_timeout_left > 0) {
+        --probe_timeout_left;
+        clock_us += 10000000;
+        return ota::StableInput::timeout;
+    }
+    if (probe_trickle_step_us > 0) clock_us += probe_trickle_step_us;
+    if (probe_read_fail) return -1;
+    const size_t n = std::min(count, probe_chunk_size);
+    std::memset(out, 0xaa, n);
+    probe_bytes_served += n;
+    if (probe_low_heap_after_bytes && probe_bytes_served >= probe_low_heap_after_bytes) {
+        if (probe_low_largest_mid_stream)
+            largest_heap = ota::stream_largest_block_reserve_bytes - 1;
+        else
+            free_heap = ota::stream_heap_reserve_bytes - 1;
+    }
+    return static_cast<int>(n);
+}
 void close_input(void* context) {
     assert(context == &image_open && image_open);
-    image_open = false;
-    free_heap = largest_heap = available_heap;
+    image_open   = false;
+    free_heap    = probe_post_close_free;
+    largest_heap = probe_post_close_largest;
     ++closes;
 }
 } // namespace
@@ -165,17 +195,33 @@ void end_transfer_quiesce() noexcept {
     --quiesce_depth;
 }
 bool try_management() {
-    if (management) return false;
+    if (management || ota_busy || stable_inhibited) return false;
     management = true;
     return true;
 }
 void end_management() {
     assert(management);
-    management = image_open && competing_management;
+    management = false;
+}
+const char* begin_stable_inhibit() {
+    for (unsigned attempt = 0; management && !ota_busy; ++attempt) {
+        if (attempt >= 25) return "busy";
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (ota_busy || management) return "busy";
+    if (inhibit_blocked) return "update_blocked";
+    ota_busy         = true;
+    stable_inhibited = true;
+    return nullptr;
+}
+void end_stable_inhibit() {
+    assert(stable_inhibited && ota_busy);
+    stable_inhibited = false;
+    ota_busy         = false;
 }
 bool install_stable(StableInput input, const StableImage& image, uint32_t received_nonce,
-                    const char* token, Authorized authorize) {
-    assert(ota::transfer_active());
+                    const char* token, Authorized authorize, bool inhibit_held) {
+    assert(inhibit_held && stable_inhibited && ota::busy() && ota::transfer_active());
     assert(input.context == &image_open && image_open);
     assert(input.read == read_input && input.close == close_input);
     assert(received_nonce == nonce && authorize(token));
@@ -183,9 +229,16 @@ bool install_stable(StableInput input, const StableImage& image, uint32_t receiv
     assert(image.size == 8192 && std::strcmp(image.version, "0.7.59") == 0);
     assert(image.sha256.front() == 0x22 && image.elf.front() == 0x33);
     input.close(input.context);
-    if (management) return false;
+    stable_inhibited = false;
+    ota_busy         = false;
+    if (reject_install) return false;
     ++writes;
     return true;
+}
+bool stream_probe_health() {
+    assert(stable_inhibited && ota::busy() && ota::transfer_active());
+    ++probe_health_calls;
+    return probe_health_ok;
 }
 } // namespace supramatic::ota
 
@@ -206,8 +259,8 @@ const char* fetch_offer(Offer& result, bool& newer) {
     return nullptr;
 }
 const char* open_image(const Offer& current, StableInput& source) {
-    assert(ota::transfer_active());
-    assert(management && !image_open && current.manifest_sha.front() == 0x11);
+    assert(ota::transfer_active() && ota::busy() && stable_inhibited && !management &&
+           !image_open && current.manifest_sha.front() == 0x11);
     if (incompatible_image) return "update_blocked";
     ++opens;
     image_open = true;
@@ -219,6 +272,27 @@ const char* open_image(const Offer& current, StableInput& source) {
                                                      : ota::stream_largest_block_reserve_bytes;
     }
     source = {&image_open, read_input, close_input};
+    return nullptr;
+}
+const char* open_archive_probe(Offer& result, StableInput& source) {
+    assert(ota::transfer_active() && ota::busy() && stable_inhibited && !management && !image_open);
+    if (probe_open_error) return probe_open_error;
+    ++opens;
+    image_open         = true;
+    probe_bytes_served = 0;
+    result.image.size  = probe_image_size;
+    std::strcpy(result.image.version, "0.7.78");
+    result.image.sha256.fill(0x22);
+    result.image.elf.fill(0x33);
+    result.manifest_sha.fill(0x11);
+    if (empty_heap_after_open || stream_floor_after_open || stream_low_largest_after_open) {
+        free_heap    = (stream_floor_after_open || stream_low_largest_after_open)
+                           ? ota::stream_heap_reserve_bytes
+                           : ota::stream_heap_reserve_bytes - 1;
+        largest_heap = stream_low_largest_after_open ? ota::stream_largest_block_reserve_bytes - 1
+                                                     : ota::stream_largest_block_reserve_bytes;
+    }
+    source = {&image_open, read_probe_input, close_input};
     return nullptr;
 }
 } // namespace supramatic::ota::release_source
@@ -350,7 +424,7 @@ int main() {
     empty_heap_after_open = false;
 
     check_available();
-    competing_management = true;
+    reject_install = true;
     assert(ota::release::install(&request, session, authorized) == ESP_OK);
     expect(202, "\"ok\":true");
     status("installing", nonce);
@@ -364,8 +438,7 @@ int main() {
     status("error", nonce);
     expect(200, "install_rejected");
     assert(opens == 2 && closes == 2 && !image_open && writes == 0);
-    competing_management = false;
-    management           = false;
+    reject_install = false;
 
     check_available();
     fail_creation = true;
@@ -458,6 +531,118 @@ int main() {
     stream_low_largest_after_open = false;
     free_heap                     = available_heap;
     largest_heap                  = available_heap;
+
+    // Stream probe validates X-OTA-Stream-Probe header, reads 20 KiB under stream headroom,
+    // closes TLS before post-close validation headroom checks, and never writes to flash.
+    headers["X-OTA-Stream-Probe"] = "bad";
+    assert(ota::release::check(&request, session, authorized) == ESP_FAIL);
+    expect(400, "invalid_release");
+
+    headers["X-OTA-Stream-Probe"] = "1";
+    const auto opens_before_probe = opens;
+    const auto closes_before      = closes;
+    const auto writes_before      = writes;
+    const auto writers_before     = writer_calls;
+    probe_health_calls            = 0;
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    expect(202, "\"ok\":true");
+    status("checking");
+    run_worker();
+    status("current");
+    expect(200, "\"reason\":\"stream_probe_ok\"");
+    assert(opens == opens_before_probe + 1 && closes == closes_before + 1 && !image_open);
+    assert(writes == writes_before && writer_calls == writers_before && !management);
+    assert(probe_bytes_served == 20480 && probe_health_calls == 2);
+
+    // Open error closes cleanly and records reason.
+    probe_open_error = "download_failed";
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"download_failed\"");
+    assert(!image_open && !management);
+    probe_open_error = nullptr;
+
+    // Low heap immediately after open fails with probe_after_open.
+    empty_heap_after_open = true;
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"insufficient_memory\"");
+    expect_memory_log("probe_after_open", ota::stream_heap_reserve_bytes - 1,
+                      ota::stream_largest_block_reserve_bytes);
+    assert(!image_open && !management);
+    empty_heap_after_open = false;
+    free_heap = largest_heap = available_heap;
+
+    // Mid-stream largest-block dip fails with probe_stream and closes TLS.
+    probe_low_heap_after_bytes   = 4096;
+    probe_low_largest_mid_stream = true;
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"insufficient_memory\"");
+    expect_memory_log("probe_stream", available_heap, ota::stream_largest_block_reserve_bytes - 1);
+    assert(!image_open && !management);
+    probe_low_heap_after_bytes   = 0;
+    probe_low_largest_mid_stream = false;
+    free_heap = largest_heap = available_heap;
+
+    // stream_probe_health() failure fails with update_health and closes TLS.
+    probe_health_ok = false;
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"update_health\"");
+    assert(!image_open && !management);
+    probe_health_ok = true;
+
+    // Post-close headroom failure fails with probe_after_close.
+    probe_post_close_largest = ota::validation_largest_block_bytes - 1;
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"insufficient_memory\"");
+    expect_memory_log("probe_after_close", available_heap, ota::validation_largest_block_bytes - 1);
+    assert(!image_open && !management);
+    probe_post_close_free = probe_post_close_largest = available_heap;
+    free_heap = largest_heap = available_heap;
+
+    // Timeout during stream read aborts cleanly with download_failed.
+    probe_timeout_left = 10;
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"download_failed\"");
+    assert(!image_open && !management);
+    probe_timeout_left = 0;
+
+    // Slow-trickle reads exceeding probe_timeout_us abort even without Read::timeout.
+    probe_trickle_step_us = 10000000;
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"download_failed\"");
+    assert(!image_open && !management);
+    probe_trickle_step_us = 0;
+
+    // Refused bus inhibit (e.g., moving door) rejects both stream probe and install before open.
+    inhibit_blocked          = true;
+    const auto opens_blocked = opens;
+    assert(ota::release::check(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error");
+    expect(200, "\"reason\":\"update_blocked\"");
+    assert(opens == opens_blocked && !image_open && !management);
+    headers.erase("X-OTA-Stream-Probe");
+
+    check_available();
+    assert(ota::release::install(&request, session, authorized) == ESP_OK);
+    run_worker();
+    status("error", nonce);
+    expect(200, "\"reason\":\"update_blocked\"");
+    assert(opens == opens_blocked && !image_open && !management);
+    inhibit_blocked = false;
 
     std::puts("stable release runtime passed");
 }

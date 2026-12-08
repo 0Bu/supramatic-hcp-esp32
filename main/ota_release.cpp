@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -16,11 +17,13 @@ namespace supramatic::ota::release {
 namespace {
 using release_source::Offer;
 enum class Phase { Idle, Checking, Available, Current, Error, Installing, Submitted };
-constexpr const char* phases[]      = {"idle",  "checking",   "available", "current",
-                                       "error", "installing", "submitted"};
-constexpr uint32_t    memory_caps   = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-constexpr uint32_t    worker_stack  = 12288;
-constexpr int64_t     offer_life_us = 120000000;
+constexpr const char* phases[]           = {"idle",  "checking",   "available", "current",
+                                            "error", "installing", "submitted"};
+constexpr uint32_t    memory_caps        = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+constexpr uint32_t    worker_stack       = 12288;
+constexpr int64_t     offer_life_us      = 120000000;
+constexpr size_t      probe_stream_bytes = 20480;
+constexpr int64_t     probe_timeout_us   = 20000000;
 struct State {
     Phase       phase{};
     Offer       offer{};
@@ -33,6 +36,17 @@ struct Job {
     Authorized authorized{};
     Offer      offer{};
     uint32_t   nonce{};
+    bool       stream_probe{};
+};
+struct SourceCloser {
+    StableInput& input;
+    ~SourceCloser() { close(); }
+    void close() {
+        if (const auto release = input.close) {
+            input.close = nullptr;
+            release(input.context);
+        }
+    }
 };
 State        state;
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
@@ -125,6 +139,29 @@ public:
 private:
     bool locked_{};
 };
+class StableInhibitGuard {
+public:
+    StableInhibitGuard() = default;
+    ~StableInhibitGuard() noexcept { release(); }
+    const char* acquire() noexcept {
+        if (held_) return nullptr;
+        const auto* blocked = begin_stable_inhibit();
+        if (!blocked) held_ = true;
+        return blocked;
+    }
+    void release() noexcept {
+        if (held_) {
+            held_ = false;
+            end_stable_inhibit();
+        }
+    }
+    void release_ownership() noexcept { held_ = false; }
+    StableInhibitGuard(const StableInhibitGuard&)            = delete;
+    StableInhibitGuard& operator=(const StableInhibitGuard&) = delete;
+
+private:
+    bool held_{};
+};
 const char* worker_refusal(bool management_acquired, const Job& job, const char* stage) {
     if (!management_acquired) return "busy";
     if (!job.authorized(job.session)) return "session_expired";
@@ -147,18 +184,33 @@ void check_worker(const Job& job) {
         finish(newer ? Phase::Available : Phase::Current, 0, offer);
 }
 void install_worker(const Job& job) {
+    if (!job.authorized(job.session)) {
+        finish(Phase::Error, job.nonce, {}, "session_expired");
+        return;
+    }
+    const auto pre_heap = sample_heap();
+    if (!pre_heap.sufficient()) {
+        finish(Phase::Error, job.nonce, {}, memory_refused("install_before_open", pre_heap));
+        return;
+    }
+    StableInhibitGuard inhibit;
+    if (const auto* blocked = inhibit.acquire()) {
+        finish(Phase::Error, job.nonce, {}, blocked);
+        return;
+    }
     const TransferQuiesceGuard quiesce;
-    StableInput                source{};
-    const auto*                reason = [&]() -> const char* {
-        // Hold the management slot during TLS setup. The common writer acquires its own
-        // slot after this scope and rechecks admission before the first flash write.
-        const AcquiredManagement guard;
-        if (const auto* blocked =
-                worker_refusal(static_cast<bool>(guard), job, "install_before_open"))
-            return blocked;
-        return release_source::open_image(job.offer, source);
-    }();
-    if (reason) {
+    if (!job.authorized(job.session)) {
+        finish(Phase::Error, job.nonce, {}, "session_expired");
+        return;
+    }
+    const auto heap_before_open = sample_heap();
+    if (!heap_before_open.sufficient()) {
+        finish(Phase::Error, job.nonce, {},
+               memory_refused("install_before_open", heap_before_open));
+        return;
+    }
+    StableInput source{};
+    if (const auto* reason = release_source::open_image(job.offer, source)) {
         finish(Phase::Error, job.nonce, {}, reason);
         return;
     }
@@ -168,37 +220,155 @@ void install_worker(const Job& job) {
         finish(Phase::Error, job.nonce, {}, memory_refused("install_after_open", heap));
         return;
     }
-    if (install_stable(source, job.offer.image, job.nonce, job.session, job.authorized))
+    inhibit.release_ownership();
+    if (install_stable(source, job.offer.image, job.nonce, job.session, job.authorized, true))
         finish(Phase::Submitted, job.nonce, job.offer);
     else
         finish(Phase::Error, job.nonce, {}, "install_rejected");
 }
+[[gnu::noinline]] const char* stream_probe_body(const Job& job, StableInput& source, size_t target,
+                                                size_t& probed_out, size_t& min_free,
+                                                size_t& min_largest) {
+    const int64_t deadline       = esp_timer_get_time() + probe_timeout_us;
+    size_t        probed         = 0;
+    bool          checked_prefix = false;
+    uint8_t       chunk[1024]{};
+    while (probed < target) {
+        if (!job.authorized(job.session)) return "session_expired";
+        if (esp_timer_get_time() >= deadline) return "download_failed";
+        const size_t want = std::min(sizeof(chunk), target - probed);
+        const int    n    = source.read(source.context, chunk, want);
+        if (n == StableInput::timeout) {
+            if (esp_timer_get_time() >= deadline) return "download_failed";
+            continue;
+        }
+        if (n <= 0 || static_cast<size_t>(n) > want) return "download_failed";
+        probed += static_cast<size_t>(n);
+        const auto heap = sample_heap();
+        min_free        = std::min(min_free, heap.free);
+        min_largest     = std::min(min_largest, heap.largest);
+        if (!heap.sufficient_stream()) return memory_refused("probe_stream", heap);
+        if (!checked_prefix && probed >= app_prefix_bytes) {
+            checked_prefix = true;
+            if (!stream_probe_health()) return "update_health";
+        }
+    }
+    if (!stream_probe_health()) return "update_health";
+    probed_out = probed;
+    return nullptr;
+}
+void probe_worker(const Job& job) {
+    if (!job.authorized(job.session)) {
+        finish(Phase::Error, 0, {}, "session_expired");
+        return;
+    }
+    const auto pre_heap = sample_heap();
+    if (!pre_heap.sufficient()) {
+        finish(Phase::Error, 0, {}, memory_refused("probe_before_open", pre_heap));
+        return;
+    }
+    StableInhibitGuard inhibit;
+    if (const auto* blocked = inhibit.acquire()) {
+        finish(Phase::Error, 0, {}, blocked);
+        return;
+    }
+    const TransferQuiesceGuard quiesce;
+    if (!job.authorized(job.session)) {
+        finish(Phase::Error, 0, {}, "session_expired");
+        return;
+    }
+    const auto heap_before_open = sample_heap();
+    if (!heap_before_open.sufficient()) {
+        finish(Phase::Error, 0, {}, memory_refused("probe_before_open", heap_before_open));
+        return;
+    }
+    StableInput source{};
+    Offer       offer{};
+    if (const auto* reason = release_source::open_archive_probe(offer, source)) {
+        finish(Phase::Error, 0, {}, reason);
+        return;
+    }
+    SourceCloser closer{source};
+    auto         heap        = sample_heap();
+    size_t       min_free    = heap.free;
+    size_t       min_largest = heap.largest;
+    if (!heap.sufficient_stream()) {
+        closer.close();
+        finish(Phase::Error, 0, {}, memory_refused("probe_after_open", heap));
+        return;
+    }
+    const size_t target = std::min<size_t>(offer.image.size, probe_stream_bytes);
+    size_t       probed = 0;
+    if (const auto* error = stream_probe_body(job, source, target, probed, min_free, min_largest)) {
+        closer.close();
+        finish(Phase::Error, 0, {}, error);
+        return;
+    }
+    closer.close();
+    unsigned streak = 0;
+    Heap     post{};
+    for (unsigned attempt = 0;; ++attempt) {
+        post   = sample_heap();
+        streak = headroom_streak_next(
+            streak, validation_stable_samples, static_cast<uint32_t>(post.free),
+            static_cast<uint32_t>(post.largest), validation_heap_reserve_bytes,
+            validation_largest_block_bytes);
+        if (streak >= validation_stable_samples) break;
+        if (attempt >= 24) {
+            finish(Phase::Error, 0, {}, memory_refused("probe_after_close", post));
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    diagnostics::print("OTA stable=probe_ok version=%.31s bytes=%u min_free=%u min_largest=%u "
+                       "post_free=%u post_largest=%u\n",
+                       offer.image.version, static_cast<unsigned>(probed),
+                       static_cast<unsigned>(min_free), static_cast<unsigned>(min_largest),
+                       static_cast<unsigned>(post.free), static_cast<unsigned>(post.largest));
+    finish(Phase::Current, 0, {}, "stream_probe_ok");
+}
 void worker(void* context) {
     {
         const std::unique_ptr<Job> job(static_cast<Job*>(context));
-        if (job->nonce)
-            install_worker(*job);
-        else
-            check_worker(*job);
+        try {
+            if (job->nonce)
+                install_worker(*job);
+            else if (job->stream_probe)
+                probe_worker(*job);
+            else
+                check_worker(*job);
+        } catch (...) {
+            finish(Phase::Error, job->nonce, {}, "internal_error");
+        }
     }
     vTaskDelete(nullptr);
 }
+const char* stage_name(uint32_t nonce, bool stream_probe, const char* check_stage,
+                       const char* probe_stage, const char* install_stage) {
+    if (nonce) return install_stage;
+    return stream_probe ? probe_stage : check_stage;
+}
 int start(httpd_req_t* request, const char* session, Authorized authorized, const State& previous,
-          uint32_t nonce) {
+          uint32_t nonce, bool stream_probe = false) {
     if (busy()) return failure(request, "409 Conflict", "busy");
     const auto heap = sample_heap();
     if (!heap.sufficient(worker_stack))
         return failure(request, "503 Service Unavailable",
-                       memory_refused(nonce ? "install_enqueue" : "check_enqueue", heap));
+                       memory_refused(stage_name(nonce, stream_probe, "check_enqueue",
+                                                 "probe_enqueue", "install_enqueue"),
+                                      heap));
     std::unique_ptr<Job> job(new (std::nothrow) Job);
     if (!job)
-        return failure(request, "503 Service Unavailable",
-                       memory_refused(nonce ? "install_job" : "check_job", sample_heap()));
+        return failure(
+            request, "503 Service Unavailable",
+            memory_refused(stage_name(nonce, stream_probe, "check_job", "probe_job", "install_job"),
+                           sample_heap()));
     std::memcpy(job->session, session, sizeof(job->session));
-    job->authorized = authorized;
-    job->offer      = previous.offer;
-    job->nonce      = nonce;
-    const auto now  = esp_timer_get_time();
+    job->authorized   = authorized;
+    job->offer        = previous.offer;
+    job->nonce        = nonce;
+    job->stream_probe = stream_probe;
+    const auto now    = esp_timer_get_time();
     portENTER_CRITICAL(&lock);
     const bool occupied = state.phase == Phase::Checking || state.phase == Phase::Installing;
     const bool matched  = !nonce || (state.phase == Phase::Available && state.valid_until > now &&
@@ -211,7 +381,9 @@ int start(httpd_req_t* request, const char* session, Authorized authorized, cons
     Job* context = job.release();
     if (xTaskCreate(worker, "release_ota", worker_stack, context, 2, nullptr) != pdPASS) {
         delete context;
-        const auto* reason = memory_refused(nonce ? "install_task" : "check_task", sample_heap());
+        const auto* reason = memory_refused(
+            stage_name(nonce, stream_probe, "check_task", "probe_task", "install_task"),
+            sample_heap());
         finish(Phase::Error, nonce, {}, reason);
         return failure(request, "503 Service Unavailable", reason);
     }
@@ -242,7 +414,14 @@ int check(httpd_req_t* request, const char* session, Authorized authorized) {
     if (!authorized(session)) return failure(request, "403 Forbidden", "session_expired");
     if (request->content_len)
         return reply(request, "400 Bad Request", R"({"ok":false,"reason":"invalid_release"})");
-    return start(request, session, authorized, {}, 0);
+    bool stream_probe = false;
+    if (httpd_req_get_hdr_value_len(request, "X-OTA-Stream-Probe") > 0) {
+        char flag[2]{};
+        if (!header(request, "X-OTA-Stream-Probe", flag, sizeof(flag)) || flag[0] != '1')
+            return reply(request, "400 Bad Request", R"({"ok":false,"reason":"invalid_release"})");
+        stream_probe = true;
+    }
+    return start(request, session, authorized, {}, 0, stream_probe);
 }
 int install(httpd_req_t* request, const char* session, Authorized authorized) {
     if (!authorized(session)) return failure(request, "403 Forbidden", "session_expired");

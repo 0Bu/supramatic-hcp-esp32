@@ -107,19 +107,36 @@ inline std::string_view field(const uint8_t* p, size_t n) {
     return end ? std::string_view(reinterpret_cast<const char*>(p), end - p) : std::string_view{};
 }
 enum class UploadMode : uint8_t { Development, DisconnectedBench };
+struct RollbackTarget {
+    std::string_view version{};
+    const uint8_t*   elf_sha256{}; // 32-byte app_elf_sha256 of the confirmed inactive slot.
+};
 inline const char* check_prefix(const uint8_t* data, size_t bytes, std::string_view running,
                                 UploadMode mode = UploadMode::Development
 #ifdef SUPRAMATIC_HCP_ULP
                                 ,
                                 const uint8_t* verified_resident = nullptr
 #endif
-) {
+                                ,
+                                const RollbackTarget* rollback_target = nullptr) {
     if (bytes < app_prefix_bytes || data[0] != 0xE9 || data[12] != 9 || data[13] != 0 ||
         data[32] != 0x32 || data[33] != 0x54 || data[34] != 0xcd || data[35] != 0xab)
         return "Invalid ESP32-S3 application";
     if (field(data + 0x50, 32) != "supramatic-hcp-esp32") return "Foreign project";
-    const auto candidate = version(field(data + 0x30, 32)), current = version(running);
-    if (!candidate.valid || !current.valid || candidate.part <= current.part)
+    const auto candidate_version = field(data + 0x30, 32);
+    const auto candidate = version(candidate_version), current = version(running);
+    bool       rollback_allowed = false;
+    if (rollback_target != nullptr && mode == UploadMode::Development && candidate.valid &&
+        current.valid && candidate.channel == ReleaseChannel::Stable &&
+        current.channel == ReleaseChannel::Stable && candidate.part < current.part &&
+        rollback_target->elf_sha256 != nullptr) {
+        const auto prev  = version(rollback_target->version);
+        rollback_allowed = prev.valid && prev.channel == ReleaseChannel::Stable &&
+                           candidate.part == prev.part &&
+                           candidate_version == rollback_target->version &&
+                           std::memcmp(data + 0xb0, rollback_target->elf_sha256, 32) == 0;
+    }
+    if (!candidate.valid || !current.valid || (!rollback_allowed && candidate.part <= current.part))
         return "Version must be newer";
     if (candidate.channel == ReleaseChannel::Development &&
         current.channel == ReleaseChannel::Stable)

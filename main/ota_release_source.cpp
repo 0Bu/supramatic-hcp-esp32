@@ -351,7 +351,7 @@ bool app_filename(char (&filename)[64], std::string_view release) {
     return count > 0 && static_cast<size_t>(count) < sizeof(filename);
 }
 
-const char* retrieve_offer(Offer& offer, bool& newer) {
+const char* retrieve_offer(Offer& offer, bool& newer, bool allow_not_newer = false) {
     offer               = {};
     newer               = false;
     const auto deadline = esp_timer_get_time() + check_us;
@@ -408,7 +408,8 @@ const char* retrieve_offer(Offer& offer, bool& newer) {
         !digest(text(root.get(), "ulp_contract_sha256"), advertised_ulp))
         return invalid_release;
 
-    if (version(release).part <= current.part) return nullptr;
+    const bool is_newer = version(release).part > current.part;
+    if (!allow_not_newer && !is_newer) return nullptr;
     const auto* resident = running_ulp_contract();
     if (!resident || mbedtls_sha256(resident, 128, active_ulp.data(), 0) != 0) {
         diagnostics::print("OTA stable=update_blocked reason=missing_ulp_contract release=%s\n",
@@ -426,7 +427,7 @@ const char* retrieve_offer(Offer& offer, bool& newer) {
 
     offer.image.size = static_cast<size_t>(size);
     std::memcpy(offer.image.version, release, sizeof(release));
-    newer = true;
+    newer = is_newer;
     return nullptr;
 }
 } // namespace
@@ -456,6 +457,27 @@ const char* open_image(const Offer& offer, StableInput& input) {
     char filename[64], path[112];
     if (!app_filename(filename, expected_version) ||
         !version_path(path, expected_version, filename))
+        return invalid_release;
+    auto body = std::unique_ptr<HttpBody>(new (std::nothrow) HttpBody);
+    if (!body || !body->open(path, offer.image.size, esp_timer_get_time() + http_us) ||
+        body->size() != offer.image.size)
+        return download_failed;
+    body->start_transfer();
+    input = {body.release(), HttpBody::read_image, HttpBody::close_image};
+    return nullptr;
+}
+
+const char* open_archive_probe(Offer& offer, StableInput& input) {
+    offer = {};
+    input = {};
+    if (!sync_clock()) return time_unavailable;
+    bool newer{};
+    if (const auto* error = retrieve_offer(offer, newer, true)) return error;
+    (void)newer;
+    const auto release_version =
+        field(reinterpret_cast<const uint8_t*>(offer.image.version), sizeof(offer.image.version));
+    char filename[64], path[112];
+    if (!app_filename(filename, release_version) || !version_path(path, release_version, filename))
         return invalid_release;
     auto body = std::unique_ptr<HttpBody>(new (std::nothrow) HttpBody);
     if (!body || !body->open(path, offer.image.size, esp_timer_get_time() + http_us) ||
