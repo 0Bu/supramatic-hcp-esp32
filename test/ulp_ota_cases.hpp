@@ -396,6 +396,109 @@ ota::poll();
 assert(selections == 0 && restarts == 0 && !ota::transfer_active() &&
        ota::phase.load() == ota::Phase::Rejected &&
        hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+
+// stream_probe_health() enforces stream floors and refreshes stale heap snapshots boundedly.
+reset();
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                     ota::stream_largest_block_reserve_bytes, 8000});
+assert(ota::stream_probe_health());
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                     ota::stream_largest_block_reserve_bytes - 1, 8000});
+fake_free_internal    = ota::stream_heap_reserve_bytes;
+fake_largest_internal = ota::stream_largest_block_reserve_bytes;
+unsigned probe_ticks{};
+on_delay = [&] {
+    if (++probe_ticks == 2)
+        ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                             ota::stream_largest_block_reserve_bytes, 8000});
+};
+assert(ota::stream_probe_health() && probe_ticks == 2);
+on_delay              = {};
+fake_largest_internal = ota::stream_largest_block_reserve_bytes - 1;
+ota::publish_health({clock_ms, true, true, false, false, ota::stream_heap_reserve_bytes,
+                     ota::stream_largest_block_reserve_bytes - 1, 8000});
+assert(!ota::stream_probe_health());
+assert(has_log("OTA_UPLOAD_HEALTH stage=probe_stream issues=0x0040"));
+
+// LAN-only previous-slot rollback admits a signed stable image matching the confirmed inactive
+// slot's version and ELF SHA, and rejects missing header, invalid slot states, or ELF mismatches.
+auto setup_previous_slot = [&](esp_ota_img_states_t prev_state, esp_err_t prev_err,
+                               const char* prev_ver, uint8_t prev_elf_byte) {
+    reset();
+    running    = &part1;
+    boot_state = ESP_OTA_IMG_VALID;
+    std::strcpy(description.version, "0.7.79");
+    std::memset(description.app_elf_sha256, 0x44, 32);
+    ota::initialize();
+    source_proof();
+    inactive_state_override = true;
+    inactive_state          = prev_state;
+    inactive_state_err      = prev_err;
+    custom_inactive_desc    = true;
+    inactive_desc           = {};
+    std::strcpy(inactive_desc.version, prev_ver);
+    std::memset(inactive_desc.app_elf_sha256, prev_elf_byte, 32);
+    stable_candidate();
+    std::memcpy(body.data() + 0x30, "0.7.78", sizeof("0.7.78"));
+    std::memset(body.data() + 0xb0, 0x22, 32);
+    headers["X-OTA-Rollback"] = "previous-slot";
+};
+setup_previous_slot(ESP_OTA_IMG_VALID, ESP_OK, "0.7.78", 0x22);
+assert(upload() == ESP_OK && http_status == 202 && ends == 1);
+setup_previous_slot(ESP_OTA_IMG_UNDEFINED, ESP_ERR_NOT_FOUND, "0.7.78", 0x22);
+assert(upload() == ESP_OK && http_status == 202 && ends == 1);
+setup_previous_slot(ESP_OTA_IMG_VALID, ESP_OK, "0.7.78", 0x22);
+headers.erase("X-OTA-Rollback");
+assert(upload() == ESP_FAIL && http_status == 400 && begins == 0);
+setup_previous_slot(ESP_OTA_IMG_VALID, ESP_OK, "0.7.78", 0x22);
+headers["X-OTA-Rollback"] = "bogus";
+assert(upload() == ESP_FAIL && http_status == 409 && begins == 0);
+setup_previous_slot(ESP_OTA_IMG_INVALID, ESP_OK, "0.7.78", 0x22);
+assert(upload() == ESP_FAIL && http_status == 409 && begins == 0 &&
+       response.find("previous_slot_unavailable") != std::string::npos);
+setup_previous_slot(ESP_OTA_IMG_NEW, ESP_OK, "0.7.78", 0x22);
+assert(upload() == ESP_FAIL && http_status == 409 && begins == 0);
+setup_previous_slot(ESP_OTA_IMG_VALID, ESP_OK, "0.7.78", 0x99);
+assert(upload() == ESP_FAIL && http_status == 400 && begins == 0);
+setup_previous_slot(ESP_OTA_IMG_VALID, ESP_OK, "0.7.78-dev", 0x22);
+assert(upload() == ESP_FAIL && http_status == 409 && begins == 0);
+
+// begin_stable_inhibit() refuses moving drives without asserting inhibit, holds inhibit when
+// stationary until end_stable_inhibit(), and install_stable(..., true) releases or retains it.
+prepare_stable();
+observation.garage.state = DoorState::Closing;
+assert(std::strcmp(ota::begin_stable_inhibit(), "update_blocked") == 0);
+assert(!ota::busy() && !barrier_held && !observation.transport.ulp.inhibited);
+
+prepare_stable();
+assert(ota::begin_stable_inhibit() == nullptr);
+assert(ota::busy() && barrier_held && observation.transport.ulp.inhibited);
+assert(!ota::try_management() && upload() == ESP_FAIL);
+ota::end_stable_inhibit();
+assert(!ota::busy() && !barrier_held && !observation.transport.ulp.inhibited);
+
+prepare_stable();
+assert(ota::begin_stable_inhibit() == nullptr);
+StableSource bad_inhibit_offer;
+auto         wrong_ver = signed_offer();
+std::strcpy(wrong_ver.version, "0.2.22");
+assert(!ota::install_stable(bad_inhibit_offer.input(), wrong_ver, 0x12345678,
+                            stable_session.c_str(), authorized, true));
+assert(bad_inhibit_offer.closes == 1 && !ota::busy() && !barrier_held &&
+       !observation.transport.ulp.inhibited);
+
+prepare_stable();
+assert(ota::begin_stable_inhibit() == nullptr);
+StableSource valid_inhibit_source;
+assert(ota::install_stable(valid_inhibit_source.input(), signed_offer(), 0x12345678,
+                           stable_session.c_str(), authorized, true));
+assert(valid_inhibit_source.closes == 1 && valid_inhibit_source.inhibited_on_close);
+assert(ends == 1 && ota::busy() && barrier_held && observation.transport.ulp.inhibited);
+commit_boot();
+candidate_boot(0, "0.2.21");
+assert(ota::pending.load() && ota::approved_boot && barrier_held);
+for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1 && !ota::pending.load() && !barrier_held);
 #endif
 
 reset();

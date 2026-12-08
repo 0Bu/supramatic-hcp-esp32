@@ -1,9 +1,12 @@
 """Exercise OTA client recovery through actual HTTP on loopback."""
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, call, patch
@@ -234,6 +237,345 @@ class ClientFlow(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
+
+    def test_roundtrip_happy_path_and_probe_failure_always_restore_baseline(self):
+        payload = bytes(range(256)) * 2
+        baseline_meta = {'version': '0.7.78', 'elf_sha256': '1' * 64, 'slot': 'ota_0'}
+        candidate_meta = {'version': '0.7.79', 'elf_sha256': '2' * 64, 'slot': 'ota_1'}
+        baseline_bundle = ota.Bundle({**baseline_meta, 'board': 'atoms3_lite_a131'}, payload)
+        candidate_bundle = ota.Bundle({**candidate_meta, 'board': 'atoms3_lite_a131'}, payload + b'x')
+        token = 'b' * 32
+        case = self
+
+        for probe_fails in (False, True):
+            with self.subTest(probe_fails=probe_fails):
+                current = dict(baseline_meta)
+                guard = {}
+                stable_status = {'state': 'idle', 'reason': ''}
+                restart = {'nonce': 0, 'software_reset_observed': False}
+                flash = {'nonce': 0, 'state': 0, 'recoverable': False}
+                events = []
+                ota_posts = []
+                qualified = True
+
+                class RoundtripHandler(BaseHTTPRequestHandler):
+                    def log_message(self, *_):
+                        pass
+
+                    def reply(self, http, item):
+                        body = json.dumps(item).encode()
+                        self.send_response(http)
+                        self.send_header('Content-Length', str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def do_GET(self):
+                        routes = {
+                            '/session': {'token': token},
+                            '/debug/ulp': restart,
+                            '/debug/ulp/flash': flash,
+                            '/ota/stable/status': stable_status,
+                            '/ota/status': {
+                                'slot': current['slot'], 'busy': False,
+                                'version': current['version'], 'elf_sha256': current['elf_sha256'],
+                                'board': 'atoms3_lite_a131', 'pending_verify': False,
+                                'boot_confirmed': True, 'phase': 'confirmed',
+                                'update_blocked': '' if qualified else 'ulp_evidence_or_live_continuity_missing',
+                                'development_ota': qualified, 'hcp_guard': guard,
+                            },
+                        }
+                        self.reply(200 if self.path in routes else 404, routes.get(self.path, {}))
+
+                    def do_POST(self):
+                        nonlocal current, guard, stable_status, qualified
+                        if self.headers.get('X-Setup-Token') != token:
+                            self.reply(403, {'message': 'unauthorized'})
+                            return
+                        if self.path == '/mcp':
+                            req = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
+                            tool = req['params']['name']
+                            events.append(('mcp', tool))
+                            data = ({
+                                **current,
+                                'board': 'atoms3_lite_a131',
+                                'heap': {'free_internal': 42000, 'largest_internal': 24000},
+                                'hcp': {'responder_ready': True, 'bus_seen': True, 'connected': True,
+                                        'transport': {'ulp': {'code_sha': baseline_bundle.resident_code_sha256}},
+                                        'counters': {'crc_errors': 0}},
+                                'crash': {'status': 'none', 'build_match': 'none'},
+                                'log': {'entries': [{'text': 'OTA stable=memory_refused stage=probe_stream'}]},
+                            } if tool == 'get_diagnostics' else {'connected': True, 'door_state': 'closed'})
+                            self.reply(200, {
+                                'jsonrpc': '2.0', 'id': req['id'],
+                                'result': {'content': [{'type': 'text', 'text': json.dumps(data)}], 'isError': False},
+                            })
+                            return
+                        if self.path == '/ota/stable/check':
+                            probe = self.headers.get('X-OTA-Stream-Probe')
+                            events.append(('stable_check', probe))
+                            if probe == '1':
+                                stable_status = (
+                                    {'state': 'error', 'reason': 'insufficient_memory'}
+                                    if probe_fails else
+                                    {'state': 'current', 'reason': 'stream_probe_ok'}
+                                )
+                            else:
+                                stable_status = {'state': 'current', 'reason': ''}
+                            self.reply(202, {'ok': True})
+                            return
+                        ticket = int(self.headers['X-ULP-Nonce'], 16)
+                        if self.path == '/debug/ulp/restart':
+                            events.append(('restart', current['version']))
+                            restart.update(nonce=ticket, software_reset_observed=True)
+                            self.reply(202, {'message': 'restart scheduled'})
+                            return
+                        if self.path == '/debug/ulp/flash':
+                            events.append(('flash', current['version']))
+                            flash.update(nonce=ticket, state=6, restored=True, error=0, recoverable=False)
+                            qualified = True
+                            self.reply(202, {'message': 'flash ok'})
+                            return
+                        if self.path == '/ota':
+                            body = self.rfile.read(int(self.headers['Content-Length']))
+                            rollback = self.headers.get('X-OTA-Rollback')
+                            ota_posts.append((rollback, body))
+                            events.append(('ota', rollback))
+                            guard = {'nonce': ticket, 'retryable': False}
+                            if body == candidate_bundle.payload:
+                                case.assertIsNone(rollback)
+                                current = dict(candidate_meta)
+                                qualified = False
+                                restart.update(nonce=0, software_reset_observed=False)
+                            elif body == baseline_bundle.payload:
+                                case.assertEqual(rollback, 'previous-slot')
+                                current = dict(baseline_meta)
+                                qualified = True
+                            else:
+                                case.fail('unexpected payload')
+                            self.reply(202, {'message': 'staged'})
+                            return
+                        self.reply(404, {})
+
+                def fake_load(directory):
+                    return baseline_bundle if str(directory) == 'baseline-dir' else candidate_bundle
+
+                with ThreadingHTTPServer(('127.0.0.1', 0), RoundtripHandler) as server:
+                    worker = threading.Thread(target=server.serve_forever)
+                    worker.start()
+                    try:
+                        args = ['deploy-ota.py', f'http://127.0.0.1:{server.server_port}',
+                                'candidate-dir', '--roundtrip', '--baseline-bundle', 'baseline-dir']
+                        with patch.object(sys, 'argv', args), patch.object(ota.Bundle, 'load', side_effect=fake_load):
+                            rc = ota.main()
+                    finally:
+                        server.shutdown()
+                        worker.join()
+
+                self.assertEqual(rc, 1 if probe_fails else 0)
+                self.assertEqual(current, baseline_meta)
+                self.assertEqual(ota_posts, [(None, candidate_bundle.payload), ('previous-slot', baseline_bundle.payload)])
+                self.assertIn(('stable_check', None), events)
+                self.assertIn(('stable_check', '1'), events)
+                self.assertIn(('restart', '0.7.79'), events)
+                self.assertIn(('flash', '0.7.79'), events)
+
+    def test_roundtrip_preflight_and_rollback_flags(self):
+        payload = bytes(range(256)) * 2
+        candidate = ota.Bundle({'version': '0.7.79', 'board': 'atoms3_lite_a131', 'elf_sha256': '2' * 64}, payload)
+        wrong_baseline = ota.Bundle({'version': '0.7.78', 'board': 'atoms3_lite_a131', 'elf_sha256': '9' * 64}, payload)
+        receiver = Mock()
+        receiver.diagnostics.return_value = {
+            'version': '0.7.78', 'board': 'atoms3_lite_a131', 'elf_sha256': '1' * 64,
+            'hcp': {'transport': {'ulp': {'code_sha': candidate.resident_code_sha256}}, 'counters': {'crc_errors': 0}},
+        }
+        receiver.get.return_value = {'slot': 'ota_0', 'development_ota': True, 'pending_verify': False, 'boot_confirmed': True}
+        args = ['deploy-ota.py', 'http://192.0.2.1', 'cand', '--roundtrip', '--baseline-bundle', 'base']
+        with patch.object(sys, 'argv', args), patch.object(
+                ota.Bundle, 'load', side_effect=lambda p: wrong_baseline if str(p) == 'base' else candidate), \
+                patch.object(ota, 'Device', return_value=receiver):
+            self.assertEqual(ota.main(), 1)
+        receiver.post.assert_not_called()
+
+        # --rollback-previous-slot allows older stable and rejects newer/equal/dev.
+        for current, target, expected_rc in (
+            ('0.7.79', '0.7.78', 0),
+            ('0.7.79', '0.7.79', 0),  # same ELF handled cleanly if ELF matches; different ELF below rejected
+            ('0.7.78', '0.7.79', 1),
+            ('0.7.79-dev', '0.7.78', 1),
+            ('0.7.79', '0.7.78-dev', 1),
+        ):
+            with self.subTest(current=current, target=target):
+                rb_bundle = ota.Bundle({'version': target, 'board': 'atoms3_lite_a131', 'elf_sha256': '1' * 64}, payload)
+                rb_dev = Mock()
+                rb_dev.diagnostics.return_value = {
+                    'version': current, 'board': 'atoms3_lite_a131', 'elf_sha256': '2' * 64,
+                    'hcp': {'transport': {'ulp': {'code_sha': rb_bundle.resident_code_sha256}}, 'counters': {'crc_errors': 0}},
+                }
+                rb_dev.get.return_value = {'slot': 'ota_1', 'development_ota': True, 'pending_verify': False, 'boot_confirmed': True}
+                rb_args = ['deploy-ota.py', 'http://192.0.2.1', 'rb', '--rollback-previous-slot']
+                with patch.object(sys, 'argv', rb_args), patch.object(ota.Bundle, 'load', return_value=rb_bundle), \
+                        patch.object(ota, 'Device', return_value=rb_dev), patch.object(ota, 'deploy') as mock_deploy:
+                    if current == target:
+                        rb_dev.diagnostics.return_value['elf_sha256'] = '2' * 64
+                        self.assertEqual(ota.main(), 1)
+                        mock_deploy.assert_not_called()
+                    else:
+                        self.assertEqual(ota.main(), expected_rc)
+                        if expected_rc == 0:
+                            mock_deploy.assert_called_once()
+                            self.assertTrue(mock_deploy.call_args.kwargs.get('rollback_previous_slot'))
+                        else:
+                            mock_deploy.assert_not_called()
+
+    def test_load_baseline_bundle_autofetch_cache_and_validation(self):
+        payload = bytearray(b'\x00' * 8192)
+        payload[448:480] = bytes.fromhex('55' * 32)
+        payload = bytes(payload)
+        elf = '11' * 32
+        code_sha = payload[448:480].hex()
+        contract_sha = hashlib.sha256(payload[384:512]).hexdigest()
+        manifest = {
+            'version': '0.7.79', 'board': 'atoms3_lite_a131', 'transport': 'ulp',
+            'profile': 'homekit_matter', 'channel': 'stable',
+            'file': 'supramatic-hcp-esp32-0.7.79.bin', 'bytes': len(payload),
+            'sha256': hashlib.sha256(payload).hexdigest(), 'elf_sha256': elf,
+            'ulp_contract_sha256': contract_sha,
+        }
+        files = {
+            f'{ota.ARCHIVE_BASE_URL}/0.7.79/ota-artifact.json': json.dumps(manifest).encode(),
+            f'{ota.ARCHIVE_BASE_URL}/0.7.79/ota-artifact.sig': b'S' * 384,
+            f'{ota.ARCHIVE_BASE_URL}/0.7.79/supramatic-hcp-esp32-0.7.79.bin': payload,
+        }
+        info = {key: manifest[key] for key in (
+            'version', 'elf_sha256', 'board', 'profile', 'transport',
+            'ulp_contract_sha256', 'channel')}
+
+        def make_urlopen(redirect_url=None, overrides=None):
+            mapping = dict(files)
+            if overrides:
+                mapping.update(overrides)
+
+            class _Resp:
+                def __init__(self, url, data):
+                    self._url = redirect_url or url
+                    self._data = data
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+                def geturl(self):
+                    return self._url
+
+                def read(self, limit=-1):
+                    return self._data[:limit] if limit >= 0 else self._data
+
+            calls = []
+
+            def fake_open(url, timeout=30):
+                self.assertEqual(timeout, 30)
+                calls.append(url)
+                return _Resp(url, mapping[url])
+
+            return fake_open, calls
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_root = Path(tmp)
+            fake_open, open_calls = make_urlopen()
+            with patch.object(ota, 'BASELINE_CACHE', cache_root), \
+                    patch.object(ota.urllib.request, 'urlopen', side_effect=fake_open), \
+                    patch.object(ota.subprocess, 'run', return_value=Mock(returncode=0)), \
+                    patch.object(ota, 'image_info', return_value=info):
+                first = ota.load_baseline_bundle('0.7.79', elf, 'atoms3_lite_a131', code_sha)
+                self.assertEqual(first.payload, payload)
+                self.assertEqual(len(open_calls), 3)
+                # Subsequent call uses verified cache without network requests.
+                second = ota.load_baseline_bundle('0.7.79', elf, 'atoms3_lite_a131', code_sha)
+                self.assertEqual(second.payload, payload)
+                self.assertEqual(len(open_calls), 3)
+
+                # Corrupt/partial cache entry (missing .bin) recovers by re-fetching.
+                (cache_root / '0.7.79' / 'supramatic-hcp-esp32-0.7.79.bin').unlink()
+                recovered = ota.load_baseline_bundle('0.7.79', elf, 'atoms3_lite_a131', code_sha)
+                self.assertEqual(recovered.payload, payload)
+                self.assertEqual(len(open_calls), 6)
+
+                # Identity mismatch does not leave an unverified download in cache_dir.
+                for cached_file in (cache_root / '0.7.79').iterdir():
+                    cached_file.unlink()
+                (cache_root / '0.7.79').rmdir()
+                with self.assertRaises(ota.DeploymentError):
+                    ota.load_baseline_bundle('0.7.79', 'ff' * 32, 'atoms3_lite_a131', code_sha)
+                self.assertFalse((cache_root / '0.7.79').exists())
+
+                # Non-HTTPS redirect and bad signature size fail before caching.
+                bad_redirect, _ = make_urlopen(redirect_url='http://example.invalid/x')
+                with patch.object(ota.urllib.request, 'urlopen', side_effect=bad_redirect):
+                    with self.assertRaises(ota.DeploymentError):
+                        ota.load_baseline_bundle('0.7.79', elf, 'atoms3_lite_a131', code_sha)
+                self.assertFalse((cache_root / '0.7.79').exists())
+
+                bad_sig, _ = make_urlopen(overrides={f'{ota.ARCHIVE_BASE_URL}/0.7.79/ota-artifact.sig': b'S' * 10})
+                with patch.object(ota.urllib.request, 'urlopen', side_effect=bad_sig):
+                    with self.assertRaises(ota.DeploymentError):
+                        ota.load_baseline_bundle('0.7.79', elf, 'atoms3_lite_a131', code_sha)
+                self.assertFalse((cache_root / '0.7.79').exists())
+
+    def test_roundtrip_restores_baseline_on_socket_error_and_checks_ulp_contract(self):
+        payload = bytes(range(256)) * 2
+        baseline = ota.Bundle({'version': '0.7.79', 'board': 'atoms3_lite_a131',
+                               'elf_sha256': '1' * 64, 'ulp_contract_sha256': 'a' * 64}, payload)
+        candidate = ota.Bundle({'version': '0.7.80', 'board': 'atoms3_lite_a131',
+                                'elf_sha256': '2' * 64, 'ulp_contract_sha256': 'a' * 64}, payload)
+        # Transient OSError in Step 2/4 must still run Step 4/4 baseline rollback.
+        receiver = Mock()
+        receiver.diagnostics.side_effect = [
+            OSError('connection reset'),
+            {'log': {'entries': []}},
+            {'version': '0.7.80', 'elf_sha256': '2' * 64},
+            {'version': '0.7.79', 'elf_sha256': '1' * 64},
+        ]
+        receiver.get.side_effect = [
+            {'slot': 'ota_1', 'pending_verify': False, 'boot_confirmed': True},
+            {'slot': 'ota_0', 'pending_verify': False, 'boot_confirmed': True},
+        ]
+        source = {'version': '0.7.79', 'elf_sha256': '1' * 64, 'slot': 'ota_0'}
+        with patch.object(ota, 'deploy') as mock_deploy:
+            with self.assertRaises(ota.DeploymentError):
+                ota.run_roundtrip(receiver, candidate, baseline, source)
+        self.assertEqual(mock_deploy.call_count, 2)
+        self.assertFalse(bool(mock_deploy.call_args_list[0].kwargs.get('rollback_previous_slot')))
+        self.assertTrue(mock_deploy.call_args_list[1].kwargs.get('rollback_previous_slot'))
+
+        # Preflight rejects mismatched ulp_contract_sha256 and non-True boot_confirmed before deploy.
+        cand_diff_contract = ota.Bundle({'version': '0.7.80', 'board': 'atoms3_lite_a131',
+                                         'elf_sha256': '2' * 64, 'ulp_contract_sha256': 'b' * 64}, payload)
+        preflight_dev = Mock()
+        preflight_dev.diagnostics.return_value = {
+            'version': '0.7.79', 'board': 'atoms3_lite_a131', 'elf_sha256': '1' * 64,
+            'hcp': {'transport': {'ulp': {'code_sha': cand_diff_contract.resident_code_sha256}},
+                    'counters': {'crc_errors': 0}},
+        }
+        preflight_dev.get.return_value = {'slot': 'ota_0', 'development_ota': True,
+                                          'pending_verify': False, 'boot_confirmed': True}
+        args = ['deploy-ota.py', 'http://192.0.2.1', 'cand', '--roundtrip', '--baseline-bundle', 'base']
+        with patch.object(sys, 'argv', args), patch.object(
+                ota.Bundle, 'load', side_effect=lambda p: baseline if str(p) == 'base' else cand_diff_contract), \
+                patch.object(ota, 'Device', return_value=preflight_dev), \
+                patch.object(ota, 'deploy') as mock_deploy:
+            self.assertEqual(ota.main(), 1)
+            mock_deploy.assert_not_called()
+
+        preflight_dev.get.return_value = {'slot': 'ota_0', 'development_ota': True,
+                                          'pending_verify': False, 'boot_confirmed': None}
+        with patch.object(sys, 'argv', args), patch.object(
+                ota.Bundle, 'load', side_effect=lambda p: baseline if str(p) == 'base' else candidate), \
+                patch.object(ota, 'Device', return_value=preflight_dev), \
+                patch.object(ota, 'deploy') as mock_deploy:
+            self.assertEqual(ota.main(), 1)
+            mock_deploy.assert_not_called()
 
 
 if __name__ == '__main__':

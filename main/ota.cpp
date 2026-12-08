@@ -291,9 +291,21 @@ bool wait_stream_health_refresh(uint32_t min_free, uint32_t min_largest) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
+bool busy_without_activity() {
+#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
+    if (ulp_migration::busy()) return true;
+#endif
+#ifdef SUPRAMATIC_HCP_ULP
+    if (ulp_restart_at.load() || flash_probe::busy()) return true;
+#endif
+    const auto value = phase.load();
+    return value == Phase::AwaitingPause || value == Phase::Receiving ||
+           value == Phase::Rebooting || pending.load();
+}
 const char* admission_block(bool     allow_transient_management = false,
                             uint32_t min_free                   = heap_reserve_bytes,
-                            uint32_t min_largest                = largest_block_reserve_bytes) {
+                            uint32_t min_largest                = largest_block_reserve_bytes,
+                            bool     inhibit_held               = false) {
 #ifdef SUPRAMATIC_HCP_ULP
     uint8_t target[32]{};
     if (ulp_update::cancelled_target(target)) return "boot_selection_recovery_required";
@@ -302,8 +314,12 @@ const char* admission_block(bool     allow_transient_management = false,
     if (!boot_ok.load() || pending.load() || !native_confirmed(running) ||
         !same_slot(running, esp_ota_get_boot_partition()))
         return "boot_not_confirmed";
-    if (busy() || (allow_transient_management ? activity.load() >= 2 : activity.load() != 0))
+    if (inhibit_held) {
+        if (busy_without_activity() || activity.load() != 2) return "update_busy";
+    } else if (busy() ||
+               (allow_transient_management ? activity.load() >= 2 : activity.load() != 0)) {
         return "update_busy";
+    }
     if (!version(esp_app_get_description()->version).valid) return "development_channel_required";
     if (!safe_slots(running, esp_ota_get_next_update_partition(running)))
         return "inactive_slot_unavailable";
@@ -438,17 +454,7 @@ void publish_health(const Health& current) {
     health = current;
     portEXIT_CRITICAL(&mux);
 }
-bool busy() {
-#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
-    if (ulp_migration::busy()) return true;
-#endif
-#ifdef SUPRAMATIC_HCP_ULP
-    if (ulp_restart_at.load() || flash_probe::busy()) return true;
-#endif
-    auto value = phase.load();
-    return value == Phase::AwaitingPause || value == Phase::Receiving ||
-           value == Phase::Rebooting || activity.load() >= 2 || pending.load();
-}
+bool busy() { return busy_without_activity() || activity.load() >= 2; }
 void begin_transfer_quiesce() noexcept {
     transfer_quiesce_depth.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -1045,6 +1051,7 @@ struct TransferState {
     const StableImage*     offer{};
     std::string_view       offered_version{};
     const esp_partition_t* next{};
+    const RollbackTarget*  rollback_target{};
     esp_ota_handle_t       handle{};
     bool                   started{};
     bool                   guard_started{};
@@ -1122,8 +1129,12 @@ struct Sha256Guard {
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
                          ,
                          active_ulp_contract()
+#elif defined(SUPRAMATIC_HCP_ULP)
+                         ,
+                         nullptr
 #endif
-                             ))
+                             ,
+                         st.rollback_target))
         return st.fail(why);
     if (st.offer && (field(prefix + 0x30, 32) != st.offered_version ||
                      std::memcmp(prefix + 0xb0, st.offer->elf.data(), st.offer->elf.size()) != 0))
@@ -1196,10 +1207,24 @@ struct Sha256Guard {
 
 TransferResult transfer(StableInput input, size_t length, UploadMode mode,
                         uint32_t continuation_nonce, const char* session, Authorized authorized,
-                        const StableImage* offer = nullptr) {
+                        const StableImage* offer = nullptr, bool rollback_previous_slot = false,
+                        bool inhibit_held = false) {
     InputOwner input_owner{input};
+    struct InhibitOwner {
+        bool owned{};
+        ~InhibitOwner() {
+            if (owned) {
+                release_update_inhibit();
+                activity.store(0);
+            }
+        }
+        void dismiss() noexcept { owned = false; }
+    };
+    InhibitOwner inhibit_owner{inhibit_held};
     if (!authorized || !authorized(session)) return {403, "Invalid update session"};
     if (!input.read || (offer && !input.close)) return {400, "Invalid update source"};
+    const bool legacy = mode == UploadMode::DisconnectedBench;
+    if (rollback_previous_slot && (offer || legacy)) return {409, "Invalid OTA rollback mode"};
     std::string_view offered_version;
     if (offer) {
         offered_version =
@@ -1208,17 +1233,16 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
         if (!offered.valid || offered.channel != ReleaseChannel::Stable || !continuation_nonce)
             return {400, "Invalid stable offer or continuation nonce"};
     }
-    const bool legacy = mode == UploadMode::DisconnectedBench;
     if (length < 8192 || length > slot_bytes) return {413, "Application does not fit OTA slot"};
     if (legacy && !bench_quiet(read_hcp_observation()))
         return {409, "Legacy bench client requires disconnected HCP; reload the UI"};
     const uint32_t min_free = offer ? stream_heap_reserve_bytes : heap_reserve_bytes;
     const uint32_t min_largest =
         offer ? stream_largest_block_reserve_bytes : largest_block_reserve_bytes;
-    const char* blocked = admission_block(true, min_free, min_largest);
+    const char* blocked = admission_block(true, min_free, min_largest, inhibit_held);
     if (offer && blocked && same(blocked, "update_health") &&
         wait_stream_health_refresh(min_free, min_largest))
-        blocked = admission_block(true, min_free, min_largest);
+        blocked = admission_block(true, min_free, min_largest, inhibit_held);
     if (blocked) {
         if (same(blocked, "update_health")) log_upload_health("admission", min_free, min_largest);
         return {same(blocked, "update_health") ? 503 : 409, blocked};
@@ -1227,18 +1251,38 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
     const auto* next    = esp_ota_get_next_update_partition(nullptr);
     if (!safe_slots(running, next) || next->size < length)
         return {409, "inactive_slot_unavailable"};
-    for (unsigned attempt = 0;; ++attempt) {
-        unsigned idle = 0;
-        if (activity.compare_exchange_strong(idle, 2)) break;
-        if (idle != 1 || attempt >= 25) return {409, "Management or update busy"};
-        vTaskDelay(pdMS_TO_TICKS(20));
+    esp_app_desc_t inactive_desc{};
+    RollbackTarget rollback_target{};
+    if (rollback_previous_slot) {
+        esp_ota_img_states_t inactive_state{};
+        const auto           state_err = esp_ota_get_state_partition(next, &inactive_state);
+        const bool state_ok = (state_err == ESP_OK && (inactive_state == ESP_OTA_IMG_VALID ||
+                                                       inactive_state == ESP_OTA_IMG_UNDEFINED)) ||
+                              state_err == ESP_ERR_NOT_FOUND;
+        if (!state_ok || esp_ota_get_partition_description(next, &inactive_desc) != ESP_OK)
+            return {409, "previous_slot_unavailable"};
+        const auto prev_version = field(reinterpret_cast<const uint8_t*>(inactive_desc.version),
+                                        sizeof(inactive_desc.version));
+        const auto prev         = version(prev_version);
+        if (!prev.valid || prev.channel != ReleaseChannel::Stable)
+            return {409, "previous_slot_unavailable"};
+        rollback_target = {prev_version, inactive_desc.app_elf_sha256};
     }
-    // The acknowledgement retires a poll already in flight on the other core. Checking busy()
-    // once before processing a poll cannot establish this ordering with flash writes.
-    if (!acquire_update_inhibit()) {
-        release_update_inhibit();
-        activity.store(0);
-        return {503, "Bus owner did not acknowledge update inhibition"};
+    if (!inhibit_held) {
+        for (unsigned attempt = 0;; ++attempt) {
+            unsigned idle = 0;
+            if (activity.compare_exchange_strong(idle, 2)) break;
+            if (idle != 1 || attempt >= 25) return {409, "Management or update busy"};
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        // The acknowledgement retires a poll already in flight on the other core. Checking busy()
+        // once before processing a poll cannot establish this ordering with flash writes.
+        if (!acquire_update_inhibit()) {
+            release_update_inhibit();
+            activity.store(0);
+            return {503, "Bus owner did not acknowledge update inhibition"};
+        }
+        inhibit_owner.owned = true;
     }
     const TransferQuiesceGuard quiesce;
     monitor_abort.store(false);
@@ -1251,8 +1295,17 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
     trace_ota_memory("upload_start");
 
     const auto    begin = now_ms();
-    TransferState st{input,   length,     mode,  legacy,          continuation_nonce,
-                     session, authorized, offer, offered_version, next};
+    TransferState st{input,
+                     length,
+                     mode,
+                     legacy,
+                     continuation_nonce,
+                     session,
+                     authorized,
+                     offer,
+                     offered_version,
+                     next,
+                     rollback_previous_slot ? &rollback_target : nullptr};
     st.budget = {begin, begin};
 
     auto reject = [&](const char* why, int status = 400) -> TransferResult {
@@ -1269,6 +1322,7 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
         retained_bus.magic = 0;
         note(why);
         phase.store(Phase::Rejected);
+        inhibit_owner.dismiss();
         release_update_inhibit();
         activity.store(0);
         diagnostics::print("OTA upload=rejected reason=%s\n", why);
@@ -1324,6 +1378,7 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
     reboot_at.store(now_ms() + 1500);
     diagnostics::print("OTA upload=verified bytes=%u next=%s\n",
                        static_cast<unsigned>(received.load()), next->label);
+    inhibit_owner.dismiss();
     return {202, "Verified; restarting into OTA probation"};
 }
 
@@ -1370,17 +1425,70 @@ int upload(httpd_req_t* req, const char* session, Authorized authorized) {
     if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
         !same("application/octet-stream", type))
         return respond(req, 415, "Expected binary application");
-    const auto result = transfer({req, read_lan_body, nullptr}, req->content_len,
-                                 legacy ? UploadMode::DisconnectedBench : UploadMode::Development,
-                                 continuation_nonce, session, authorized);
+    bool rollback_previous_slot = false;
+    if (httpd_req_get_hdr_value_len(req, "X-OTA-Rollback") > 0) {
+        char rollback[20]{};
+        if (!development ||
+            httpd_req_get_hdr_value_str(req, "X-OTA-Rollback", rollback, sizeof(rollback)) !=
+                ESP_OK ||
+            !same("previous-slot", rollback))
+            return respond(req, 409, "Invalid OTA rollback mode");
+        rollback_previous_slot = true;
+    }
+    const auto result =
+        transfer({req, read_lan_body, nullptr}, req->content_len,
+                 legacy ? UploadMode::DisconnectedBench : UploadMode::Development,
+                 continuation_nonce, session, authorized, nullptr, rollback_previous_slot);
     return respond(req, result.status, result.message);
 }
 
 #if defined(SUPRAMATIC_STABLE_OTA) && defined(SUPRAMATIC_HCP_ULP)
+const char* begin_stable_inhibit() {
+    if (!boot_ok.load() || !acquire_management_for_probe(1)) return "busy";
+    const auto before = read_hcp_observation();
+    const auto count  = before.counters.crc_errors;
+    const auto now    = static_cast<uint64_t>(esp_timer_get_time());
+    if (!ulp_update::crc_ready(before, now) || !ulp::restart_ready(before, now, count)) {
+        end_management();
+        return "update_blocked";
+    }
+    activity.store(2);
+    const bool acquired = acquire_update_inhibit();
+    auto       after    = read_hcp_observation();
+    if (acquired) {
+        for (unsigned i = 0; i < 20 && !after.transport.ulp.inhibited; ++i) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+            after = read_hcp_observation();
+        }
+    }
+    if (!acquired || !after.transport.ulp.inhibited ||
+        after.transport.ulp.cookie != before.transport.ulp.cookie ||
+        !ulp::restart_ready(after, static_cast<uint64_t>(esp_timer_get_time()), count)) {
+        release_update_inhibit();
+        activity.store(0);
+        return "update_blocked";
+    }
+    return nullptr;
+}
+
+void end_stable_inhibit() {
+    release_update_inhibit();
+    activity.store(0);
+}
+
 bool install_stable(StableInput input, const StableImage& image, uint32_t nonce,
-                    const char* session, Authorized authorized) {
-    return transfer(input, image.size, UploadMode::Development, nonce, session, authorized, &image)
+                    const char* session, Authorized authorized, bool inhibit_held) {
+    return transfer(input, image.size, UploadMode::Development, nonce, session, authorized, &image,
+                    false, inhibit_held)
                .status == 202;
+}
+
+bool stream_probe_health() {
+    if (wait_stream_health_refresh(stream_heap_reserve_bytes, stream_largest_block_reserve_bytes))
+        return true;
+    log_upload_health("probe_stream", stream_heap_reserve_bytes,
+                      stream_largest_block_reserve_bytes);
+    return false;
 }
 
 const uint8_t* running_ulp_contract() { return active_ulp_contract(); }

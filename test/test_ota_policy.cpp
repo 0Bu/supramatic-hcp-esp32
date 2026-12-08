@@ -122,6 +122,65 @@ int main() {
     std::memcpy(image + 288, &development, sizeof(development));
     assert(check_prefix(image, sizeof(image), "0.2.20")); // No stable-to-dev channel downgrade.
     assert(!check_prefix(image, sizeof(image), "0.2.20-dev", UploadMode::DisconnectedBench));
+    {
+        // LAN-only previous-slot rollback allows returning to an older stable image only when
+        // running is stable, mode is Development, and version + ELF SHA match RollbackTarget.
+        std::array<uint8_t, sizeof(image)> prev_stable{};
+        std::memcpy(prev_stable.data(), image, sizeof(image));
+        std::memcpy(prev_stable.data() + 0x30, "0.2.20", sizeof("0.2.20"));
+        Descriptor prev_desc{};
+        std::memcpy(prev_desc.identity.channel, stable_channel, sizeof(stable_channel));
+        std::memcpy(prev_stable.data() + 288, &prev_desc, sizeof(prev_desc));
+        uint8_t prev_elf[32]{};
+        std::memset(prev_elf, 0x77, sizeof(prev_elf));
+        std::memcpy(prev_stable.data() + 0xb0, prev_elf, sizeof(prev_elf));
+        const RollbackTarget target{"0.2.20", prev_elf};
+#ifdef SUPRAMATIC_HCP_ULP
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::Development, selected, &target));
+        prev_stable[384 + 32] ^= 1;
+        assert(!check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                             UploadMode::Development, selected, &target));
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::Development, selected, nullptr));
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::DisconnectedBench, selected, &target));
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21-dev",
+                            UploadMode::Development, selected, &target));
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.20",
+                            UploadMode::Development, selected, &target));
+        const RollbackTarget wrong_version{"0.2.19", prev_elf};
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::Development, selected, &wrong_version));
+        uint8_t wrong_elf[32]{};
+        std::memset(wrong_elf, 0x78, sizeof(wrong_elf));
+        const RollbackTarget bad_elf{"0.2.20", wrong_elf};
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::Development, selected, &bad_elf));
+        prev_stable[384 + 32] ^= 1;
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::Development, selected, &target));
+#else
+        assert(!check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                             UploadMode::Development, &target));
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::Development, nullptr));
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::DisconnectedBench, &target));
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21-dev",
+                            UploadMode::Development, &target));
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.20",
+                            UploadMode::Development, &target));
+        const RollbackTarget wrong_version{"0.2.19", prev_elf};
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::Development, &wrong_version));
+        uint8_t wrong_elf[32]{};
+        std::memset(wrong_elf, 0x78, sizeof(wrong_elf));
+        const RollbackTarget bad_elf{"0.2.20", wrong_elf};
+        assert(check_prefix(prev_stable.data(), prev_stable.size(), "0.2.21",
+                            UploadMode::Development, &bad_elf));
+#endif
+    }
     Health            health{1000, true, true, false, false, 180000, 131072, 8000};
     GarageObservation bus{};
     bus.responder_ready  = true;

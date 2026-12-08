@@ -98,7 +98,10 @@ uint64_t               log_baseline{};
 size_t                 fake_free_internal = 128000, fake_largest_internal = 64000;
 size_t                 fake_recovered_free = 128000, fake_recovered_largest = 64000;
 unsigned               heap_query_count{}, fake_dip_at_query{}, fake_heap_recover_at_query{};
-esp_ota_img_states_t   boot_state = ESP_OTA_IMG_VALID;
+esp_ota_img_states_t   boot_state = ESP_OTA_IMG_VALID, inactive_state = ESP_OTA_IMG_NEW;
+bool                   inactive_state_override{}, custom_inactive_desc{};
+esp_err_t              inactive_state_err = ESP_OK, inactive_desc_err = ESP_OK;
+esp_app_desc_t         inactive_desc{};
 esp_partition_t        part0{0x380000, 0x80000, "ota_0"}, part1{0x380000, 0x400000, "ota_1"};
 const esp_partition_t* running = &part0;
 const esp_partition_t* selected_boot{};
@@ -150,6 +153,9 @@ bool supramatic::hcp_pause_valid() { return pause_held; }
 void supramatic::release_update_inhibit() {
     barrier_held = false;
     pause_held   = false;
+#ifdef SUPRAMATIC_HCP_ULP
+    observation.transport.ulp.inhibited = false;
+#endif
 }
 void supramatic::inhibit_door_commands() { door_inhibited = true; }
 namespace supramatic::diagnostics {
@@ -168,7 +174,8 @@ const esp_partition_t* esp_ota_get_boot_partition() {
 }
 esp_err_t esp_ota_get_state_partition(const esp_partition_t* slot, esp_ota_img_states_t* out) {
     if (slot != running) {
-        *out = ESP_OTA_IMG_NEW;
+        *out = inactive_state;
+        if (inactive_state_override) return inactive_state_err;
         return selected_boot == slot ? ESP_OK : ESP_FAIL;
     }
     *out = boot_state;
@@ -224,7 +231,11 @@ esp_err_t esp_ota_set_boot_partition(const esp_partition_t* p) {
     selected_boot = p;
     return select_then_error ? ESP_FAIL : ESP_OK;
 }
-esp_err_t esp_ota_get_partition_description(const esp_partition_t*, esp_app_desc_t* out) {
+esp_err_t esp_ota_get_partition_description(const esp_partition_t* slot, esp_app_desc_t* out) {
+    if (slot != running && custom_inactive_desc) {
+        *out = inactive_desc;
+        return inactive_desc_err;
+    }
     std::memcpy(out->app_elf_sha256, body.data() + 0xb0, 32);
     return ESP_OK;
 }
@@ -409,6 +420,10 @@ void reset(bool preserve_ticket = false) {
     selected_boot     = nullptr;
     select_then_error = invalidate_fails = reset_after_confirmation = false;
     boot_state                                                      = ESP_OTA_IMG_VALID;
+    inactive_state                                                  = ESP_OTA_IMG_NEW;
+    inactive_state_override = custom_inactive_desc = false;
+    inactive_state_err = inactive_desc_err = ESP_OK;
+    inactive_desc                          = {};
     std::memcpy(description.version, "0.2.20-dev", 11);
     std::memset(description.app_elf_sha256, 0x11, 32);
     observation                  = {};

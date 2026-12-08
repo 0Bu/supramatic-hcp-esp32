@@ -19,13 +19,17 @@ Check `GET /ota/status` before building for a live device. It reports
 running firmware decides whether it can admit an update.
 
 [Build, sign and verify](BUILD.md) once. Use the exact signed bundle and the
-device's LAN origin. The first command validates the bundle and makes only
+device's LAN origin. The `--check` command validates the bundle and makes only
 read-only requests (`GET /session`, `POST /mcp` for `get_diagnostics`, and
-`GET /ota/status`). The second can restart the running image, qualify scratch
-flash and install the update.
+`GET /ota/status`). Use `--roundtrip` before pushing firmware changes to qualify
+and deploy the candidate, verify candidate diagnostics, ULP qualification, and
+`POST /ota/stable/check` (`X-OTA-Stream-Probe: 1`), and restore the baseline via
+`X-OTA-Rollback: previous-slot`. The default command performs a one-way
+qualification and update:
 
 ```sh
 python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/example --check
+python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/example --roundtrip
 python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/example
 ```
 
@@ -33,8 +37,18 @@ python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/example
 `Content-Type: application/octet-stream`. Send the token from `GET /session`
 in `X-Setup-Token`, the device's HTTP origin in `Origin`,
 `X-Confirm-OTA: UPDATE` and `X-OTA-Mode: development`. The version must be
-strictly newer and the profile and transport must match. Use the deployment
-client for ULP bundles. Stable firmware rejects development images.
+strictly newer and the profile and transport must match. One narrow exception
+applies exclusively to authenticated LAN `POST /ota` (`UploadMode::Development`,
+never Stable HTTPS OTA): sending `X-OTA-Rollback: previous-slot` admits a signed
+`stable` image whose version and `app_elf_sha256` exactly match the confirmed
+`stable` application still residing in the inactive OTA slot, while preserving
+all signature, channel, profile, ULP-contract, and ULP-proof checks. Use
+`--roundtrip` before pushing firmware changes to deploy the candidate, verify
+diagnostics, ULP qualification, and `POST /ota/stable/check` with
+`X-OTA-Stream-Probe: 1` (which exercises the HTTPS release stream headroom
+without writing flash), and restore the baseline image via `previous-slot`. Use
+the deployment client for ULP bundles. Stable firmware rejects development
+images.
 UART requires a fresh drive pause receipt.
 ULP requires current-lifetime restart and scratch-flash evidence, live bus
 continuity and a matching signed resident contract.

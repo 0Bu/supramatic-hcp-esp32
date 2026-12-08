@@ -7,7 +7,7 @@ description: >-
 
 # Local LAN OTA Deployment
 
-Use this workflow **only** when the user explicitly requests a local signed OTA build and deployment to a named `supramatic-hcp-esp32` board.
+Use this workflow when the user explicitly requests a local signed OTA build and deployment to a named `supramatic-hcp-esp32` board, or when executing the soft pre-push OTA round-trip before pushing firmware-relevant changes with an unchanged ULP kernel.
 
 ## Safety rules
 
@@ -26,6 +26,9 @@ Use this workflow **only** when the user explicitly requests a local signed OTA 
    `scripts/matter-docker.sh python3 scripts/verify-ota-artifact.py dist/ota/<unique-build>`
 5. Run the read-only preflight check against the device origin (for example `http://supramatic-hcp-esp32.local`):
    `python3 scripts/deploy-ota.py http://<host> dist/ota/<unique-build> --check`
-6. Deploy and verify probation confirmation + matching ELF SHA:
+6. For the standard pre-push round-trip (deploys candidate `baseline -> candidate`, verifies diagnostics/HCP health, plain `/ota/stable/check`, ULP qualification + `X-OTA-Stream-Probe: 1`, and restores baseline via `X-OTA-Rollback: previous-slot`; accepts optional `--baseline-bundle <dir>`):
+   `python3 scripts/deploy-ota.py http://<host> dist/ota/<unique-build> --roundtrip`
+   For a one-way deployment or manual baseline recovery (`--rollback-previous-slot`):
    `python3 scripts/deploy-ota.py http://<host> dist/ota/<unique-build>`
-7. Report the observed pre/post versions, active OTA slot, probation confirmation, and running ELF SHA. Disconnected OTA is not connected-drive acceptance.
+   `python3 scripts/deploy-ota.py http://<host> dist/ota/<baseline-build> --rollback-previous-slot`
+7. Report the observed pre/candidate/restored versions, OTA slots, probation confirmation, running ELF SHAs, and stream probe result (`stream_probe_ok`). Disconnected OTA is not connected-drive acceptance.
