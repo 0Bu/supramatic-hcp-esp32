@@ -393,18 +393,18 @@ void position_open_close_and_single_pass() {
     assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::OpenTarget);
     p.pulse(0x0110, base + 310'000);
 
-    // Door starts opening at ~20 pos200/s -> lead clamps to max_lead_200 (8).
+    // Door starts opening at ~20 pos200/s -> lead clamps to max_lead_200 (5).
     s = pos_snapshot(DoorState::Opening, 4, base + 510'000);
     assert(p.poll(s, base + 510'000, 7, true).kind == DoorTarget::Kind::None);
     assert(p.phase() == DoorTarget::Phase::TrackPosition);
-    for (uint8_t pos = 10; pos <= 54; pos += 4) {
+    for (uint8_t pos = 10; pos <= 58; pos += 4) {
         const auto now = base + 510'000 + static_cast<uint64_t>((pos - 6) / 4) * 200'000;
         s              = pos_snapshot(DoorState::Opening, pos, now);
         assert(p.poll(s, now, 7, true).kind == DoorTarget::Kind::None);
     }
-    // 58 + lead(8) >= 66 -> stop pulse is issued before 66.
-    const auto stop_t = base + 3'110'000;
-    s                 = pos_snapshot(DoorState::Opening, 58, stop_t);
+    // 61 + lead(5) >= 66 -> stop pulse is issued before 66, not earlier at 58.
+    const auto stop_t = base + 3'310'000;
+    s                 = pos_snapshot(DoorState::Opening, 61, stop_t);
     a                 = p.poll(s, stop_t, 7, true);
     assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
     assert(p.phase() == DoorTarget::Phase::StopAtTarget);
@@ -423,13 +423,14 @@ void position_open_close_and_single_pass() {
     s = pos_snapshot(DoorState::Closing, 196, close_t + 510'000);
     assert(p.poll(s, close_t + 510'000, 7, true).kind == DoorTarget::Kind::None);
     assert(p.phase() == DoorTarget::Phase::TrackPosition);
-    for (uint8_t pos = 190; pos >= 78; pos -= 4) {
+    for (uint8_t pos = 190; pos >= 74; pos -= 4) {
         const auto now = close_t + 510'000 + static_cast<uint64_t>((194 - pos) / 4) * 200'000;
         s              = pos_snapshot(DoorState::Closing, pos, now);
         assert(p.poll(s, now, 7, true).kind == DoorTarget::Kind::None);
     }
-    const auto close_stop_t = close_t + 510'000 + 29ULL * 200'000;
-    s                       = pos_snapshot(DoorState::Closing, 74, close_stop_t);
+    // 71 <= 66 + lead(5) -> stop pulse is issued before 66, not earlier at 74.
+    const auto close_stop_t = close_t + 510'000 + 31ULL * 200'000;
+    s                       = pos_snapshot(DoorState::Closing, 71, close_stop_t);
     a                       = p.poll(s, close_stop_t, 7, true);
     assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
     p.pulse(0x0140, close_stop_t + 20'000);
@@ -844,6 +845,58 @@ void position_fsm_edge_cases() {
         assert(p.poll(s, base + 2'250'000, 7, true).command == DoorCommand::CloseTarget);
     }
 }
+void position_zero_coast_settles() {
+    // Reproduces fast travel stopping with zero overrun toward target_200 = 30 (15 %).
+    DoorTarget p;
+    auto       s = pos_snapshot(DoorState::Stopped, 6, base);
+    p.request_position(30, false, base, base + 2'000'000, 1, 7);
+    s = pos_snapshot(DoorState::Stopped, 6, base + 300'000);
+    assert(p.poll(s, base + 300'000, 7, true).command == DoorCommand::OpenTarget);
+    p.pulse(0x0110, base + 310'000);
+    for (uint8_t pos = 10; pos <= 22; pos += 4) {
+        const auto now = base + 510'000 + static_cast<uint64_t>((pos - 10) / 4) * 200'000;
+        s              = pos_snapshot(DoorState::Opening, pos, now);
+        assert(p.poll(s, now, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.phase() == DoorTarget::Phase::TrackPosition);
+    }
+    const auto open_stop_t = base + 1'260'000;
+    s                      = pos_snapshot(DoorState::Opening, 25, open_stop_t);
+    auto a                 = p.poll(s, open_stop_t, 7, true);
+    assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
+    p.pulse(0x0140, open_stop_t + 20'000);
+    s = pos_snapshot(DoorState::Stopped, 25, open_stop_t + 200'000);
+    a = p.poll(s, open_stop_t + 200'000, 7, true);
+    assert(a.kind == DoorTarget::Kind::Settled && !p.status().pending &&
+           p.reason() == DoorTarget::Reason::None);
+    assert(p.poll(s, open_stop_t + 400'000, 7, true).kind == DoorTarget::Kind::None);
+
+    // Symmetric zero-coast stop while closing from 80 toward target_200 = 30.
+    const auto close_t = open_stop_t + 1'500'000;
+    s                  = pos_snapshot(DoorState::Stopped, 80, close_t);
+    p.request_position(30, false, close_t, close_t + 2'000'000, 2, 7);
+    s = pos_snapshot(DoorState::Stopped, 80, close_t + 300'000);
+    assert(p.poll(s, close_t + 300'000, 7, true).command == DoorCommand::CloseTarget);
+    p.pulse(0x0120, close_t + 310'000);
+    for (uint8_t pos = 76; pos >= 40; pos -= 4) {
+        const auto now = close_t + 510'000 + static_cast<uint64_t>((76 - pos) / 4) * 200'000;
+        s              = pos_snapshot(DoorState::Closing, pos, now);
+        assert(p.poll(s, now, 7, true).kind == DoorTarget::Kind::None);
+        assert(p.phase() == DoorTarget::Phase::TrackPosition);
+    }
+    // 36 stays TrackPosition because 36 > 30 + max_lead_200 (5); 35 triggers Stop.
+    const auto pre_stop_t = close_t + 510'000 + 10ULL * 200'000;
+    s                     = pos_snapshot(DoorState::Closing, 36, pre_stop_t);
+    assert(p.poll(s, pre_stop_t, 7, true).kind == DoorTarget::Kind::None);
+    const auto close_stop_t = pre_stop_t + 50'000;
+    s                       = pos_snapshot(DoorState::Closing, 35, close_stop_t);
+    a                       = p.poll(s, close_stop_t, 7, true);
+    assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
+    p.pulse(0x0140, close_stop_t + 20'000);
+    s = pos_snapshot(DoorState::Stopped, 35, close_stop_t + 200'000);
+    a = p.poll(s, close_stop_t + 200'000, 7, true);
+    assert(a.kind == DoorTarget::Kind::Settled && !p.status().pending &&
+           p.reason() == DoorTarget::Reason::None);
+}
 } // namespace
 int main() {
     command_receipt();
@@ -860,6 +913,7 @@ int main() {
     position_retarget_while_moving();
     position_faults_and_receipt();
     position_fsm_edge_cases();
+    position_zero_coast_settles();
     std::puts("Door target: confirmed stop, latest goal, fixed settling, bounded expiry, no retry "
               "and fault barriers passed");
 }

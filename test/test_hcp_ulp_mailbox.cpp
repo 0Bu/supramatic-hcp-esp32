@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ulp/mailbox.hpp"
+#include "ulp/resident_view.hpp"
 #include "ulp/restart.hpp"
 #include "ulp/owner.hpp"
 #include "ulp/calibration.hpp"
@@ -496,6 +497,93 @@ int main() {
         assert(poll(f.responder, 2310000).reg2 == 0);
         feedback(f.responder, 0, 0x1000, 3300000);
         assert(poll(f.responder, 3300000).reg2 == (opening ? 0x0120 : 0x0110));
+    }
+    for (const uint32_t rate : {100000U, 136000U, 136001U, 200000U}) {
+        const auto     ratio   = ulp::tick_ratio(rate);
+        const uint64_t lp_now  = 1000000ULL;
+        const uint64_t lp_tick = ulp::us_to_ticks(lp_now, rate);
+        for (const uint32_t skew : {1U, 8U, 50U}) {
+            const uint64_t hp_tick = lp_tick + skew;
+            // Repro 1: unbuffered 100 ms lease exceeds the ULP upper bound by `skew` ticks
+            // and permanently consumes unread intents while latching inhibited=1.
+            hcp::ContinuousResponder r;
+            ulp::State               report{};
+            ulp::Control             control{};
+            report.control_epoch      = 1;
+            control.epoch             = 1;
+            control.inhibit           = 0;
+            control.lease_until_ticks = hp_tick + ulp::us_to_ticks(ulp::lease_us, rate);
+            control.intents[0]        = {1, static_cast<uint32_t>(DoorCommand::OpenTarget),
+                                         ulp::hp_intent_expires_ticks(hp_tick, GarageCommands::lifetime_us,
+                                                                      GarageCommands::lifetime_us, rate)};
+            feedback(r, 0x4000, 0, lp_now);
+            assert(!ulp::consume(control, report, r, lp_tick, lp_now, rate, ratio));
+            assert(report.inhibited == 1 && report.consumed[0] == 1);
+            assert(poll(r, lp_now).reg2 == 0);
+
+            // Repro 2: even with a valid lease, unbuffered full-lifetime intent deadlines
+            // exceed the ULP slot cap under cross-core skew and get silently discarded.
+            for (unsigned slot = 0; slot < ulp::slots; ++slot) {
+                hcp::ContinuousResponder rs;
+                ulp::State               rep{};
+                ulp::Control             ctrl{};
+                rep.control_epoch      = 1;
+                ctrl.epoch             = 1;
+                ctrl.inhibit           = 0;
+                ctrl.lease_until_ticks = ulp::hp_lease_until_ticks(hp_tick, rate);
+                const uint64_t life =
+                    slot == 2 ? GarageCommands::light_lifetime_us : GarageCommands::lifetime_us;
+                const DoorCommand cmd =
+                    slot == 0 ? DoorCommand::OpenTarget
+                              : (slot == 1 ? DoorCommand::Stop : DoorCommand::LightOn);
+                ctrl.intents[slot] = {1, static_cast<uint32_t>(cmd),
+                                      hp_tick + ulp::us_to_ticks(life, rate)};
+                feedback(rs, slot == 1 ? 0x0100 : 0x4000, 0, lp_now);
+                assert(ulp::consume(ctrl, rep, rs, lp_tick, lp_now, rate, ratio));
+                assert(!rep.inhibited && rep.consumed[slot] == 1);
+                assert(poll(rs, lp_now).reg2 == 0);
+            }
+        }
+        // Fix verification: HP helpers preserve margin across skews for motion, stop, and lamp.
+        for (const uint32_t skew : {0U, 1U, 8U, 100U, 400U}) {
+            const uint64_t hp_tick = lp_tick + skew;
+            for (unsigned slot = 0; slot < ulp::slots; ++slot) {
+                hcp::ContinuousResponder rs;
+                ulp::State               rep{};
+                ulp::Control             ctrl{};
+                rep.control_epoch      = 1;
+                ctrl.epoch             = 1;
+                ctrl.inhibit           = 0;
+                ctrl.lease_until_ticks = ulp::hp_lease_until_ticks(hp_tick, rate);
+                const uint64_t life =
+                    slot == 2 ? GarageCommands::light_lifetime_us : GarageCommands::lifetime_us;
+                const DoorCommand cmd =
+                    slot == 0 ? DoorCommand::OpenTarget
+                              : (slot == 1 ? DoorCommand::Stop : DoorCommand::LightOn);
+                ctrl.intents[slot] = {1, static_cast<uint32_t>(cmd),
+                                      ulp::hp_intent_expires_ticks(hp_tick, life, life, rate)};
+                feedback(rs, slot == 1 ? 0x0100 : 0x4000, 0, lp_now);
+                assert(ulp::consume(ctrl, rep, rs, lp_tick, lp_now, rate, ratio));
+                assert(!rep.inhibited && rep.consumed[slot] == 1);
+                const auto action = poll(rs, lp_now);
+                if (slot == 0) assert(action.reg2 == 0x0110);
+                if (slot == 1) assert(action.reg2 == 0x0140);
+                if (slot == 2) assert(action.reg2 == 0x0800 && action.reg3 == 0x0200);
+            }
+        }
+        // HP lease still expires on time after hp_lease_us, and shorter deadlines stay exact.
+        hcp::ContinuousResponder r;
+        ulp::State               rep{};
+        ulp::Control             ctrl{};
+        rep.control_epoch      = 1;
+        ctrl.epoch             = 1;
+        ctrl.inhibit           = 0;
+        ctrl.lease_until_ticks = ulp::hp_lease_until_ticks(lp_tick, rate);
+        assert(!ulp::consume(ctrl, rep, r, lp_tick + ulp::us_to_ticks(ulp::hp_lease_us, rate),
+                             lp_now + ulp::hp_lease_us, rate, ratio));
+        assert(rep.inhibited == 1);
+        assert(ulp::hp_intent_expires_ticks(lp_tick, 1500000ULL, GarageCommands::lifetime_us,
+                                            rate) == lp_tick + ulp::us_to_ticks(1500000ULL, rate));
     }
     std::puts("ULP IPC: lease expiry, epoch retirement, priority stop, one-shot pulses and LP "
               "feedback admission passed");
