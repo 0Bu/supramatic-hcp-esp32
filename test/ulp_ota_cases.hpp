@@ -379,12 +379,23 @@ assert(bad_signature.closes == 1 && ends == 1 && selections == 0 && !barrier_hel
 prepare_stable();
 StableSource recovered_stable;
 fake_dip_at_query          = 5;
-fake_recovered_free        = 24000;
-fake_recovered_largest     = 12000;
+fake_recovered_free        = ota::validation_heap_reserve_bytes;
+fake_recovered_largest     = ota::validation_largest_block_bytes;
 fake_heap_recover_at_query = 7;
 assert(stable_transfer(recovered_stable, signed_offer()));
 assert(recovered_stable.closes == 1 && ends == 1 && !ota::transfer_active());
 assert(heap_query_count >= 9);
+// Low internal heap at reboot_at aborts boot selection before touching otadata.
+fake_free_internal         = 24000;
+fake_largest_internal      = 12000;
+fake_dip_at_query          = 0;
+fake_heap_recover_at_query = 0;
+clock_ms += 1600;
+refresh_ulp();
+ota::poll();
+assert(selections == 0 && restarts == 0 && !ota::transfer_active() &&
+       ota::phase.load() == ota::Phase::Rejected &&
+       hcp_ulp_update_receipt.state == ulp::continuation::Failed);
 
 // stream_probe_health() enforces stream floors and refreshes stale heap snapshots boundedly.
 reset();

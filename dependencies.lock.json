@@ -24,8 +24,8 @@
     "espressif/json_parser": "d74b81729ad06ec11ff5eb5b1b0d7df1d00e6027fc11471f4b139c70dcf1b1e4"
   },
   "matter": {
-    "esp_matter_commit": "33b042e85360dd7a352167a6cba204f7087eba67",
-    "chip_commit": "efefc94fee39d8d1fbbc3c27b9d7fc9025095887",
+    "esp_matter_commit": "71d5d9b787f71e9c3795bcadd19dd0a506b51b2c",
+    "chip_commit": "75902a0c6f6b208d5db963a8082423465384c594",
     "managed": {
       "espressif/cjson": "1.7.19~2",
       "espressif/esp_delta_ota": "1.1.4",

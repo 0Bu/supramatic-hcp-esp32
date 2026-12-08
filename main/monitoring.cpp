@@ -42,9 +42,10 @@ StaticTask_t  supervisor_storage, io_storage;
 constexpr uint32_t supervisor_bytes = 4096, io_bytes = 5120;
 StackType_t        supervisor_stack[supervisor_bytes / sizeof(StackType_t)];
 StackType_t        io_stack[io_bytes / sizeof(StackType_t)];
-uint32_t           now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+uint64_t           uptime_ms() { return static_cast<uint64_t>(esp_timer_get_time()) / 1000; }
+uint32_t           now_ms() { return static_cast<uint32_t>(uptime_ms()); }
 void               ram(const char* text) {
-    if (syslog::configured()) diagnostics::ram_log.append(text, now_ms());
+    if (syslog::configured()) diagnostics::ram_log.append(text, uptime_ms());
 }
 bool save(const RestartLedger& next) {
     nvs_handle_t handle{};
@@ -90,9 +91,10 @@ void io_task(void*) {
                 const auto* app         = esp_app_get_description();
                 const auto  observation = read_hcp_observation();
                 const auto  precise     = static_cast<uint64_t>(esp_timer_get_time());
-                syslog::trace_hcp(observation, precise / 1000, app->version, app->app_elf_sha256,
+                const auto  precise_ms  = precise / 1000;
+                syslog::trace_hcp(observation, precise_ms, app->version, app->app_elf_sha256,
                                   precise);
-                syslog::poll(online.load(), now);
+                syslog::poll(online.load(), precise_ms);
             }
         }
         was_quiesced      = quiesced;

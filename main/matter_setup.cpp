@@ -519,7 +519,7 @@ public:
         using chip::Protocols::InteractionModel::Status;
         const auto*    cluster = closure_dimension_cluster();
         const uint16_t step_val =
-            cluster ? cluster->GetStepValue() : matter_closure::dimension_resolution_100ths;
+            cluster ? cluster->GetStepValue() : matter_closure::dimension_step_value_100ths;
         if (direction != StepDirectionEnum::kIncrease && direction != StepDirectionEnum::kDecrease)
             return Status::ConstraintError;
         const bool increase = direction == StepDirectionEnum::kIncrease;
@@ -598,7 +598,7 @@ bool create_closure(esp_matter::node_t* node) {
         dim_cluster, chip::app::Clusters::ClosureDimension::Attributes::TranslationDirection::Id);
     if (!res_attr || !step_attr || !dir_attr) return cleanup();
     auto res_val  = esp_matter_uint16(matter_closure::dimension_resolution_100ths);
-    auto step_val = esp_matter_uint16(matter_closure::dimension_resolution_100ths);
+    auto step_val = esp_matter_uint16(matter_closure::dimension_step_value_100ths);
     auto dir_val  = esp_matter_enum8(chip::to_underlying(
         chip::app::Clusters::ClosureDimension::TranslationDirectionEnum::kDownward));
     auto set_attr = [](esp_matter::attribute_t* attr, esp_matter_attr_val_t* val) {
@@ -831,6 +831,20 @@ void complete_initial_fabric_sync(intptr_t context) {
     }
     initial_fabric_state_known.store(true);
 }
+bool has_station_ip(esp_netif_t* netif) {
+    if (!netif || !esp_netif_is_netif_up(netif)) return false;
+    esp_netif_ip_info_t ip{};
+    if (esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0) return true;
+#if CONFIG_LWIP_IPV6
+    auto non_zero_ip6 = [](const esp_ip6_addr_t& addr) {
+        return (addr.addr[0] | addr.addr[1] | addr.addr[2] | addr.addr[3]) != 0;
+    };
+    esp_ip6_addr_t ip6{};
+    if (esp_netif_get_ip6_global(netif, &ip6) == ESP_OK && non_zero_ip6(ip6)) return true;
+    if (esp_netif_get_ip6_linklocal(netif, &ip6) == ESP_OK && non_zero_ip6(ip6)) return true;
+#endif
+    return false;
+}
 void network_diagnostics() {
     static char     previous[80]{};
     static uint64_t next_report{}, next_probe{};
@@ -1044,12 +1058,10 @@ bool repair_network(bool dhcp_only) {
 bool take_credentials(setup::Credentials& output) {
     if (!running.load() || fault || handoff_recovery_reboot.load() || !credentials_dirty.load())
         return false;
-    wifi_ap_record_t    ap{};
-    wifi_config_t       wifi{};
-    auto*               netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    esp_netif_ip_info_t ip{};
-    if (!netif || esp_netif_get_ip_info(netif, &ip) != ESP_OK || ip.ip.addr == 0 ||
-        esp_wifi_sta_get_ap_info(&ap) != ESP_OK ||
+    wifi_ap_record_t ap{};
+    wifi_config_t    wifi{};
+    auto*            netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (!has_station_ip(netif) || esp_wifi_sta_get_ap_info(&ap) != ESP_OK ||
         esp_wifi_get_config(WIFI_IF_STA, &wifi) != ESP_OK)
         return false;
     setup::Credentials next{};

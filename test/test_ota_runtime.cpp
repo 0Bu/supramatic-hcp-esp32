@@ -14,10 +14,14 @@
 #include <vector>
 using namespace supramatic;
 namespace {
-bool supervision_ok = true;
-}
+bool     supervision_ok = true;
+unsigned owner_beats{};
+} // namespace
 namespace supramatic::monitoring {
 bool probation_ready() { return supervision_ok; }
+void beat(Service service, bool) {
+    if (service == Service::Owner) ++owner_beats;
+}
 } // namespace supramatic::monitoring
 #ifdef SUPRAMATIC_HCP_ULP
 extern "C" {
@@ -221,6 +225,7 @@ esp_err_t esp_ota_set_boot_partition(const esp_partition_t* p) {
         ++boot_restores;
         return boot_fail ? ESP_FAIL : ESP_OK;
     }
+    assert(ota::transfer_active());
     ++selections;
     if (boot_fail) return ESP_FAIL;
     selected_boot = p;
@@ -1030,12 +1035,56 @@ int main() {
     headers["X-OTA-Mode"]      = "development";
     fake_free_internal         = 128000;
     fake_largest_internal      = 64000;
+    fake_recovered_free        = 24000; // below 24 KiB (24576 B) validation floor
+    fake_recovered_largest     = 12000; // below 12 KiB (12288 B) validation floor
+    fake_heap_recover_at_query = 5;
+    assert(upload() == ESP_FAIL && http_status == 503 && begins == 1 && ends == 0 && aborts == 1 &&
+           selections == 0 && !ota::transfer_active());
+    assert(response.find("Insufficient internal heap for signature verification") !=
+           std::string::npos);
+
+    reset();
+    headers["X-OTA-Mode"]      = "development";
+    fake_free_internal         = 128000;
+    fake_largest_internal      = 64000;
     fake_dip_at_query          = 5; // dips at first validation samples (queries 5..6)
-    fake_recovered_free        = 24000;
-    fake_recovered_largest     = 12000;
-    fake_heap_recover_at_query = 7; // recovers to exact validation floor for 2 consecutive samples
+    fake_recovered_free        = ota::validation_heap_reserve_bytes;
+    fake_recovered_largest     = ota::validation_largest_block_bytes;
+    fake_heap_recover_at_query = 7; // recovers to exact 24 KiB / 12 KiB validation floor
     assert(upload() == ESP_OK && http_status == 202 && ends == 1 && !ota::transfer_active());
     assert(heap_query_count >= 9);
+
+    // Second RSA-3072 verification inside esp_ota_set_boot_partition() must also enforce
+    // quiesced 24 KiB / 12 KiB headroom and refresh Service::Owner across the wait: sustained low
+    // heap cancels cleanly without selecting.
+    owner_beats                = 0;
+    fake_free_internal         = 24000;
+    fake_largest_internal      = 12000;
+    fake_dip_at_query          = 0;
+    fake_heap_recover_at_query = 0;
+    clock_ms += 1600;
+    ota::poll();
+    assert(selections == 0 && restarts == 0 && !ota::transfer_active() &&
+           ota::phase.load() == ota::Phase::Rejected && !barrier_held && owner_beats == 20);
+
+    // Transient heap dip at reboot_at recovers under quiesce and commits boot selection.
+    reset();
+    owner_beats           = 0;
+    headers["X-OTA-Mode"] = "development";
+    assert(upload() == ESP_OK && http_status == 202 && ends == 1 && !ota::transfer_active());
+    const auto queries_before_boot = heap_query_count;
+    fake_free_internal             = 128000;
+    fake_largest_internal          = 64000;
+    fake_dip_at_query              = queries_before_boot + 2; // dips after before_boot_select trace
+    fake_recovered_free            = ota::validation_heap_reserve_bytes;
+    fake_recovered_largest         = ota::validation_largest_block_bytes;
+    fake_heap_recover_at_query     = queries_before_boot + 4; // recovers for 2 consecutive samples
+    clock_ms += 1600;
+    try {
+        ota::poll();
+        assert(false);
+    } catch (const Restart&) {}
+    assert(selections == 1 && restarts == 1 && !ota::transfer_active() && owner_beats >= 5);
     std::puts("OTA production adapter: auth/mode/header/identity gates, management exclusion, "
               "partial/time-out/bus/write/signature/commit failures, exact streaming, scheduled "
               "reboot, RTC-bound probation, confirmation and rollback passed");

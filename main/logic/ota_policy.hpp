@@ -209,8 +209,8 @@ inline constexpr uint32_t stream_heap_reserve_bytes          = 96000;
 inline constexpr uint32_t largest_block_reserve_bytes        = 64000;
 inline constexpr uint32_t stream_largest_block_reserve_bytes = 64000;
 #endif
-inline constexpr uint32_t validation_heap_reserve_bytes  = 24000;
-inline constexpr uint32_t validation_largest_block_bytes = 12000;
+inline constexpr uint32_t validation_heap_reserve_bytes  = 24U * 1024U; // 24 KiB
+inline constexpr uint32_t validation_largest_block_bytes = 12U * 1024U; // 12 KiB
 inline constexpr unsigned validation_stable_samples      = 2;
 inline constexpr uint32_t http_min_largest_block_bytes   = 6144;
 inline constexpr uint32_t ota_quiesce_max_cycles         = 3600;

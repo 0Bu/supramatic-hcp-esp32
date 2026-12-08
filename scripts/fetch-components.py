@@ -33,6 +33,13 @@ def pins():
         }[component["name"]]
         if component["url"] != f'https://codeload.github.com/{expected}/tar.gz/{component["commit"]}':
             raise ValueError("unexpected source URL")
+    matter = data.get("matter")
+    if (not isinstance(matter, dict)
+            or not isinstance(matter.get("esp_matter_commit"), str)
+            or not isinstance(matter.get("chip_commit"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", matter["esp_matter_commit"])
+            or not re.fullmatch(r"[0-9a-f]{40}", matter["chip_commit"])):
+        raise ValueError("invalid Matter/CHIP source commit")
     return data["components"]
 
 

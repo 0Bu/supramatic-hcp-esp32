@@ -187,6 +187,24 @@ void trace_ota_memory(const char* stage) {
                        static_cast<unsigned>(op_min_free.load(std::memory_order_relaxed)),
                        static_cast<unsigned>(op_min_largest.load(std::memory_order_relaxed)));
 }
+template <typename Guard>
+bool wait_for_verification_headroom(Guard&& guard, unsigned max_attempts) {
+    unsigned streak = 0;
+    for (unsigned attempt = 0;; ++attempt) {
+        if (!guard()) return false;
+        constexpr unsigned caps       = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        const auto         free_bytes = static_cast<uint32_t>(heap_caps_get_free_size(caps));
+        const auto         largest = static_cast<uint32_t>(heap_caps_get_largest_free_block(caps));
+        update_op_min(op_min_free, free_bytes);
+        update_op_min(op_min_largest, largest);
+        streak =
+            headroom_streak_next(streak, validation_stable_samples, free_bytes, largest,
+                                 validation_heap_reserve_bytes, validation_largest_block_bytes);
+        if (streak >= validation_stable_samples) return true;
+        if (attempt + 1 >= max_attempts) return false;
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+}
 bool same_slot(const esp_partition_t* a, const esp_partition_t* b);
 void rollback(int32_t cause = ESP_OK) {
 #ifdef SUPRAMATIC_HCP_ULP
@@ -488,6 +506,127 @@ bool recovery_inhibits_motion() {
 #endif
     return phase.load() == Phase::Fault;
 }
+#ifdef SUPRAMATIC_HCP_ULP
+[[gnu::noinline]] static void poll_ulp_restart() {
+    const auto  o     = read_hcp_observation();
+    const auto& r     = hcp_ulp_retained.restart;
+    const auto  count = o.counters.crc_errors;
+    if (ulp::restart_valid(r, esp_app_get_description()->app_elf_sha256) &&
+        ulp::watermark_matches(hcp_ulp_ota_watermarks.restart, r.cookie, r.nonce, count) &&
+        ulp::restart_ready(o, static_cast<uint64_t>(esp_timer_get_time()), count) &&
+        o.transport.ulp.inhibited && o.transport.ulp.cookie == r.cookie)
+        esp_restart();
+    // A lost receipt cancels this single request; there is no automatic retry.
+    ulp_restart_at.store(0);
+    hcp_ulp_retained.restart = {};
+    release_update_inhibit();
+    end_management();
+    note("ULP restart cancelled: continuity receipt lost");
+}
+#endif
+[[gnu::noinline]] static bool poll_probation() {
+    const auto current_health = health_copy();
+    const auto bus            = read_hcp_observation();
+    const auto now_us         = static_cast<uint64_t>(esp_timer_get_time());
+    const auto now            = now_us / 1000;
+    uint32_t   issues         = health_issues(current_health, bus, now_us);
+    if (!monitoring::probation_ready()) issues |= SupervisionReserve;
+    if (!approved_boot) issues |= TicketInvalid;
+#ifdef SUPRAMATIC_HCP_ULP
+    const auto continuity = ulp_update::probation_continuity(bus, now_us);
+    if (continuity == ulp_update::ProbationContinuity::Held) {
+        ulp_first_status_seen = true;
+    } else if (!ulp_first_status_seen && approved_boot && now >= probation.started_ms &&
+               now - probation.started_ms < ulp_first_status_timeout_ms &&
+               continuity == ulp_update::ProbationContinuity::AwaitingFirstStatus) {
+        issues |= HcpProtocol;
+    } else {
+        issues |= UlpContinuity;
+        ulp_update::failed();
+    }
+#endif
+    if (require_protocol && !protocol_watch.observe(bus, now_us)) issues |= HcpProtocol;
+    if (legacy_bench_boot && !bench_quiet(bus)) issues |= BusContact;
+    const auto     decision = probation.step(now, (issues & ~LargestBlockReserve) == 0,
+                                             (issues & LargestBlockReserve) == 0);
+    const uint32_t streak =
+        probation.tracking ? static_cast<uint32_t>(now - probation.healthy_since) : 0;
+    portENTER_CRITICAL(&mux);
+    if (issues && !current_attempt.issues) ++current_attempt.interruptions;
+    current_attempt.issues = issues;
+    if (issues) current_attempt.last_issues = issues;
+    current_attempt.uptime_ms          = static_cast<uint32_t>(now);
+    current_attempt.healthy_ms         = streak;
+    current_attempt.longest_healthy_ms = std::max(current_attempt.longest_healthy_ms, streak);
+    current_attempt.free_internal      = current_health.free_internal;
+    current_attempt.largest_internal   = current_health.largest_internal;
+    current_attempt.minimum_free =
+        std::min(current_attempt.minimum_free, current_health.free_internal);
+    current_attempt.minimum_largest =
+        std::min(current_attempt.minimum_largest, current_health.largest_internal);
+    current_attempt.owner_stack = current_health.owner_stack;
+    current_attempt.hcp_stack   = bus.stack_free_bytes;
+    retain_attempt();
+    portEXIT_CRITICAL(&mux);
+    if (now >= next_health_log) {
+        next_health_log = now + 1000;
+        diagnostics::print("OTA_HEALTH uptime_ms=%u issues=0x%04x last=0x%04x healthy_ms=%u "
+                           "free=%u largest=%u owner_stack=%u hcp_stack=%u\n",
+                           static_cast<unsigned>(now), static_cast<unsigned>(issues),
+                           static_cast<unsigned>(current_attempt.last_issues),
+                           static_cast<unsigned>(streak),
+                           static_cast<unsigned>(current_health.free_internal),
+                           static_cast<unsigned>(current_health.largest_internal),
+                           static_cast<unsigned>(current_health.owner_stack),
+                           static_cast<unsigned>(bus.stack_free_bytes));
+    }
+    if (decision == Probation::Decision::Rollback) {
+        rollback();
+        return false;
+    }
+    if (decision == Probation::Decision::Confirm) {
+#ifdef SUPRAMATIC_HCP_ULP
+        if (!ulp_update::prepare_confirmation()) {
+            rollback();
+            return false;
+        }
+#endif
+        const auto*          running      = esp_ota_get_running_partition();
+        const auto           confirmation = same_slot(running, esp_ota_get_boot_partition())
+                                                ? esp_ota_mark_app_valid_cancel_rollback()
+                                                : ESP_FAIL;
+        esp_ota_img_states_t state{};
+        if (confirmation != ESP_OK || esp_ota_get_state_partition(running, &state) != ESP_OK ||
+            state != ESP_OTA_IMG_VALID) {
+            rollback(confirmation);
+            return false;
+        }
+#ifdef SUPRAMATIC_HCP_ULP
+        if (!ulp_update::held() || !ulp_update::confirmed()) {
+            rollback();
+            return false;
+        }
+#endif
+        pending.store(false);
+        if (guard_timer) {
+            esp_timer_stop(guard_timer);
+            esp_timer_delete(guard_timer);
+            guard_timer = nullptr;
+        }
+        portENTER_CRITICAL(&mux);
+        current_attempt.stage = 2;
+        retain_attempt();
+        portEXIT_CRITICAL(&mux);
+#ifdef SUPRAMATIC_HCP_ULP
+        release_update_inhibit();
+#endif
+        boot_ok.store(true);
+        phase.store(Phase::Confirmed);
+        note("signed image confirmed");
+        diagnostics::print("OTA probation=confirmed mode=development\n");
+    }
+    return true;
+}
 void poll() {
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
     ulp_migration::poll_management();
@@ -499,132 +638,34 @@ void poll() {
         end_management();
     }
     const auto restart_at = ulp_restart_at.load();
-    if (restart_at && now_ms() >= restart_at) {
-        const auto  o     = read_hcp_observation();
-        const auto& r     = hcp_ulp_retained.restart;
-        const auto  count = o.counters.crc_errors;
-        if (ulp::restart_valid(r, esp_app_get_description()->app_elf_sha256) &&
-            ulp::watermark_matches(hcp_ulp_ota_watermarks.restart, r.cookie, r.nonce, count) &&
-            ulp::restart_ready(o, static_cast<uint64_t>(esp_timer_get_time()), count) &&
-            o.transport.ulp.inhibited && o.transport.ulp.cookie == r.cookie)
-            esp_restart();
-        // A lost receipt cancels this single request; there is no automatic retry.
-        ulp_restart_at.store(0);
-        hcp_ulp_retained.restart = {};
-        release_update_inhibit();
-        end_management();
-        note("ULP restart cancelled: continuity receipt lost");
-    }
+    if (restart_at && now_ms() >= restart_at) poll_ulp_restart();
 #endif
-    if (pending.load()) {
-        const auto current_health = health_copy();
-        const auto bus            = read_hcp_observation();
-        const auto now_us         = static_cast<uint64_t>(esp_timer_get_time());
-        const auto now            = now_us / 1000;
-        uint32_t   issues         = health_issues(current_health, bus, now_us);
-        if (!monitoring::probation_ready()) issues |= SupervisionReserve;
-        if (!approved_boot) issues |= TicketInvalid;
-#ifdef SUPRAMATIC_HCP_ULP
-        const auto continuity = ulp_update::probation_continuity(bus, now_us);
-        if (continuity == ulp_update::ProbationContinuity::Held) {
-            ulp_first_status_seen = true;
-        } else if (!ulp_first_status_seen && approved_boot && now >= probation.started_ms &&
-                   now - probation.started_ms < ulp_first_status_timeout_ms &&
-                   continuity == ulp_update::ProbationContinuity::AwaitingFirstStatus) {
-            issues |= HcpProtocol;
-        } else {
-            issues |= UlpContinuity;
-            ulp_update::failed();
-        }
-#endif
-        if (require_protocol && !protocol_watch.observe(bus, now_us)) issues |= HcpProtocol;
-        if (legacy_bench_boot && !bench_quiet(bus)) issues |= BusContact;
-        const auto     decision = probation.step(now, (issues & ~LargestBlockReserve) == 0,
-                                                 (issues & LargestBlockReserve) == 0);
-        const uint32_t streak =
-            probation.tracking ? static_cast<uint32_t>(now - probation.healthy_since) : 0;
-        portENTER_CRITICAL(&mux);
-        if (issues && !current_attempt.issues) ++current_attempt.interruptions;
-        current_attempt.issues = issues;
-        if (issues) current_attempt.last_issues = issues;
-        current_attempt.uptime_ms          = static_cast<uint32_t>(now);
-        current_attempt.healthy_ms         = streak;
-        current_attempt.longest_healthy_ms = std::max(current_attempt.longest_healthy_ms, streak);
-        current_attempt.free_internal      = current_health.free_internal;
-        current_attempt.largest_internal   = current_health.largest_internal;
-        current_attempt.minimum_free =
-            std::min(current_attempt.minimum_free, current_health.free_internal);
-        current_attempt.minimum_largest =
-            std::min(current_attempt.minimum_largest, current_health.largest_internal);
-        current_attempt.owner_stack = current_health.owner_stack;
-        current_attempt.hcp_stack   = bus.stack_free_bytes;
-        retain_attempt();
-        portEXIT_CRITICAL(&mux);
-        if (now >= next_health_log) {
-            next_health_log = now + 1000;
-            diagnostics::print("OTA_HEALTH uptime_ms=%u issues=0x%04x last=0x%04x healthy_ms=%u "
-                               "free=%u largest=%u owner_stack=%u hcp_stack=%u\n",
-                               static_cast<unsigned>(now), static_cast<unsigned>(issues),
-                               static_cast<unsigned>(current_attempt.last_issues),
-                               static_cast<unsigned>(streak),
-                               static_cast<unsigned>(current_health.free_internal),
-                               static_cast<unsigned>(current_health.largest_internal),
-                               static_cast<unsigned>(current_health.owner_stack),
-                               static_cast<unsigned>(bus.stack_free_bytes));
-        }
-        if (decision == Probation::Decision::Rollback) {
-            rollback();
-            return;
-        }
-        if (decision == Probation::Decision::Confirm) {
-#ifdef SUPRAMATIC_HCP_ULP
-            if (!ulp_update::prepare_confirmation()) {
-                rollback();
-                return;
-            }
-#endif
-            const auto*          running      = esp_ota_get_running_partition();
-            const auto           confirmation = same_slot(running, esp_ota_get_boot_partition())
-                                                    ? esp_ota_mark_app_valid_cancel_rollback()
-                                                    : ESP_FAIL;
-            esp_ota_img_states_t state{};
-            if (confirmation != ESP_OK || esp_ota_get_state_partition(running, &state) != ESP_OK ||
-                state != ESP_OTA_IMG_VALID) {
-                rollback(confirmation);
-                return;
-            }
-#ifdef SUPRAMATIC_HCP_ULP
-            if (!ulp_update::held() || !ulp_update::confirmed()) {
-                rollback();
-                return;
-            }
-#endif
-            pending.store(false);
-            if (guard_timer) {
-                esp_timer_stop(guard_timer);
-                esp_timer_delete(guard_timer);
-                guard_timer = nullptr;
-            }
-            portENTER_CRITICAL(&mux);
-            current_attempt.stage = 2;
-            retain_attempt();
-            portEXIT_CRITICAL(&mux);
-#ifdef SUPRAMATIC_HCP_ULP
-            release_update_inhibit();
-#endif
-            boot_ok.store(true);
-            phase.store(Phase::Confirmed);
-            note("signed image confirmed");
-            diagnostics::print("OTA probation=confirmed mode=development\n");
-        }
-    }
+    if (pending.load() && !poll_probation()) return;
     const auto at = reboot_at.load();
     if (at && now_ms() >= at) {
         reboot_at.store(0);
-        bool commit = update_guard_held();
+        const TransferQuiesceGuard quiesce;
+        bool                       guard_ok = update_guard_held();
+        bool                       headroom = false;
+        if (guard_ok) {
+            // esp_ota_set_boot_partition() re-runs ESP-IDF image and RSA-3072 verification.
+            // Re-enter OTA quiesce, require two consecutive headroom samples before selecting the
+            // boot slot, and keep Service::Owner fresh across the wait so Owner never nears its
+            // 5 s supervision limit during flash/RSA verification.
+            trace_ota_memory("before_boot_select");
+            headroom = wait_for_verification_headroom(
+                [&] {
+                    monitoring::beat(monitoring::Service::Owner, false);
+                    guard_ok = update_guard_held();
+                    return guard_ok;
+                },
+                20);
+        }
+        bool commit = guard_ok && headroom;
 #ifdef SUPRAMATIC_HCP_ULP
         if (commit) commit = ulp_update::selected();
 #endif
+        if (commit) monitoring::beat(monitoring::Service::Owner, false);
         if (commit && esp_ota_set_boot_partition(staged_partition) == ESP_OK &&
             same_slot(staged_partition, esp_ota_get_boot_partition()) && update_guard_held())
             esp_restart();
@@ -657,7 +698,9 @@ void poll() {
             return;
         }
         phase.store(Phase::Rejected);
-        note("HCP pause lost; restart cancelled");
+        note(!guard_ok   ? "HCP pause lost; restart cancelled"
+             : !headroom ? "Insufficient internal heap for boot selection"
+                         : "HCP pause lost; restart cancelled");
         release_update_inhibit();
         activity.store(0);
     }
@@ -1293,21 +1336,15 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
     if (offer && !st.allowed()) return reject(st.receive_error, 409);
 
     trace_ota_memory("before_verify");
-    unsigned verify_streak = 0;
-    for (unsigned attempt = 0;; ++attempt) {
-        if (!st.allowed()) return reject(st.receive_error);
-        constexpr unsigned caps       = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-        const auto         free_bytes = static_cast<uint32_t>(heap_caps_get_free_size(caps));
-        const auto         largest = static_cast<uint32_t>(heap_caps_get_largest_free_block(caps));
-        update_op_min(op_min_free, free_bytes);
-        update_op_min(op_min_largest, largest);
-        verify_streak =
-            headroom_streak_next(verify_streak, validation_stable_samples, free_bytes, largest,
-                                 validation_heap_reserve_bytes, validation_largest_block_bytes);
-        if (verify_streak >= validation_stable_samples) break;
-        if (attempt >= 19)
-            return reject("Insufficient internal heap for signature verification", 503);
-        vTaskDelay(pdMS_TO_TICKS(250));
+    bool verify_allowed = true;
+    if (!wait_for_verification_headroom(
+            [&] {
+                verify_allowed = st.allowed();
+                return verify_allowed;
+            },
+            20)) {
+        if (!verify_allowed) return reject(st.receive_error);
+        return reject("Insufficient internal heap for signature verification", 503);
     }
 
     // IDF validates image structure and the RSA-PSS signature against the running signed app.

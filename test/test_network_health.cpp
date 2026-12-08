@@ -15,8 +15,10 @@ esp_netif_t             interface;
 bool                    available{}, up{}, new_fail{}, start_fail{};
 bool                    delete_fail{};
 esp_netif_ip_info_t     ip{};
+bool                    ip6_global_ok{};
+esp_ip6_addr_t          ip6_global{};
 esp_netif_dhcp_status_t dhcp = ESP_NETIF_DHCP_STOPPED;
-unsigned                dhcp_calls{}, ap_calls{}, creates{};
+unsigned                dhcp_calls{}, ap_calls{}, creates{}, ip6_global_calls{};
 size_t                  free_heap = 64000, largest = 32000;
 uint64_t                now{};
 Control                 control;
@@ -63,6 +65,13 @@ bool esp_netif_is_netif_up(esp_netif_t* n) {
 esp_err_t esp_netif_get_ip_info(esp_netif_t* n, esp_netif_ip_info_t* out) {
     assert(n == &interface);
     *out = ip;
+    return ESP_OK;
+}
+esp_err_t esp_netif_get_ip6_global(esp_netif_t* n, esp_ip6_addr_t* out) {
+    assert(n == &interface);
+    ++ip6_global_calls;
+    if (!ip6_global_ok) return ESP_FAIL;
+    *out = ip6_global;
     return ESP_OK;
 }
 esp_err_t esp_netif_dhcpc_get_status(esp_netif_t*, esp_netif_dhcp_status_t* out) {
@@ -154,7 +163,9 @@ int main() {
     control.leases                      = 1;
     ip.ip.addr                          = 0x0200000a;
     ip.gw.addr                          = 0x0100000a;
+    const auto ip6_before_v4_lease      = ip6_global_calls;
     no_action(tick());
+    assert(ip6_global_calls == ip6_before_v4_lease);
     next_probe();
     no_action(finish(false));
     next_probe();
@@ -241,6 +252,29 @@ int main() {
     stopped.callbacks.on_ping_success(stopped.handle, stopped.callbacks.cb_args);
     stopped.callbacks.on_ping_end(stopped.handle, stopped.callbacks.cb_args);
     assert(!snapshot().gateway_verified);
-    std::puts("Network health: DHCP stalls, gateway baseline/change, silent/blind distinction, "
-              "cancellation, stale callbacks and bounded allocation failure passed");
+
+    // IPv6-only network (global/ULA IPv6 without DHCPv4): LeaseWatch must not tear down the
+    // station every 60 s, while removing global IPv6 restores normal DHCPv4 timeout recovery.
+    control.lease               = false;
+    ip                          = {};
+    dhcp                        = ESP_NETIF_DHCP_STARTED;
+    up                          = true;
+    control.association         = 2;
+    ip6_global_ok               = true;
+    ip6_global.addr[0]          = 0x20010db8U;
+    const auto probes_before_v6 = creates;
+    const auto ip6_before_v6    = ip6_global_calls;
+    advance(120);
+    assert(creates == probes_before_v6 && !snapshot().lease);
+    assert(ip6_global_calls > ip6_before_v6);
+    ip6_global_ok = false;
+    ip6_global    = {};
+    no_action(tick());
+    advance(59);
+    recovery = tick();
+    assert(recovery.action == Action::Reassociate && recovery.reason == Reason::LeaseTimeout);
+
+    std::puts("Network health: DHCP stalls, IPv6-only link retention, gateway baseline/change, "
+              "silent/blind distinction, cancellation, stale callbacks and bounded allocation "
+              "failure passed");
 }

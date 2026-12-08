@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
+#include <tuple>
 
 namespace {
 
@@ -130,6 +131,39 @@ void test_errors_obstruction_and_commands() {
     const auto faulted_state            = map_state(faulted, now, false, false);
     assert(!faulted_state.ready_to_move && faulted_state.main_state == MainState::Error);
     assert(faulted_state.position == Position::PartiallyOpened);
+
+    // Moving during a drive-initiated fault return (or obstruction) must report MainState::Moving
+    // so CHIP's ClosureControlCluster::HandleStop invokes HandleStopCommand instead of no-oping,
+    // while MoveTo / SetTarget / Step stay blocked so a fault reversal cannot be overridden.
+    for (const auto moving_state : {DoorState::Opening, DoorState::Closing, DoorState::MovingToHalf,
+                                    DoorState::MovingToVent}) {
+        auto fault_moving                        = fresh_observation(moving_state, now);
+        fault_moving.garage.actuator_error_valid = true;
+        fault_moving.garage.actuator_error       = true;
+        fault_moving.garage.position_valid       = true;
+        fault_moving.garage.position_200         = 100;
+        fault_moving.garage.last_position_us     = now;
+        const auto mapped                        = map_state(fault_moving, now, false, false);
+        assert(mapped.main_state == MainState::Moving && !mapped.ready_to_move);
+        assert(evaluate_stop(fault_moving, now, false, false) == CommandAction::AcceptStop);
+        assert(evaluate_move_to(true, 0, false, false, fault_moving, now, false, false) ==
+               CommandAction::RejectInvalidInState);
+        assert(evaluate_move_to(true, 1, false, false, fault_moving, now, false, false) ==
+               CommandAction::RejectInvalidInState);
+        assert(evaluate_set_target(true, 10000, false, false, fault_moving, now, false, false)
+                   .action == CommandAction::RejectInvalidInState);
+        assert(evaluate_step(true, 1, dimension_step_value_100ths, false, fault_moving, now, false,
+                             false)
+                   .action == CommandAction::RejectInvalidInState);
+    }
+
+    // A pending recovery goal with the error bit set reports WaitingForMotion so Stop cancels it.
+    auto fault_pending                    = faulted;
+    fault_pending.door_control.pending    = true;
+    fault_pending.door_control.open       = true;
+    fault_pending.door_control.expires_us = now + 500'000;
+    const auto fault_waiting              = map_state(fault_pending, now, false, false);
+    assert(fault_waiting.main_state == MainState::WaitingForMotion && !fault_waiting.ready_to_move);
 }
 
 void test_dimension_mapping_and_commands() {
@@ -253,9 +287,44 @@ void test_dimension_mapping_and_commands() {
            CommandAction::RejectInvalidInState);
     assert(evaluate_step(false, 1, 50, false, obstructed, now, false, false).action ==
            CommandAction::AcceptPosition);
+
+    // Single advertised StepValue moves from rest exceed DoorTarget::deadband_200 at 50% and
+    // from both endpoints so a single step triggers actual door motion.
+    for (const auto& [start_state, start_pos, increase, expected_cmd] : {
+             std::tuple{DoorState::Stopped, uint8_t{100}, true, DoorCommand::CloseTarget},
+             std::tuple{DoorState::Stopped, uint8_t{100}, false, DoorCommand::OpenTarget},
+             std::tuple{DoorState::Closed, uint8_t{0}, false, DoorCommand::OpenTarget},
+             std::tuple{DoorState::Open, uint8_t{200}, true, DoorCommand::CloseTarget},
+         }) {
+        auto obs                        = fresh_observation(start_state, now);
+        obs.garage.position_valid       = true;
+        obs.garage.position_200         = start_pos;
+        obs.garage.last_position_us     = now;
+        obs.garage.actuator_error_valid = true;
+        obs.garage.last_error_us        = now;
+        const auto res =
+            evaluate_step(increase, 1, dimension_step_value_100ths, false, obs, now, false, false);
+        assert(res.action == CommandAction::AcceptPosition);
+        DoorTarget planner;
+        planner.request_position(res.target_200, false, now, now + GarageCommands::lifetime_us, 1,
+                                 7);
+        obs.garage.last_bus_us = obs.garage.last_state_us = obs.garage.last_position_us =
+            obs.garage.last_error_us                      = now + DoorTarget::debounce_us;
+        const auto action = planner.poll(obs.garage, now + DoorTarget::debounce_us, 7, true);
+        assert(action.kind == DoorTarget::Kind::Send && action.command == expected_cmd);
+    }
 }
 
 static_assert(matter_closure::endpoint_snap_200 == supramatic::DoorTarget::endpoint_snap_200);
+static_assert(matter_closure::dimension_step_value_100ths %
+                  matter_closure::dimension_resolution_100ths ==
+              0);
+static_assert(matter_closure::dimension_step_value_100ths /
+                  matter_closure::dimension_resolution_100ths >
+              supramatic::DoorTarget::deadband_200);
+static_assert(matter_closure::dimension_step_value_100ths /
+                  matter_closure::dimension_resolution_100ths >
+              supramatic::DoorTarget::endpoint_snap_200);
 
 } // namespace
 

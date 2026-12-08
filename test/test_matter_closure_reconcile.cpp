@@ -8,8 +8,10 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using CHIP_ERROR                   = int;
@@ -206,8 +208,8 @@ class ClosureDimensionCluster {
 public:
     DataModel::Nullable<GenericDimensionStateStruct> current_state;
     DataModel::Nullable<GenericDimensionStateStruct> target_state;
-    uint16_t                                         step_value{50};
-    unsigned                                         target_writes{};
+    uint16_t step_value{supramatic::matter_closure::dimension_step_value_100ths};
+    unsigned target_writes{};
 
     uint16_t   GetStepValue() const { return step_value; }
     CHIP_ERROR SetCurrentState(const DataModel::Nullable<GenericDimensionStateStruct>& v) {
@@ -273,6 +275,10 @@ supramatic::GarageObservation                                  current_obs{};
 bool                                                           ota_is_busy{};
 bool                                                           accept_commands = true;
 uint32_t                                                       next_revision{};
+unsigned                                                       submitted_stops{};
+unsigned                                                       submitted_targets{};
+unsigned                                                       submitted_positions{};
+uint8_t                                                        last_position_target{};
 chip::app::Clusters::ClosureControl::ClosureControlCluster     fake_closure_cluster;
 chip::app::Clusters::ClosureDimension::ClosureDimensionCluster fake_dimension_cluster;
 esp_matter::endpoint_t                                         fake_closure_ep, fake_panel_ep;
@@ -289,18 +295,22 @@ bool busy() { return ota_is_busy; }
 } // namespace ota
 
 GarageObservation read_hcp_observation() { return current_obs; }
-bool              submit_door_command(DoorCommand, uint32_t* rev) {
+bool              submit_door_command(DoorCommand command, uint32_t* rev) {
     if (!accept_commands) return false;
+    if (command == DoorCommand::Stop) ++submitted_stops;
     if (rev) *rev = ++next_revision;
     return true;
 }
 bool submit_door_target(bool, uint32_t* rev) {
     if (!accept_commands) return false;
+    ++submitted_targets;
     if (rev) *rev = ++next_revision;
     return true;
 }
-bool submit_door_position(uint8_t, uint32_t* rev) {
+bool submit_door_position(uint8_t target_200, uint32_t* rev) {
     if (!accept_commands) return false;
+    ++submitted_positions;
+    last_position_target = target_200;
     if (rev) *rev = ++next_revision;
     return true;
 }
@@ -446,6 +456,54 @@ int main() {
     report_closure(0);
     assert(fake_closure_cluster.main_state_writes == main_writes_before);
     assert(fake_dimension_cluster.target_writes == dim_writes_before);
+
+    // 7. Drive-initiated fault return (actuator_error=true while Opening/Closing): report_closure
+    // publishes MainState::kMoving so CHIP's HandleStop invokes HandleStopCommand and submits a
+    // real Stop command instead of silently succeeding with 0 queued commands, while MoveTo /
+    // SetTarget / Step are rejected with InvalidInState so a safety reversal cannot be overridden.
+    // Once stopped with the error bit still set, MainState transitions to kError.
+    accept_commands = true;
+    set_obs(DoorState::Closing, 120);
+    current_obs.garage.actuator_error = true;
+    report_closure(0);
+    assert(fake_closure_cluster.main_state == MainStateEnum::kMoving);
+    const auto targets_before   = submitted_targets;
+    const auto positions_before = submitted_positions;
+    assert(fake_closure_cluster.HandleMoveTo(
+               closure_delegate, chip::MakeOptional(TargetPositionEnum::kMoveToFullyClosed), {},
+               {}) == Status::InvalidInState);
+    assert(fake_closure_cluster.HandleMoveTo(
+               closure_delegate, chip::MakeOptional(TargetPositionEnum::kMoveToFullyOpen), {},
+               {}) == Status::InvalidInState);
+    assert(fake_dimension_cluster.HandleSetTarget(closure_dimension_delegate,
+                                                  chip::MakeOptional(uint16_t{10000}), {},
+                                                  {}) == Status::InvalidInState);
+    assert(fake_dimension_cluster.HandleStep(closure_dimension_delegate,
+                                             StepDirectionEnum::kIncrease, 1,
+                                             {}) == Status::InvalidInState);
+    assert(submitted_targets == targets_before && submitted_positions == positions_before);
+    const auto stops_before = submitted_stops;
+    assert(fake_closure_cluster.HandleStop(closure_delegate) == Status::Success);
+    assert(submitted_stops == stops_before + 1);
+    // Still moving until drive acknowledges stop -> reconciles back to kMoving.
+    report_closure(0);
+    assert(fake_closure_cluster.main_state == MainStateEnum::kMoving);
+    // Once drive reports Stopped with fault still set -> reports kError.
+    set_obs(DoorState::Stopped, 108);
+    current_obs.garage.actuator_error = true;
+    report_closure(0);
+    assert(fake_closure_cluster.main_state == MainStateEnum::kError);
+
+    // 8. Single advertised Step(1) from 50% (pos_200=100) targets 90 (Increase) or 110 (Decrease),
+    // outside DoorTarget's +/-6 deadband.
+    set_obs(DoorState::Stopped, 100);
+    report_closure(0);
+    assert(fake_dimension_cluster.HandleStep(
+               closure_dimension_delegate, StepDirectionEnum::kIncrease, 1, {}) == Status::Success);
+    assert(last_position_target == 90);
+    assert(fake_dimension_cluster.HandleStep(
+               closure_dimension_delegate, StepDirectionEnum::kDecrease, 1, {}) == Status::Success);
+    assert(last_position_target == 110);
 
     std::puts("Matter closure reconciliation: ClosureControl and ClosureDimension no-op commands "
               "passed");

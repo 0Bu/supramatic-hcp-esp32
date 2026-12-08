@@ -18,7 +18,10 @@ The action gap is at least 500 ms. Motion intents expire after two seconds
 and lamp intents after three. They are consumed once.
 
 The HP planner combines rapid absolute targets. Reversal waits for Stop,
-fresh rest feedback and a one-second pause. Intermediate percentage targets
+fresh rest feedback and a one-second pause, and any observed end of travel
+starts the same one-second pause before a new direction pulse. An explicit
+Stop remains permitted during a drive-managed fault return. Intermediate
+percentage targets
 (via the Web UI drag gesture or Matter 1.5 `ClosureDimension` on EP 3) drive
 closed-loop against fresh `position_200` broadcasts and issue a single `0x0140`
 Stop with a small velocity-bounded braking lead without automatic reversal. The
@@ -28,7 +31,9 @@ intents before the owner acknowledges drain. OTA uses neutral replies through
 probation.
 
 HomeKit writes only open or closed targets. An opposite HomeKit write during
-travel or an outstanding start requests Stop only. The accessory restores
+travel or an outstanding start—or any HomeKit write during externally started
+half-open or vent travel—requests Stop only without queuing a follow-up target.
+The accessory restores
 the last confirmed travel target for the tile. A new write after the door
 stops may request either direction and uses the same pulse pacing.
 

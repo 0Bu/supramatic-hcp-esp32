@@ -149,12 +149,22 @@ int write(hap_write_data_t data[], int count, void*, void*) {
             const auto before      = value_mapper.update(observation, now);
             // HAP exposes only Open and Close. An opposite write during travel
             // (or while a start is pending) is the tile's Stop gesture.
-            const bool travelling = before.current.available &&
-                                    (before.current.value == 2 || before.current.value == 3);
-            const bool stop = travelling
-                                  ? item.val.i != before.current.value % 2
-                                  : before.target.available && before.target.value != item.val.i &&
-                                        value_mapper.goal_pending(observation.door_control, now);
+            // Externally started MovingToHalf/MovingToVent travel has no binary
+            // HAP CurrentDoorState, so any HomeKit write stops it without queuing
+            // a follow-up target.
+            const bool binary_travelling = before.current.available &&
+                                           (before.current.value == 2 || before.current.value == 3);
+            const bool preset_travelling =
+                bus_contact_fresh(observation, now) &&
+                state_fresh(observation.garage, now, homekit::feedback_max_age_us) &&
+                (observation.garage.state == DoorState::MovingToHalf ||
+                 observation.garage.state == DoorState::MovingToVent);
+            const bool stop =
+                binary_travelling
+                    ? item.val.i != before.current.value % 2
+                    : preset_travelling ||
+                          (before.target.available && before.target.value != item.val.i &&
+                           value_mapper.goal_pending(observation.door_control, now));
             uint32_t   revision{};
             const bool queued = !hap_backend::storage_fault.load() &&
                                 (stop ? submit_door_command(DoorCommand::Stop, &revision)

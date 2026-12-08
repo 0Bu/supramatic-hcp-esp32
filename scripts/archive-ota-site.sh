@@ -43,7 +43,7 @@ work=$(mktemp -d "$RUNNER_TEMP/ota-site-source.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 remote="https://github.com/$GITHUB_REPOSITORY.git"
 remote_git() {
-    git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
+    GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
 }
 if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
     remote_git fetch --quiet --unshallow --no-tags --no-recurse-submodules "$remote" refs/heads/main
@@ -73,11 +73,18 @@ release="$work/versions/$version"
 
 if [[ "$version" == "$current" ]]; then
     if [[ "$redeploy" == false ]]; then
-        # A retry or resume keeps the original signed bytes for the exact same revision.
+        # A retry or resume keeps the original signed bytes for the exact same revision
+        # (or a firmware-unchanged ancestor when resuming after a maintenance commit).
         archived_sha=$(jq -er '.git_commit' "$release/release.json")
         if [[ "$archived_sha" != "$GITHUB_SHA" ]]; then
-            echo "archive-ota-site: archived commit $archived_sha != $GITHUB_SHA" >&2
-            exit 1
+            if [[ "$resume" == false ]] || ! (
+                cd "$source" &&
+                python3 "$scripts/check-release-relevance.py" --verify-resume-commit \
+                    "$archived_sha" "$GITHUB_SHA" "$version"
+            ); then
+                echo "archive-ota-site: archived commit $archived_sha != $GITHUB_SHA" >&2
+                exit 1
+            fi
         fi
     fi
 else

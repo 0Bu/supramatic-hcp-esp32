@@ -23,6 +23,10 @@ static_assert(supramatic::ota::largest_block_reserve_bytes == 64000, "reserve re
 static_assert(supramatic::ota::stream_largest_block_reserve_bytes == 64000,
               "stream block reserve regression");
 #endif
+static_assert(supramatic::ota::validation_heap_reserve_bytes == 24576,
+              "validation heap floor must match documented 24 KiB");
+static_assert(supramatic::ota::validation_largest_block_bytes == 12288,
+              "validation block floor must match documented 12 KiB");
 int main() {
     TransferBudget transfer{1000, 1000};
     assert(!transfer.failure(10999));

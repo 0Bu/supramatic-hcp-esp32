@@ -74,6 +74,7 @@ Address address() {
         return {};
     return {info.ip.addr};
 }
+bool associated() { return station && esp_netif_is_netif_up(station); }
 bool connected() { return static_cast<uint32_t>(address()) != 0; }
 bool set_sleep(bool enabled) {
     return esp_wifi_set_ps(enabled ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE) == ESP_OK;

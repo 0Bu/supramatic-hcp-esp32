@@ -180,6 +180,14 @@ public:
         if (start_word_ && state_fresh(s, now, bus_max_age_us) && s.last_state_us > start_at_ &&
             (moving || s.state == (start_word_ == 0x0110 ? DoorState::Open : DoorState::Closed)))
             start_word_ = 0;
+        if (state_fresh(s, now, bus_max_age_us) && s.state != DoorState::Unknown) {
+            if (moving) {
+                observed_moving_ = true;
+            } else if (observed_moving_) {
+                observed_moving_ = false;
+                rest_seen_       = now;
+            }
+        }
         update_velocity(s, moving);
         if (!pending_) return {};
         if (!allowed) return finish(Kind::Cancel, Reason::Inhibited);
@@ -449,7 +457,7 @@ private:
         return {kind};
     }
     bool     pending_{}, open_{}, has_position_{}, fault_{}, force_stop_{}, stop_moving_{};
-    bool     pos_sample_valid_{};
+    bool     pos_sample_valid_{}, observed_moving_{};
     uint8_t  target_200_{}, last_pos_sample_{};
     uint32_t revision_{}, epoch_{}, vel_200_per_s_{};
     Phase    phase_{};

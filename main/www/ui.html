@@ -699,7 +699,10 @@ const doorStates=new Set(['closed','opening','open','closing','stopped','half_op
 const moving=door=>['opening','closing','moving_to_half','moving_to_vent'].includes(door.state);
 function freshBusFeedback(){
  const door=state?.door;
- return statusFresh()&&state.bus_seen&&Number.isFinite(door?.age_ms)&&door.age_ms>=0&&door.age_ms<=2000?door:null;
+ if(!statusFresh()||!state.bus_seen||!Number.isFinite(door?.age_ms)||door.age_ms<0||door.age_ms>2000)return null;
+ const elapsed=Math.max(0,performance.now()-statusAt);
+ const limit=door.age_ms>500?2001:6000;
+ return door.age_ms+elapsed<limit?door:null;
 }
 function freshDoor(){
  const door=freshBusFeedback();
@@ -710,8 +713,9 @@ function position(door){
  return door?.state==='closed'?0:door?.state==='open'?100:null;
 }
 function commandAllowed(door,command){
- if(!door||door.error)return false;
+ if(!door)return false;
  if(command==='stop')return moving(door);
+ if(door.error)return false;
  if(command==='open')return door.state!=='open'&&(door.state!=='opening'||Number.isFinite(door.target_position_200));
  if(command==='close')return door.state!=='closed'&&(door.state!=='closing'||Number.isFinite(door.target_position_200));
  if(command==='position')return position(door)!==null;
@@ -730,6 +734,7 @@ function rememberTravel(previous,door){
 function tapCommand(door){
  if(!door)return null;
  if(moving(door))return 'stop';
+ if(door.error)return null;
  if(door.state==='open')return 'close';
  if(door.state==='closed')return 'open';
  return lastTravel==='open'?'close':'open';
@@ -829,14 +834,14 @@ function receiptMessage(door){
 }
 function renderDoor(){
  const door=freshDoor();
- const blocked=busy||!token||!door||door.error;
+ const command=tapCommand(door);
+ const blocked=busy||!token||!door||!commandAllowed(door,command);
  const grabbable=!blocked&&grabAllowed(door);
- if(drag&&(blocked||position(door)===null)){
+ if(drag&&(blocked||(drag.canDrag&&!grabAllowed(door)))){
   cancelDrag();
   return;
  }
  attribute('doorArt','data-grabbable',grabbable?'':null);
- const command=door?.error?null:tapCommand(door);
  attribute('doorArt','aria-label',command==='stop'?t('stopDoor'):command==='close'?t('closeDoor'):
   command==='open'?t('openDoor'):t('garageDoor'));
  update('doorArt','disabled',blocked);
@@ -905,8 +910,9 @@ function moveDrag(event){
  }
 }
 art.addEventListener('pointerdown',event=>{
+ if(drag||art.disabled||!event.isPrimary||event.button!==0)return;
  const door=freshDoor();
- if(drag||art.disabled||!commandAllowed(door,tapCommand(door))||!event.isPrimary||event.button!==0)return;
+ if(!commandAllowed(door,tapCommand(door))){if(!busy)renderDoor();return;}
  const height=art.getBoundingClientRect().height;
  if(!height)return;
  art.setPointerCapture(event.pointerId);
@@ -1109,13 +1115,14 @@ function refresh(force=false){
  if(reading)return reading;
  reading=(async()=>{
   try{
+   const pollStarted=performance.now();
    const next=await api('/status');
    statusBackoff=0;
    if(typeof next.connected!=='boolean'||typeof next.storage_error!=='boolean'||
       !Number.isInteger(next.paired_controllers)||next.paired_controllers<0)throw new UiRequestError('invalidStatus');
    const previousDoor=freshDoor();
    if(typeof next.uptime_ms==='number'&&next.uptime_ms<state?.uptime_ms)doorReceiptWatch=null;
-   state=next;statusAt=performance.now();
+   state=next;statusAt=pollStarted;
    rememberTravel(previousDoor,freshDoor());
    observeLight(state.door);
    if(!state.hap_ready||state.storage_error){pair=null;token='';}
@@ -1682,7 +1689,9 @@ function cancelMotionWatch(){
 }
 function scheduleMotionRead(){
  const door=freshDoor();
- const active=!!door&&(moving(door)||Number.isFinite(door.target_position_200));
+ const aging=!!state?.bus_seen&&statusFresh()&&Number.isFinite(state?.door?.age_ms)&&
+  state.door.age_ms>500&&state.door.age_ms<=2000;
+ const active=(!!door&&(moving(door)||Number.isFinite(door.target_position_200)))||aging;
  const terminal=!!doorReceiptWatch&&doorReceiptWatch.receipt?.revision===doorReceiptWatch.revision&&
   ['target_observed','expired','rejected','unknown'].includes(doorReceiptWatch.receipt.state);
  const watching=!!doorReceiptWatch&&!terminal&&token===doorReceiptWatch.session&&performance.now()<doorReceiptWatch.waitUntil;
@@ -1694,7 +1703,7 @@ function sendDoor(command,guard=()=>true){
   const door=freshDoor();
   return commandAllowed(door,command)&&guard(door);
  };
- if(busy||!token||!allowed())return;
+ if(busy||!token||!allowed()){if(!busy)renderDoor();return;}
  doorReceiptWatch=null;
  return mutate('/motion',{command},allowed,response=>{
   const revision=response?.door_revision;
@@ -1746,8 +1755,9 @@ function sendLight(target){
  });
 }
 el('doorLight').addEventListener('click',()=>{
+ if(el('doorLight').disabled)return;
  const door=freshBusFeedback();
- if(el('doorLight').disabled||typeof door?.light!=='boolean')return;
+ if(typeof door?.light!=='boolean'){if(!busy)renderDoor();return;}
  lightDebounce??={target:!door.light,timer:null};
  clearTimeout(lightDebounce.timer);
  lightDebounce.timer=setTimeout(()=>{

@@ -196,13 +196,28 @@ def archived_release_asset_identities(repository, pages_head, metadata):
     }
 
 
-def pages_deployment_complete(repository, head):
+def is_commit_between(base, mid, head):
+    if not (COMMIT.fullmatch(base) and COMMIT.fullmatch(mid) and COMMIT.fullmatch(head)):
+        return False
+    return (
+        subprocess.run([*GIT, "cat-file", "-e", f"{mid}^{{commit}}"], timeout=30).returncode == 0
+        and subprocess.run([*GIT, "merge-base", "--is-ancestor", base, mid], timeout=30).returncode == 0
+        and subprocess.run([*GIT, "merge-base", "--is-ancestor", mid, head], timeout=30).returncode == 0
+    )
+
+
+def pages_deployment_complete(repository, head, archived_sha=None):
     deployments = github_api_json(repository, "deployments?environment=github-pages&per_page=10")
     if not isinstance(deployments, list) or not deployments:
         return False
     latest = deployments[0]
-    if not isinstance(latest, dict) or latest.get("sha") != head or type(latest.get("id")) is not int:
+    if not isinstance(latest, dict) or type(latest.get("id")) is not int:
         return False
+    sha = latest.get("sha")
+    accepted = {head} if not archived_sha else {head, archived_sha}
+    if sha not in accepted:
+        if not (archived_sha and isinstance(sha, str) and is_commit_between(archived_sha, sha, head)):
+            return False
     statuses = github_api_json(repository, f"deployments/{latest['id']}/statuses?per_page=10")
     if not isinstance(statuses, list) or not statuses:
         return False
@@ -214,16 +229,40 @@ def release_complete(repository, tag, head, expected_assets):
     return bool(publisher["release_is_complete"](repository, tag, head, expected_assets))
 
 
+def firmware_unchanged_ancestor(base, head, expected_version):
+    if not COMMIT.fullmatch(base) or not COMMIT.fullmatch(head):
+        return False
+    if (git_output("rev-parse", "--is-shallow-repository") != "false"
+            or git_output("rev-parse", "HEAD^{commit}") != head):
+        return False
+    if (subprocess.run([*GIT, "cat-file", "-e", f"{base}^{{commit}}"], timeout=30).returncode
+            or subprocess.run([*GIT, "merge-base", "--is-ancestor", base, head], timeout=30).returncode):
+        return False
+    if source_version(base) != expected_version or source_version(head) != expected_version:
+        return False
+    diff = subprocess.run(
+        [*GIT, "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--no-renames",
+         base, head, "--", *FIRMWARE_PATHS], timeout=30,
+    ).returncode
+    return diff == 0
+
+
 def resume_needed(repository, head, pages_head, archive):
     if archive is None or not pages_head:
         return False
-    if archive.get("git_commit") != head or source_version(head) != archive.get("version"):
+    archived_sha = archive.get("git_commit")
+    version = archive.get("version")
+    if not isinstance(archived_sha, str) or not isinstance(version, str):
         return False
-    version_key(archive["version"])
-    if not pages_deployment_complete(repository, head):
+    if source_version(head) != version:
+        return False
+    if archived_sha != head and not firmware_unchanged_ancestor(archived_sha, head, version):
+        return False
+    version_key(version)
+    if not pages_deployment_complete(repository, head, archived_sha):
         return True
     expected = archived_release_asset_identities(repository, pages_head, archive)
-    return not release_complete(repository, f"v{archive['version']}", head, expected)
+    return not release_complete(repository, f"v{version}", archived_sha, expected)
 
 
 def git_output(*args):
@@ -269,7 +308,26 @@ def main():
         default=None,
         help="Optional GITHUB_OUTPUT file to write eligible and resume flags",
     )
+    parser.add_argument(
+        "--verify-resume-commit",
+        nargs=3,
+        metavar=("ARCHIVED_SHA", "HEAD_SHA", "VERSION"),
+        default=None,
+        help="Verify that ARCHIVED_SHA is a firmware-unchanged ancestor of HEAD_SHA with VERSION",
+    )
     args = parser.parse_args()
+    if args.verify_resume_commit is not None:
+        archived_sha, head_sha, version = args.verify_resume_commit
+        try:
+            version_key(version)
+            if not firmware_unchanged_ancestor(archived_sha, head_sha, version):
+                sys.exit(
+                    f"Release relevance failed: archived commit {archived_sha} is not a "
+                    f"firmware-unchanged ancestor of {head_sha} for version {version}"
+                )
+        except (ValueError, subprocess.SubprocessError):
+            sys.exit("Release relevance failed: invalid resume commit verification inputs")
+        return
     try:
         repository = os.environ["GITHUB_REPOSITORY"]
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
