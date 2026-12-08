@@ -630,6 +630,7 @@ const PARTITION_MD5_MAGIC = 0xebeb;
 // its middle when a pause outlasted the stub's send timeout. The first few hundred bytes always arrived.
 const FLASH_READ_CHUNK_BYTES = 0x100;
 const OTA_SELECT_SECTOR_BYTES = 0x1000;
+const OTA_IMG_PENDING_VERIFY = 1;
 const OTA_IMG_INVALID = 3;
 const OTA_IMG_ABORTED = 4;
 const APP_HEAD_BYTES = 0x70; // image and first segment headers (0x20), esp_app_desc_t through project_name
@@ -667,8 +668,9 @@ export function otaSequenceCrc(sequence) {
   return ~crc >>> 0;
 }
 
-// Mirrors the bootloader: the valid otadata entry with the highest sequence selects
-// ota[(seq - 1) % count]; without one it boots factory, else ota_0.
+// Mirrors the rollback-enabled ESP-IDF bootloader (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y):
+// the bootable otadata entry with the highest sequence selects ota[(seq - 1) % count];
+// PENDING_VERIFY is aborted on the next boot, and without a bootable entry it boots factory, else ota_0.
 export function selectBootPartition(partitions, otadataEntries = []) {
   const apps = partitions.filter((partition) => partition.type === 0);
   const ota = apps.filter((partition) => partition.subtype >= 0x10 && partition.subtype < 0x20)
@@ -679,12 +681,67 @@ export function selectBootPartition(partitions, otadataEntries = []) {
     const view = littleEndian(entry);
     const candidate = view.getUint32(0, true);
     const state = view.getUint32(24, true);
-    if (candidate === 0xffffffff || state === OTA_IMG_INVALID || state === OTA_IMG_ABORTED ||
-        view.getUint32(28, true) !== otaSequenceCrc(candidate)) continue;
+    if (candidate === 0xffffffff || state === OTA_IMG_PENDING_VERIFY || state === OTA_IMG_INVALID ||
+        state === OTA_IMG_ABORTED || view.getUint32(28, true) !== otaSequenceCrc(candidate)) continue;
     if (sequence === undefined || candidate > sequence) sequence = candidate;
   }
   if (sequence !== undefined && ota.length) return ota[((sequence - 1) >>> 0) % ota.length];
   return apps.find((partition) => partition.subtype === 0) || ota[0];
+}
+
+const MD5_SHIFTS = new Uint8Array([
+  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+]);
+const MD5_K = Uint32Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0);
+
+// Synchronous RFC 1321 MD5 for esptool-js's post-write ESP_SPI_FLASH_MD5 verification
+// (Web Crypto has no MD5 and esptool-js invokes calculateMD5Hash synchronously).
+export function md5Hex(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new TypeError("md5Hex requires a Uint8Array.");
+  const len = bytes.length;
+  const paddedLen = ((len + 9 + 63) & ~63);
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, (len << 3) >>> 0, true);
+  view.setUint32(paddedLen - 4, (len >>> 29) >>> 0, true);
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+  const words = new Uint32Array(16);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) words[i] = view.getUint32(offset + i * 4, true);
+    let a = a0, b = b0, c = c0, d = d0;
+    for (let i = 0; i < 64; i++) {
+      let f, g;
+      if (i < 16) { f = (b & c) | ((~b) & d); g = i; }
+      else if (i < 32) { f = (d & b) | ((~d) & c); g = (5 * i + 1) & 15; }
+      else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
+      else { f = c ^ (b | (~d)); g = (7 * i) & 15; }
+      const sum = (a + f + MD5_K[i] + words[g]) >>> 0;
+      const s = MD5_SHIFTS[i];
+      a = d;
+      d = c;
+      c = b;
+      b = (b + (((sum << s) | (sum >>> (32 - s))) >>> 0)) >>> 0;
+    }
+    a0 = (a0 + a) >>> 0;
+    b0 = (b0 + b) >>> 0;
+    c0 = (c0 + c) >>> 0;
+    d0 = (d0 + d) >>> 0;
+  }
+  const out = new Uint8Array(16);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, a0, true);
+  outView.setUint32(4, b0, true);
+  outView.setUint32(8, c0, true);
+  outView.setUint32(12, d0, true);
+  return Array.from(out, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function parseAppDescription(bytes) {
@@ -867,6 +924,7 @@ export async function flashDevice({
     await loader.writeFlash({
       fileArray, flashSize: "keep", flashMode: "keep", flashFreq: "keep",
       eraseAll: false, compress: true,
+      calculateMD5Hash: md5Hex,
       reportProgress(fileIndex, written, total) {
         if (!operation.cancelled && operation.foreground) onState({
           stage: "writing", percentage: combinedProgress(fileArray, fileIndex, written, total), message: "Writing firmware"

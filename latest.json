@@ -1,5 +1,5 @@
 {
-  "version": "0.7.80",
-  "git_commit": "9e8fd4eb15b55ef6f500c2032e4dc5895f700692",
-  "ota_zip_sha256": "d445c1ef61c5005ebcc96300fa4d0c8ce8a5ffa0b08bc7fc03689f2ba65ca922"
+  "version": "0.7.81",
+  "git_commit": "57ddb3ae9e4f0d8f69bdfb0bab9ae7bc0c8377a4",
+  "ota_zip_sha256": "35c0ceaaacd9be4434b0b11398566dc0d58dbaa2fd01a5f809b8417e62d7381d"
 }
