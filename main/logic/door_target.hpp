@@ -7,14 +7,17 @@ namespace supramatic {
 // responsible for fresh feedback, expiry and one-shot matching-poll insertion.
 class DoorTarget {
 public:
-    static constexpr uint64_t debounce_us                = 300'000;
-    static constexpr uint64_t settle_us                  = 1'000'000;
-    static constexpr uint8_t  endpoint_snap_200          = 6; // 3 %
-    static constexpr uint8_t  deadband_200               = 6; // 3 %
-    static constexpr uint8_t  default_lead_200           = 4; // 2 %
-    static constexpr uint8_t  min_lead_200               = 2; // 1 %
-    static constexpr uint8_t  max_lead_200               = 8; // 4 %
-    static constexpr uint64_t lead_time_us               = 450'000;
+    static constexpr uint64_t debounce_us       = 300'000;
+    static constexpr uint64_t settle_us         = 1'000'000;
+    static constexpr uint8_t  endpoint_snap_200 = 6; // 3 %
+    static constexpr uint8_t  deadband_200      = 6; // 3 %
+    static constexpr uint8_t  default_lead_200  = 3; // 1.5 %
+    static constexpr uint8_t  min_lead_200      = 2; // 1 %
+    static constexpr uint8_t  max_lead_200      = 5; // 2.5 %
+    static constexpr uint64_t lead_time_us      = 250'000;
+    static_assert(min_lead_200 <= default_lead_200 && default_lead_200 <= max_lead_200 &&
+                      max_lead_200 <= deadband_200,
+                  "Stop lead must stay within deadband_200 so a zero-coast stop still settles");
     static constexpr uint64_t position_travel_timeout_us = 45'000'000;
     enum class Kind { None, Send, Cancel, Settled };
     enum class Phase {

@@ -105,7 +105,11 @@ struct NetworkName {
 NetworkName network_name;
 void        refresh_mdns(uint64_t now, bool connected, uint32_t ipv4) {
     if (!connected || !ipv4) {
-        if (network_name.delegated) (void)mdns_delegate_hostname_remove(DEVICE_MDNS_LABEL);
+        if (network_name.delegated) {
+            if (mdns_service_exists("_http", "_tcp", DEVICE_MDNS_LABEL))
+                (void)mdns_service_remove_for_host(nullptr, "_http", "_tcp", DEVICE_MDNS_LABEL);
+            (void)mdns_delegate_hostname_set_address(DEVICE_MDNS_LABEL, nullptr);
+        }
         network_name = {};
         return;
     }
@@ -121,9 +125,17 @@ void        refresh_mdns(uint64_t now, bool connected, uint32_t ipv4) {
     if (std::strcmp(label, DEVICE_MDNS_LABEL) == 0) {
         network_name.delegated = false; // The native profile already owns this primary name.
     } else if (!mdns_hostname_exists(DEVICE_MDNS_LABEL)) {
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+        // Never call mdns_delegate_hostname_add() while CHIP is running: espressif/mdns shares
+        // one binary action_sema with CHIP's mdns_hostname_set(). initialize_mdns() pre-registers
+        // DEVICE_MDNS_LABEL before matter_setup::start().
+        return;
+#else
         if (mdns_delegate_hostname_add(DEVICE_MDNS_LABEL, &address) != ESP_OK) return;
         network_name.delegated = true;
-    } else if (!network_name.registered || network_name.address != ipv4) {
+#endif
+    } else if (!network_name.registered || !network_name.delegated ||
+               network_name.address != ipv4) {
         if (mdns_delegate_hostname_set_address(DEVICE_MDNS_LABEL, &address) != ESP_OK) return;
         network_name.delegated = true;
     }
@@ -132,7 +144,7 @@ void        refresh_mdns(uint64_t now, bool connected, uint32_t ipv4) {
     std::strcpy(network_name.hostname, DEVICE_MDNS_NAME);
     if (!mdns_service_exists("_http", "_tcp", DEVICE_MDNS_LABEL))
         (void)mdns_service_add_for_host(nullptr, "_http", "_tcp", DEVICE_MDNS_LABEL, 80, nullptr,
-                                               0);
+                                        0);
 }
 struct View {
     supramatic::network::Snapshot network;

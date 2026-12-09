@@ -19,7 +19,16 @@ bool         initialize_mdns() {
     if (!matter_setup::shared_mdns_hostname(shared_hostname, sizeof(shared_hostname))) return false;
     hostname = shared_hostname;
 #endif
-    return mdns_init() == ESP_OK && mdns_hostname_set(hostname) == ESP_OK;
+    if (mdns_init() != ESP_OK || mdns_hostname_set(hostname) != ESP_OK) return false;
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+    // Pre-register the fixed UI delegate before CHIP starts. espressif/mdns 1.12.0 shares a single
+    // binary semaphore (action_sema) across mdns_hostname_set() and mdns_delegate_hostname_add();
+    // concurrent calls from CHIP and owner on IP_EVENT drop a wakeup and deadlock permanently.
+    if (std::strcmp(hostname, "supramatic-hcp-esp32") != 0 &&
+        mdns_delegate_hostname_add("supramatic-hcp-esp32", nullptr) != ESP_OK)
+        return false;
+#endif
+    return true;
 }
 bool set_mode(wifi_mode_t requested) {
     if (requested == WIFI_MODE_NULL) {

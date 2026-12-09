@@ -35,9 +35,12 @@ fi
 "${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$root/test/fakes" -I"$work" \
     "$root/test/test_provisioning_network.cpp" -o "$work/network"
 "$work/network"
-"${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$root/test/fakes" -I"$work" \
-    "$root/test/test_mdns_runtime.cpp" -o "$work/mdns"
-"$work/mdns"
+for enabled in 0 1; do
+    "${CXX:-c++}" "${flags[@]}" -DCONFIG_SUPRAMATIC_MATTER_SETUP="$enabled" \
+        -I"$root/main" -I"$root/test/fakes" -I"$work" \
+        "$root/test/test_mdns_runtime.cpp" -o "$work/mdns-$enabled"
+    "$work/mdns-$enabled"
+done
 "${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$work" \
     "$root/test/test_setup_http.cpp" -o "$work/setup-http"
 "$work/setup-http"

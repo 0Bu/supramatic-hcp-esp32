@@ -319,7 +319,7 @@ bool UlpHcpBus::reattach() {
 #endif
 void UlpHcpBus::publish_control(uint64_t now_us) {
     control_.sequence += 2U;
-    control_.lease_until_ticks = rtc_time_get() + ulp::us_to_ticks(ulp::lease_us, hz_);
+    control_.lease_until_ticks = ulp::hp_lease_until_ticks(rtc_time_get(), hz_);
     auto& target               = channel().control;
     target.sequence            = control_.sequence | 1U;
     __sync_synchronize();
@@ -507,7 +507,7 @@ bool UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires) {
     auto& intent = control_.intents[slot];
     if (++intent.generation == 0) ++intent.generation;
     intent.command       = static_cast<uint32_t>(command);
-    intent.expires_ticks = rtc_time_get() + ulp::us_to_ticks(expires - now, hz_);
+    intent.expires_ticks = ulp::hp_intent_expires_ticks(rtc_time_get(), expires - now, life, hz_);
     next_control_us_     = 0;
     return true;
 }

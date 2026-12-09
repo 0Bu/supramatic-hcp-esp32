@@ -80,6 +80,26 @@ bool read_resident_report(const Contract& c, const ResidentLayout& l, Read read,
     }
     return false;
 }
+// Keep HP control lease and intent lifetimes slightly below the LP caps so cross-core
+// RTC clock skew between LP frame stamping and HP publishing never drops valid intents.
+inline constexpr uint64_t hp_lease_us              = 90000;
+inline constexpr uint64_t hp_intent_skew_margin_us = 5000;
+static_assert(hp_lease_us > 10000 && hp_lease_us < lease_us);
+static_assert(hp_intent_skew_margin_us > 0 &&
+              hp_intent_skew_margin_us < GarageCommands::lifetime_us);
+
+inline uint64_t hp_lease_until_ticks(uint64_t now_ticks, uint32_t hz) noexcept {
+    return now_ticks + us_to_ticks(hp_lease_us, hz);
+}
+
+inline uint64_t hp_intent_expires_ticks(uint64_t now_ticks, uint64_t remaining_us,
+                                        uint64_t max_lifetime_us, uint32_t hz) noexcept {
+    const uint64_t cap =
+        max_lifetime_us > hp_intent_skew_margin_us ? max_lifetime_us - hp_intent_skew_margin_us : 1;
+    const uint64_t bounded = remaining_us < cap ? remaining_us : cap;
+    return now_ticks + us_to_ticks(bounded, hz);
+}
+
 // Physical factory reset and recovery reboots must confirm ULP intent retirement without
 // deadlocking when the ULP already faulted (timing/pin/stack faults latch inhibited=1) or
 // stopped reporting past its control lease. Live-bus OTA requires healthy drained(), while
