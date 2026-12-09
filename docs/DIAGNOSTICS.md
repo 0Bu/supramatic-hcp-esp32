@@ -20,8 +20,11 @@ status. Door and lamp controls expire when the combined age exceeds two seconds.
 A LAN door request returns `door_revision`. Its current `command_receipt`
 reports staged intent and observed fresh HCP feedback for that revision.
 The dashboard follows an open or close request for up to 50 seconds. When the
-drive reports the outcome, the dashboard shows it for eight seconds. Another
-controller may have caused the observed state.
+drive reports the outcome, the dashboard shows it for eight seconds. After
+a brief read failure or a switch back to the tab, it checks for the same
+receipt in the same device session. Returning to the tab requires a new
+status read. A new boot session also requires a new operator gesture.
+Another controller may have caused the observed state.
 
 `crash.build_match` assigns a stored crash to the running ELF when its full
 digest matches. Use `scripts/symbolize-crash.py` with the saved `get_diagnostics`

@@ -519,6 +519,8 @@ const translations={
  firmwareCurrent:["Firmware is up to date.", "Die Firmware ist aktuell."],
  firmwareOfferVersion:["Version {version}", "Version {version}"],
  firmwareInstall:["Install", "Installieren"],
+ firmwareRecheckInstall:["Check and install", "Prüfen und installieren"],
+ firmwareFeedbackExpired:["The drive status has expired. Check again to install.", "Der Antriebsstatus ist abgelaufen. Prüfe ihn vor der Installation erneut."],
  firmwareStationary:["Installation requires fresh feedback from a stationary door.", "Für die Installation braucht das Gerät eine aktuelle Rückmeldung vom stillstehenden Tor."],
  firmwareRestart:["Restarting and checking the HCP bus…", "Neustart und Prüfung des HCP-Busses …"],
  firmwareScratch:["Checking the flash test area…", "Der Flash-Testbereich wird geprüft …"],
@@ -614,7 +616,8 @@ let doorReceiptWatch=null, motionTimer=null, feedbackTimer=null, pendingPosition
 // The drive can report the endpoint up to 45 seconds after it first reports movement.
 const travelReceiptWindowMs=50000, receiptNoticeMs=8000;
 const terminalReceiptStates=new Set(['target_observed','expired','rejected','unknown']);
-let firmwareOffer=null, firmwareOfferExpires=0, firmwareAttempt=null, firmwareRunning=false;
+let firmwareOffer=null, firmwareOfferExpires=0, firmwareAttempt=null, firmwareRunning=false, firmwareFeedbackTimer=null;
+let firmwarePreflight=null;
 const el=id=>document.getElementById(id);
 function update(id,key,value){
  const element=el(id);
@@ -631,8 +634,10 @@ function renderNotice(){
  const host=firmware.open?firmware:settings.open?settings:document.body;
  const toast=el('statusToast');
  if(toast.parentElement!==host)host.append(toast);
- const offerBlocked=firmware.open&&firmwareOffer&&!firmwareInstallable(state);
- const panelStatus=offerBlocked?t('firmwareStationary'):syslogOpen()?syslogIssue:'';
+ const deadline=firmwareFeedbackDeadline(state,statusAt);
+ const offerBlocked=firmware.open&&firmwareOffer&&performance.now()>deadline;
+ const panelStatus=offerBlocked?t(Number.isFinite(deadline)?'firmwareFeedbackExpired':'firmwareStationary'):
+  syslogOpen()?syslogIssue:'';
  const dragStatus=drag?.moved&&drag.canDrag&&drag.targetPct!==null?fmtPct(drag.targetPct):'';
  const value=firmwareActivity||dragStatus||notice||panelStatus||connectionStatus||doorStatus;
  text('statusToast',value);
@@ -654,8 +659,7 @@ if(visualViewport){
  visualViewport.addEventListener('scroll',updateNoticeInset);
  updateNoticeInset();
 }
-async function api(path,options={},timeout=10000,expectedStatus){
- const controller=new AbortController();
+async function api(path,options={},timeout=10000,expectedStatus,controller=new AbortController()){
  let timer;
  const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{
   controller.abort();reject(new UiRequestError('timeout'));
@@ -837,7 +841,7 @@ function renderDoor(){
  const command=tapCommand(door);
  const blocked=busy||!token||!door||!commandAllowed(door,command);
  const grabbable=!blocked&&grabAllowed(door);
- if(drag&&(blocked||(drag.canDrag&&!grabAllowed(door)))){
+ if(drag&&(blocked||drag.session!==token||(drag.canDrag&&!grabAllowed(door)))){
   cancelDrag();
   return;
  }
@@ -916,7 +920,7 @@ art.addEventListener('pointerdown',event=>{
  const height=art.getBoundingClientRect().height;
  if(!height)return;
  art.setPointerCapture(event.pointerId);
- drag={pointer:event.pointerId,x:event.clientX,y:event.clientY,height,start:position(door),
+ drag={session:token,pointer:event.pointerId,x:event.clientX,y:event.clientY,height,start:position(door),
   state:door.state,canDrag:grabAllowed(door),moved:false,preview:null,targetPct:null};
 });
 art.addEventListener('pointermove',event=>{
@@ -1105,89 +1109,123 @@ function controls(){
   firmwareDialog.close();
   notify(t('firmwareOfferExpired'));
  }
- update('firmwareInstall','disabled',blocked||firmwareRunning||!firmwareOffer||!firmwareInstallable(state));
+ const deadline=firmwareFeedbackDeadline(state,statusAt);
+ const remaining=deadline-performance.now();
+ const recheck=!!firmwareOffer&&Number.isFinite(deadline)&&remaining<0;
+ text('firmwareInstall',t(recheck?'firmwareRecheckInstall':'firmwareInstall'));
+ update('firmwareInstall','disabled',blocked||firmwareRunning||!firmwareOffer||!Number.isFinite(deadline));
+ clearTimeout(firmwareFeedbackTimer);
+ if(!blocked&&!firmwareRunning&&firmwareOffer&&firmwareDialog.open&&remaining>=0)
+  firmwareFeedbackTimer=setTimeout(controls,Math.floor(remaining)+1);
  renderDoor();
 }
-let statusBackoff=0,syslogBackoff=0;
+let statusBackoff=0,syslogBackoff=0,visibilityGeneration=0,statusController=null,lastStatusSession='';
+function invalidateStatus(){
+ cancelLightWatch();cancelMotionWatch();clearTimeout(feedbackTimer);
+ state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
+ cancelDrag();render();
+}
 function refresh(force=false){
  if(busy||document.hidden)return Promise.resolve();
  if(!force&&statusBackoff>0){--statusBackoff;return Promise.resolve();}
  if(reading)return reading;
  clearTimeout(motionTimer);motionTimer=null;
+ const generation=visibilityGeneration, controller=new AbortController();
+ statusController=controller;
+ const current=()=>generation===visibilityGeneration;
+ const read=(path,options)=>api(path,options,10000,undefined,controller);
  reading=(async()=>{
   try{
-   const pollStarted=performance.now();
-   const next=await api('/status');
-   statusBackoff=0;
-   if(typeof next.connected!=='boolean'||typeof next.storage_error!=='boolean'||
-      !Number.isInteger(next.paired_controllers)||next.paired_controllers<0)throw new UiRequestError('invalidStatus');
+   // Keep the last verified status and receipt together while checking the next sample.
+   let next,nextToken,pollStarted;
+   for(let attempt=0;attempt<2;attempt++){
+    pollStarted=performance.now();
+    next=await read('/status');
+    if(!current())return;
+    statusBackoff=0;
+    if(typeof next.connected!=='boolean'||typeof next.storage_error!=='boolean'||
+       !Number.isInteger(next.paired_controllers)||next.paired_controllers<0)throw new UiRequestError('invalidStatus');
+    nextToken='';
+    if(!next.hap_ready||next.storage_error)break;
+    const session=await read('/session');
+    if(!current())return;
+    if(!/^[0-9a-f]{32}$/.test(session.token))throw new UiRequestError('sessionNotReady');
+    nextToken=session.token;
+    const changed=lastStatusSession!==nextToken;
+    lastStatusSession=nextToken;
+    if(!changed)break;
+    // At startup and after a reboot, bracket a fresh status read with the same boot token.
+    doorReceiptWatch=null;lightWatchRevision=0n;
+    if(attempt)throw new UiRequestError('sessionRecheck');
+    invalidateStatus();
+   }
    const previousDoor=freshDoor();
-   if(typeof next.uptime_ms==='number'&&next.uptime_ms<state?.uptime_ms)doorReceiptWatch=null;
+   if((typeof next.uptime_ms==='number'&&next.uptime_ms<state?.uptime_ms)||
+      (nextToken&&doorReceiptWatch&&doorReceiptWatch.session!==nextToken))doorReceiptWatch=null;
    state=next;statusAt=pollStarted;
+   if(!statusFresh())nextToken='';
+   if(!nextToken||token!==nextToken){pair=null;matterPair=null;}
+   token=nextToken;
+   if(doorReceiptWatch&&token===doorReceiptWatch.session)doorReceiptWatch.receipt=next.door?.command_receipt;
    scheduleFeedbackExpiry();
    rememberTravel(previousDoor,freshDoor());
    observeLight(state.door);
-   if(!state.hap_ready||state.storage_error){pair=null;token='';}
    if(state.paired_controllers>0)pair=null;
    if(state.matter!=='commissioning'||!state.matter_window_open)matterPair=null;
    render();
-   if(state.hap_ready&&!state.storage_error){
-    const session=await api('/session');
-    if(!/^[0-9a-f]{32}$/.test(session.token))throw new UiRequestError('sessionNotReady');
-    if(doorReceiptWatch&&doorReceiptWatch.session!==session.token)doorReceiptWatch=null;
+   if(nextToken){
     let nextPair=null,nextMatter=null;
-    if(state.paired_controllers===0){
+    if(next.paired_controllers===0){
      try{
-      const data=await api('/pairing',{headers:{'X-Setup-Token':session.token}});
+      const data=await read('/pairing',{headers:{'X-Setup-Token':nextToken}});
       if(data.paired!==0||!/^\d{3}-\d{2}-\d{3}$/.test(data.code)||typeof data.payload!=='string')
        throw new UiRequestError('invalidHomekitStatus');
       nextPair=data;
      }catch(error){if(error.status!==409)throw error;}
+     if(!current())return;
     }
-    if(state.matter==='commissioning'&&state.matter_window_open){
+    if(next.matter==='commissioning'&&next.matter_window_open){
      try{
-      const data=await api('/matter/pairing',{headers:{'X-Setup-Token':session.token}});
+      const data=await read('/matter/pairing',{headers:{'X-Setup-Token':nextToken}});
       if(typeof data.code==='string'&&typeof data.payload==='string')nextMatter=data;
      }catch{ /* Availability of Matter codes does not affect the other controls. */ }
+     if(!current())return;
     }
     if(statusFresh()&&!document.hidden){
-     pair=nextPair;matterPair=nextMatter;token=session.token;
-     // Wait for this poll's session before advancing the receipt from /status.
-     if(doorReceiptWatch?.session===session.token)doorReceiptWatch.receipt=next.door?.command_receipt;
+     pair=nextPair;matterPair=nextMatter;
      showPairing();showMatter();
     }
    }
    if(connectionStatus){connectionStatus='';renderNotice();}
   }catch(error){
+   if(!current())return;
    if(error.status===503)statusBackoff=3;
-   cancelLightWatch();
-   cancelMotionWatch();
-   doorReceiptWatch=null;
-   clearTimeout(feedbackTimer);
-   state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
    connectionStatus=errorMessage(error);
-   render();
+   invalidateStatus();
   }finally{
-   controls();
-   reading=null;
-   scheduleLightRead();
-   scheduleMotionRead();
+   if(current()){
+    controls();
+    reading=null;statusController=null;
+    scheduleLightRead();
+    scheduleMotionRead();
+   }
   }
  })();
  return reading;
 }
 async function mutate(path,fields,stillAllowed,onAccepted){
  if(busy||!token||!statusFresh())return false;
+ const session=token, generation=visibilityGeneration;
  busy=true;controls();notify('');
  let sent=false,accepted=false;
  try{
   if(reading)await reading;
-  if(!token||!statusFresh())throw new UiRequestError('sessionRecheck');
+  if(token!==session||generation!==visibilityGeneration||!statusFresh())throw new UiRequestError('sessionRecheck');
   if(document.hidden||!stillAllowed())throw new UiRequestError('statusChanged');
   sent=true;
   const response=await api(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-   body:new URLSearchParams({...fields,token})});
-  onAccepted?.(response);
+   body:new URLSearchParams({...fields,token:session})});
+  onAccepted?.(response,session);
   accepted=true;
  }catch(error){
   const reason=errorMessage(error);
@@ -1222,18 +1260,16 @@ function finishFirmware(value){
 }
 const uncertainResponse=error=>error instanceof UiRequestError&&
  ['connectionLost','timeout','invalidResponse'].includes(error.key);
-function firmwareStationary(sample){
- const door=sample?.door;
- return sample?.stable_ota===true&&sample.connected===true&&sample.bus_seen===true&&
-  doorStates.has(door?.state)&&!moving(door)&&door.error===false&&
-  Number.isFinite(door.age_ms)&&door.age_ms>=0&&door.age_ms<=500;
+function firmwareFeedbackDeadline(sample,requestedAt,allowDisconnected=true){
+ if(requestedAt===null||sample?.stable_ota!==true||sample.connected!==true)return -Infinity;
+ const door=sample.door,age=door?.age_ms;
+ // Only the device can establish bus silence. Time in transit can only expire this observation.
+ if(allowDisconnected&&sample.bus_seen===false&&(age===null||(Number.isFinite(age)&&age>2000)))
+  return requestedAt+500;
+ if(sample.bus_seen===true&&doorStates.has(door?.state)&&!moving(door)&&door.error===false&&
+    Number.isFinite(age)&&age>=0&&age<=500)return requestedAt+500-age;
+ return -Infinity;
 }
-function firmwareDisconnected(sample){
- const age=sample?.door?.age_ms;
- return sample?.stable_ota===true&&sample.connected===true&&sample.bus_seen===false&&
-  (age===null||(Number.isFinite(age)&&age>2000));
-}
-const firmwareInstallable=sample=>firmwareStationary(sample)||firmwareDisconnected(sample);
 function showFirmwareOffer(offer){
  firmwareOffer=offer;
  firmwareOfferExpires=performance.now()+120000;
@@ -1241,13 +1277,13 @@ function showFirmwareOffer(offer){
  update('firmwareInstall','hidden',!offer);
  controls();
 }
-async function firmwareSession(){
- const session=(await api('/session')).token;
+async function firmwareSession(read=api){
+ const session=(await read('/session')).token;
  if(!firmwareToken(session))throw new UiRequestError('sessionNotReady');
  return session;
 }
-async function requireFirmwareSession(session){
- if(await firmwareSession()!==session)throw new UiRequestError('firmwareSessionChanged');
+async function requireFirmwareSession(session,read=api){
+ if(await firmwareSession(read)!==session)throw new UiRequestError('firmwareSessionChanged');
 }
 function firmwarePost(path,session,headers={}){
  return api(path,{method:'POST',headers:{'X-Setup-Token':session,...headers}},10000,202);
@@ -1291,16 +1327,17 @@ async function checkFirmware(runningVersion,session){
   return {...report,session};
  },35,'firmwareUnavailable');
 }
-function requireFirmwareStationary(sample){
- if(!firmwareStationary(sample))throw new UiRequestError('firmwareStationary');
+async function readFirmwareDrive(allowDisconnected,read=api){
+ const requestedAt=performance.now();
+ const sample=await read('/status');
+ const deadline=firmwareFeedbackDeadline(sample,requestedAt,allowDisconnected);
+ if(!Number.isFinite(deadline))throw new UiRequestError('firmwareStationary');
+ if(performance.now()>deadline)throw new UiRequestError('firmwareFeedbackExpired');
+ return sample;
 }
-function requireFirmwareInstallable(sample){
- if(!firmwareInstallable(sample))throw new UiRequestError('firmwareStationary');
-}
-async function firmwareSource(){
- const sample=await api('/status');
- requireFirmwareInstallable(sample);
- const ota=await api('/ota/status');
+async function firmwareSource(read=api){
+ const ota=await read('/ota/status');
+ const sample=await readFirmwareDrive(true,read);
  if(!stableVersion(sample.version)||sample.version!==ota.version||
     !firmwareDigest(ota.elf_sha256)||!/^ota_[01]$/.test(ota.slot)||
     ota.slot!==ota.boot_slot||ota.boot_confirmed!==true||ota.busy!==false||ota.pending_verify!==false)
@@ -1331,8 +1368,8 @@ async function prepareFirmware(source,session){
  const restart=await api('/debug/ulp');
  if(restart.software_reset_observed!==true){
   firmwareText('firmwareRestart');
-  requireFirmwareStationary(await api('/status'));
   await requireFirmwareSession(session);
+  await readFirmwareDrive(false);
   const nonce=firmwareNonce();
   await firmwareCommand('/debug/ulp/restart',session,{
    'X-Confirm-ULP-Restart':'RESTART','X-ULP-Mode':'development','X-ULP-Nonce':nonce.header
@@ -1356,8 +1393,8 @@ async function prepareFirmware(source,session){
  const flash=await api('/debug/ulp/flash');
  if(flash.recoverable===true)throw new UiRequestError('firmwarePreparationFailed');
  firmwareText('firmwareScratch');
- requireFirmwareStationary(await api('/status'));
  await requireFirmwareSession(session);
+ await readFirmwareDrive(false);
  const nonce=firmwareNonce();
  await firmwareCommand('/debug/ulp/flash',session,{
   'X-Confirm-ULP-Flash':'FLASH','X-ULP-Mode':'development','X-ULP-Nonce':nonce.header
@@ -1448,6 +1485,14 @@ firmwareButton.addEventListener('click',async()=>{
 });
 firmwareDialog.addEventListener('close',()=>{
  if(firmwareDialog.open)return;
+ if(firmwarePreflight){
+  firmwarePreflight.cancelled=true;
+  firmwarePreflight.controller.abort();
+  firmwarePreflight=null;
+  busy=firmwareRunning=false;
+  setFirmwareActivity('');
+  if(performance.now()>firmwareFeedbackDeadline(state,statusAt))refresh();
+ }
  showFirmwareOffer(null);
  restoreFirmwareFocus();
 });
@@ -1456,24 +1501,37 @@ el('firmwareInstall').addEventListener('click',async()=>{
  controls();
  if(el('firmwareInstall').disabled||!firmwareOffer)return;
  const offer=firmwareOffer;
+ const preflight={controller:new AbortController(),cancelled:false};
+ firmwarePreflight=preflight;
+ const read=path=>{
+  if(preflight.cancelled)throw new UiRequestError('connectionLost');
+  return api(path,{},10000,undefined,preflight.controller);
+ };
  busy=firmwareRunning=true;
- firmwareDialog.close();
- cancelDrag();
- cancelLightWatch();
- cancelMotionWatch();
- showFirmwareOffer(null);
+ controls();
  notify('');
  firmwareText('firmwarePreparing');
  try{
-  await requireFirmwareSession(offer.session);
-  const source=await firmwareSource();
+  await requireFirmwareSession(offer.session,read);
+  const source=await firmwareSource(read);
+  if(preflight.cancelled)return;
+  if(!firmwareDialog.open||firmwareOffer!==offer||performance.now()>=firmwareOfferExpires){
+   setFirmwareActivity('');
+   return;
+  }
+  firmwarePreflight=null;
+  firmwareDialog.close();
+  cancelDrag();
+  cancelLightWatch();
+  cancelMotionWatch();
+  showFirmwareOffer(null);
   const session=await prepareFirmware(source,offer.session);
   await requireFirmwareSession(session);
   const verified=await checkFirmware(source.version,session);
   if(!verified||!['offer','version','elf','sha256','bytes'].every(field=>offer[field]===verified[field]))
    throw new UiRequestError('firmwareChanged');
-  const finalSource=await verifyFirmwareSource(source);
   await requireFirmwareSession(session);
+  const finalSource=await verifyFirmwareSource(source);
   const nonce=firmwareNonce();
   firmwareAttempt={offer,source:finalSource,nonce,session,deadline:performance.now()+455000,admitted:false};
   firmwareText('firmwareDownload');
@@ -1483,12 +1541,20 @@ el('firmwareInstall').addEventListener('click',async()=>{
    });
   }catch(error){firmwareAttempt=null;throw error;}
   await observeFirmware(firmwareAttempt,true);
- }catch(error){finishFirmware(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));}
+ }catch(error){
+  if(preflight.cancelled)return;
+  firmwarePreflight=null;
+  if(error.key==='firmwareSessionChanged'&&firmwareDialog.open)firmwareDialog.close();
+  finishFirmware(firmwareAttempt?t('firmwareUnknown'):errorMessage(error));
+ }
  finally{
-  busy=firmwareRunning=false;
-  controls();
-  await refresh();
-  restoreFirmwareFocus();
+  if(!preflight.cancelled){
+   firmwarePreflight=null;
+   busy=firmwareRunning=false;
+   controls();
+   await refresh();
+   restoreFirmwareFocus();
+  }
  }
 });
 
@@ -1719,11 +1785,11 @@ function sendDoor(command,guard=()=>true){
  };
  if(busy||!token||!allowed()){if(!busy)renderDoor();return;}
  doorReceiptWatch=null;
- return mutate('/motion',{command},allowed,response=>{
+ return mutate('/motion',{command},allowed,(response,session)=>{
   const revision=response?.door_revision;
-  if(document.hidden||response?.ok!==true||!diagnosticUint(revision)||!revision)return;
+  if(response?.ok!==true||!diagnosticUint(revision)||!revision)return;
   const now=performance.now();
-  doorReceiptWatch={revision,command,session:token,matched:false,waitUntil:now+3500,
+  doorReceiptWatch={revision,command,session,matched:false,waitUntil:now+3500,
    trackUntil:now+(command==='stop'?receiptNoticeMs:travelReceiptWindowMs)};
  });
 }
@@ -1740,11 +1806,11 @@ async function sendDoorPosition(targetPct,guard=()=>true){
  pendingPositionTarget=targetPct;
  renderDoor();
  try{
-  return await mutate('/motion',{command:'position',position:String(targetPct)},allowed,response=>{
+  return await mutate('/motion',{command:'position',position:String(targetPct)},allowed,(response,session)=>{
    const revision=response?.door_revision;
-   if(document.hidden||response?.ok!==true||!diagnosticUint(revision)||!revision)return;
+   if(response?.ok!==true||!diagnosticUint(revision)||!revision)return;
    const now=performance.now();
-   doorReceiptWatch={revision,command:'position',targetPct,session:token,matched:false,
+   doorReceiptWatch={revision,command:'position',targetPct,session,matched:false,
     waitUntil:now+3500,trackUntil:now+travelReceiptWindowMs};
   });
  }finally{
@@ -1773,10 +1839,11 @@ el('doorLight').addEventListener('click',()=>{
  if(el('doorLight').disabled)return;
  const door=freshBusFeedback();
  if(typeof door?.light!=='boolean'){if(!busy)renderDoor();return;}
- lightDebounce??={target:!door.light,timer:null};
- clearTimeout(lightDebounce.timer);
+ clearTimeout(lightDebounce?.timer);
+ if(lightDebounce?.session!==token)lightDebounce={target:!door.light,session:token};
  lightDebounce.timer=setTimeout(()=>{
-  const {target}=lightDebounce;lightDebounce=null;sendLight(target);
+  const {target,session}=lightDebounce;lightDebounce=null;
+  if(token===session)sendLight(target);else renderDoor();
  },250);
  renderDoor();
 });
@@ -1791,7 +1858,9 @@ setInterval(()=>poll(),3000);
 window.addEventListener('online',()=>poll(true));
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
-  clearTimeout(feedbackTimer);statusAt=null;lastTravel=null;doorReceiptWatch=null;cancelLightWatch();cancelMotionWatch();cancelDrag();controls();
+  ++visibilityGeneration;
+  statusController?.abort();statusController=null;reading=null;
+  invalidateStatus();
  }else poll(true);
 });
 </script>

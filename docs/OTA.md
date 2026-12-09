@@ -3,10 +3,13 @@
 ## Stable updates
 
 Select the firmware version in the LAN dashboard to check for a stable release.
-A newer release opens a confirmation dialog. Select **Install** to close the
-dialog and start the update. The dashboard shows progress at the bottom of the
-screen and verifies the boot slot after probation. Keep the door stationary when
-connected to the drive.
+A newer release opens a confirmation dialog. Select **Install** to start the
+update. When a previously valid drive check is over 500 ms old, the button reads
+**Check and install**. The dashboard checks the drive again before closing the
+dialog. If the drive is moving or its status is too old, the offer stays open
+for another attempt. A device session change requires a new offer.
+The dashboard shows progress at the bottom of the screen and verifies the boot
+slot after probation. Keep the door stationary when connected to the drive.
 The ESP32 downloads the signed app over HTTPS and may restart for HCP
 qualification. Installation requires either live bus feedback with matching ULP
 firmware or a verified, fault-free ULP resident after at least 5 seconds of HCP
