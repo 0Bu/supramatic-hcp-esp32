@@ -437,6 +437,77 @@ int main() {
         assert(c::held(r, f, to_elf, contract, o, now));
         assert(!c::awaiting_first_status(r, f, to_elf, contract, o, now));
     }
+    // Disconnected AtomS3 Lite policy: resident_intact, bus_absent, cold_disconnected,
+    // allow_disconnected_ulp health, and disconnected_continuity_intact.
+    {
+        namespace c                 = supramatic::ulp::continuation;
+        const uint8_t contract[128] = HCP_ULP_CONTRACT_BYTES;
+        uint8_t       from_elf[32]{}, to_elf[32]{};
+        std::memset(from_elf, 0x11, sizeof(from_elf));
+        std::memset(to_elf, 0x22, sizeof(to_elf));
+
+        GarageObservation o{};
+        const uint64_t    now = ulp::disconnected_quiet_us;
+        o.responder_ready     = false;
+        o.published_us        = now;
+        o.stack_free_bytes    = 1500;
+        o.transport.ulp       = {true, true, 7, 1, 322};
+        // Floating GPIO5 noise while unplugged must be tolerated when driver/pin/stack are clean.
+        o.transport.frame_errors  = 5;
+        o.transport.parity_errors = 3;
+        o.counters.crc_errors     = 9;
+
+        assert(ulp::resident_intact(o, now));
+        assert(ulp::bus_absent(o, now));
+        assert(ulp::cold_disconnected(o, now));
+        assert(!ulp::cold_disconnected(o, ulp::disconnected_quiet_us - 1));
+
+        Health h{
+            now / 1000, true, true, false, false, heap_reserve_bytes, largest_block_reserve_bytes,
+            4096};
+        assert(health_issues(h, o, now) == HcpUnavailable);
+        assert(healthy(h, o, now, heap_reserve_bytes, largest_block_reserve_bytes, true));
+
+        auto bad_ulp                     = o;
+        bad_ulp.transport.ulp.pin_faults = 1;
+        assert(!ulp::resident_intact(bad_ulp, now));
+        assert(!healthy(h, bad_ulp, now, heap_reserve_bytes, largest_block_reserve_bytes, true));
+        bad_ulp                          = o;
+        bad_ulp.transport.fifo_overflows = 1;
+        assert(!ulp::resident_intact(bad_ulp, now));
+
+        c::Receipt dr{};
+        dr.magic  = c::disconnected_magic;
+        dr.state  = c::Probation;
+        dr.cookie = 7;
+        dr.nonce  = 88;
+        std::memcpy(dr.from, from_elf, 32);
+        std::memcpy(dr.to, to_elf, 32);
+        std::memcpy(dr.contract, contract, 128);
+        dr.bit_cycles = 322;
+        dr.check      = c::checksum(dr);
+
+        // Disconnected receipt never passes live valid() or root_valid().
+        assert(!c::valid(dr));
+        assert(c::disconnected_valid(dr));
+        assert(c::disconnected_continuity_intact(dr, to_elf, contract, o, now));
+
+        // Any HCP2 drive activity invalidates disconnected continuity immediately.
+        for (unsigned defect = 0; defect < 6; ++defect) {
+            auto active = o;
+            if (defect == 0) active.counters.accepted_requests = 1;
+            if (defect == 1) active.counters.status_polls = 1;
+            if (defect == 2) active.counters.scan_polls = 1;
+            if (defect == 3) active.transport.replies = 1;
+            if (defect == 4) {
+                active.responder_ready    = true;
+                active.garage.bus_seen    = true;
+                active.garage.last_bus_us = now;
+            }
+            if (defect == 5) active.transport.ulp.last_status_us = now;
+            assert(!c::disconnected_continuity_intact(dr, to_elf, contract, active, now));
+        }
+    }
 #endif
     std::puts("OTA policy: signed identity fields, version/channel admission, resource/freshness "
               "gates and probation boundaries passed");

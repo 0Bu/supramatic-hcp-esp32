@@ -852,6 +852,276 @@ char      maximal_status[2048]{};
 const int maximal_bytes = ota::build_status_json(maximal_status, sizeof(maximal_status));
 assert(maximal_bytes > 0 && static_cast<size_t>(maximal_bytes) < sizeof(maximal_status));
 std::printf("ULP OTA maximal status: %d bytes, MCP/HTTP bounds passed\n", maximal_bytes);
+
+// Disconnected AtomS3 Lite OTA (cold-unplugged and hot-unplugged after >= 5 s silence).
+auto disconnected_ulp = [&](uint64_t at_ms, bool saw_bus_before = false) {
+    bus_silent                   = true;
+    clock_ms                     = at_ms;
+    observation                  = {};
+    observation.responder_ready  = false;
+    observation.published_us     = clock_ms * 1000;
+    observation.stack_free_bytes = 1800;
+    observation.transport.ulp    = {true, true, 7, 1, 322};
+    if (saw_bus_before) {
+        observation.garage.bus_seen             = true;
+        observation.garage.last_bus_us          = 1000 * 1000;
+        observation.counters.status_polls       = 42;
+        observation.transport.replies           = 42;
+        observation.counters.scan_polls         = 1;
+        observation.transport.ulp.control_epoch = 1;
+        observation.transport.ulp.inhibited     = false; // Stale LP state from before unplug.
+    }
+    ota::publish_health({clock_ms, true, true, false, false, 180000, 131072, 8000});
+};
+auto disconnected_headers = [&] {
+    headers.erase("X-OTA-Bench");
+    headers["X-OTA-Mode"]  = "development";
+    headers["X-OTA-Guard"] = "ulp-continuation";
+    headers["X-ULP-Nonce"] = "2468ace0";
+};
+
+// 1. Cold-disconnected before 5 s is transiently blocked; at >= 5 s (even with floating-pin
+// framing/parity/CRC noise) it is admitted for LAN & Stable OTA while fault_recovery_ready stays
+// false.
+reset();
+disconnected_ulp(4999);
+disconnected_headers();
+assert(std::strcmp(ota::admission_block(), "ulp_bus_quiet_observation_incomplete") == 0);
+assert(upload() == ESP_FAIL && begins == 0);
+disconnected_ulp(5000);
+observation.transport.frame_errors  = 4;
+observation.transport.parity_errors = 2;
+observation.counters.crc_errors     = 7;
+assert(ota::admission_block() == nullptr);
+ota::activity.store(3);
+assert(!ota::fault_recovery_ready());
+ota::activity.store(0);
+assert(upload() == ESP_OK && http_status == 202 && ends == 1);
+assert(hcp_ulp_update_receipt.magic == ulp::continuation::disconnected_magic);
+commit_boot();
+reset(true);
+running    = &part1;
+boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+std::memcpy(description.version, "0.2.21-dev", sizeof("0.2.21-dev"));
+std::memset(description.app_elf_sha256, 0x22, 32);
+disconnected_ulp(1000);
+ota::initialize();
+assert(ota::pending.load() && ota::approved_boot && !ota::require_protocol &&
+       ulp_update::disconnected_boot());
+for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1 && !ota::pending.load() && ota::phase.load() == ota::Phase::Confirmed &&
+       hcp_ulp_update_receipt.state == ulp::continuation::Confirmed);
+
+#ifdef SUPRAMATIC_STABLE_OTA
+// 2. Stable HTTPS OTA (begin_stable_inhibit, stream_probe_health, install_stable) works when
+// disconnected.
+reset();
+disconnected_ulp(5000);
+stable_candidate();
+assert(ota::begin_stable_inhibit() == nullptr);
+assert(ota::stream_probe_health());
+StableSource disconnected_stable;
+assert(ota::install_stable(disconnected_stable.input(), signed_offer(), 0x3579bdf1,
+                           stable_session.c_str(), authorized, true));
+assert(ends == 1 && hcp_ulp_update_receipt.magic == ulp::continuation::disconnected_magic);
+commit_boot();
+reset(true);
+running    = &part1;
+boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+std::memcpy(description.version, "0.2.21", sizeof("0.2.21"));
+std::memset(description.app_elf_sha256, 0x22, 32);
+disconnected_ulp(1000);
+ota::initialize();
+for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1 && ota::phase.load() == ota::Phase::Confirmed);
+#endif
+
+// 3. Hot-unplugged board with stale u.inhibited=false must wait bus_max_age_us + 5 s; a brief
+// glitch resets the quiet window; once settled, upload + probation succeed.
+reset();
+disconnected_ulp(2500, true);
+disconnected_headers();
+ota::poll();
+assert(std::strcmp(ota::admission_block(), "ulp_bus_quiet_observation_incomplete") == 0);
+healthy_tick(3000); // Quiet window starts at 3000 ms (2 s after last_bus_us=1000 ms).
+assert(std::strcmp(ota::admission_block(), "ulp_bus_quiet_observation_incomplete") == 0);
+healthy_tick(7999); // 4999 ms quiet < 5000 ms.
+assert(std::strcmp(ota::admission_block(), "ulp_bus_quiet_observation_incomplete") == 0);
+// Brief drive glitch resets quiet window.
+observation.responder_ready              = true;
+observation.garage.last_bus_us           = 7999 * 1000;
+observation.transport.ulp.last_status_us = 7999 * 1000;
+healthy_tick(7999);
+observation.responder_ready              = false;
+observation.transport.ulp.last_status_us = 0;
+healthy_tick(10000); // New quiet window starts at 10000 ms.
+assert(std::strcmp(ota::admission_block(), "ulp_bus_quiet_observation_incomplete") == 0);
+healthy_tick(15000);
+assert(ota::admission_block() == nullptr);
+assert(upload() == ESP_OK && http_status == 202 && ends == 1);
+
+// 4. Hostile reconnect during disconnected upload aborts immediately; hostile reconnect during
+// probation fails continuity and rolls back.
+reset();
+disconnected_ulp(5000);
+disconnected_headers();
+on_delay = [&] {
+    if (position >= ota::app_prefix_bytes + 512) ++observation.counters.accepted_requests;
+};
+receive_delay_ms = 1;
+assert(upload() == ESP_FAIL && selections == 0 &&
+       hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+reset();
+disconnected_ulp(5000);
+disconnected_headers();
+assert(upload() == ESP_OK && http_status == 202);
+commit_boot();
+reset(true);
+running    = &part1;
+boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+std::memcpy(description.version, "0.2.21-dev", sizeof("0.2.21-dev"));
+std::memset(description.app_elf_sha256, 0x22, 32);
+disconnected_ulp(1000);
+ota::initialize();
+healthy_tick(1000);
+++observation.counters.status_polls;
+healthy_tick(2000);
+assert(hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+try {
+    healthy_tick(61000);
+    assert(false);
+} catch (const Restart&) {}
+assert(rollbacks == 1 && confirmations == 0);
+
+// 5. Reconnecting to a live drive after confirmed disconnected OTA keeps live OTA blocked until
+// /debug/ulp/restart + /debug/ulp/flash run and retire the disconnected receipt.
+reset();
+disconnected_ulp(5000);
+disconnected_headers();
+assert(upload() == ESP_OK);
+commit_boot();
+reset(true);
+running    = &part1;
+boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+std::memcpy(description.version, "0.2.21-dev", sizeof("0.2.21-dev"));
+std::memset(description.app_elf_sha256, 0x22, 32);
+disconnected_ulp(1000);
+ota::initialize();
+for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1);
+bus_silent = false;
+live_ulp(5, 2000);
+assert(std::strcmp(ota::admission_block(), "ulp_evidence_or_live_continuity_missing") == 0);
+ota::previous_restart = {0x55525031, 77, 7, {}, 0};
+std::memcpy(ota::previous_restart.elf, description.app_elf_sha256, 32);
+ota::previous_restart.check    = ulp::restart_check(ota::previous_restart);
+hcp_ulp_ota_watermarks.restart = ulp::watermark(7, 77, 0);
+headers["X-Confirm-ULP-Flash"] = "FLASH";
+headers["X-ULP-Mode"]          = "development";
+headers["X-ULP-Nonce"]         = "87654323";
+assert(ota::probe_ulp_flash(&requalify_request, std::string(32, 'a').c_str(), authorized) ==
+       ESP_OK);
+assert(hcp_ulp_update_receipt.state == ulp::continuation::Empty);
+
+// 6. Boot selection recovery works in disconnected mode, and ULP/scratch faults stay blocked.
+reset();
+disconnected_ulp(5000);
+disconnected_headers();
+assert(upload() == ESP_OK);
+select_then_error = true;
+clock_ms += 1600;
+refresh_ulp();
+ota::poll();
+assert(std::strcmp(ota::admission_block(), "boot_selection_recovery_required") == 0);
+headers["X-Confirm-OTA-Recovery"] = "RESTORE";
+assert(ota::recover_boot_selection(&boot_recovery, std::string(32, 'a').c_str(), authorized) ==
+       ESP_OK);
+assert(selected_boot == &part0 && !ota::recovery_inhibits_motion());
+
+reset();
+disconnected_ulp(5000);
+observation.transport.ulp.pin_faults = 1;
+assert(std::strcmp(ota::admission_block(), "ulp_evidence_or_live_continuity_missing") == 0);
+observation.transport.ulp.pin_faults = 0;
+hcp_ulp_flash_receipt.magic          = 0x55465031;
+hcp_ulp_flash_receipt.state          = ulp::flash::Failed;
+hcp_ulp_flash_receipt.error          = ulp::flash::Dirty;
+hcp_ulp_flash_receipt.nonce          = 9;
+hcp_ulp_flash_receipt.cookie         = 7;
+std::memcpy(hcp_ulp_flash_receipt.elf, description.app_elf_sha256, 32);
+hcp_ulp_flash_receipt.check = ulp::flash::checksum(hcp_ulp_flash_receipt);
+assert(std::strcmp(ota::admission_block(), "ulp_evidence_or_live_continuity_missing") == 0);
+
+// 7. Live qualification/OTA followed by hot-unplug retires the stale Passed flash proof on
+// disconnected admission so candidate boot does not latch Error::Identity.
+reset();
+source_proof();
+assert(!flash_probe::available() && !flash_probe::faulted());
+disconnected_ulp(1000, true);
+ota::poll();
+healthy_tick(3000);
+healthy_tick(8000);
+assert(ota::admission_block() == nullptr);
+assert(upload() == ESP_OK && http_status == 202 && ends == 1);
+assert(flash_probe::available());
+commit_boot();
+reset(true);
+running    = &part1;
+boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+std::memcpy(description.version, "0.2.21-dev", sizeof("0.2.21-dev"));
+std::memset(description.app_elf_sha256, 0x22, 32);
+disconnected_ulp(1000);
+observation.counters.scan_polls   = 1;
+observation.counters.status_polls = observation.transport.replies = 42;
+refresh_ulp();
+ota::initialize();
+assert(!flash_probe::faulted() && !ota::recovery_inhibits_motion());
+for (uint64_t t = 1000; t <= 32000; t += 250) healthy_tick(t);
+assert(confirmations == 1 && !flash_probe::faulted() && flash_probe::available() &&
+       !ota::recovery_inhibits_motion());
+
+// 8. A corrupted/faulted scratch-flash receipt during disconnected boot fails probation
+// continuity (rolling back) and blocks begin_stable_inhibit().
+reset();
+disconnected_ulp(5000);
+disconnected_headers();
+assert(upload() == ESP_OK && http_status == 202);
+commit_boot();
+reset(true);
+running    = &part1;
+boot_state = ESP_OTA_IMG_PENDING_VERIFY;
+std::memcpy(description.version, "0.2.21-dev", sizeof("0.2.21-dev"));
+std::memset(description.app_elf_sha256, 0x22, 32);
+hcp_ulp_flash_receipt.magic  = 0x55465031;
+hcp_ulp_flash_receipt.state  = ulp::flash::Passed;
+hcp_ulp_flash_receipt.cookie = 7;
+hcp_ulp_flash_receipt.nonce  = 19;
+std::memset(hcp_ulp_flash_receipt.elf, 0x11, 32); // Mismatched ELF triggers Error::Identity.
+hcp_ulp_flash_receipt.check = ulp::flash::checksum(hcp_ulp_flash_receipt);
+disconnected_ulp(1000);
+ota::initialize();
+assert(flash_probe::faulted() && ota::recovery_inhibits_motion());
+assert(ulp_update::probation_continuity() == ulp_update::ProbationContinuity::Lost);
+healthy_tick(1250);
+assert(hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+try {
+    healthy_tick(61000);
+    assert(false);
+} catch (const Restart&) {}
+assert(rollbacks == 1 && confirmations == 0);
+#ifdef SUPRAMATIC_STABLE_OTA
+reset();
+disconnected_ulp(5000);
+hcp_ulp_flash_receipt.magic  = 0x55465031;
+hcp_ulp_flash_receipt.state  = ulp::flash::Failed;
+hcp_ulp_flash_receipt.error  = ulp::flash::Dirty;
+hcp_ulp_flash_receipt.cookie = 7;
+hcp_ulp_flash_receipt.nonce  = 23;
+std::memcpy(hcp_ulp_flash_receipt.elf, description.app_elf_sha256, 32);
+hcp_ulp_flash_receipt.check = ulp::flash::checksum(hcp_ulp_flash_receipt);
+flash_probe::used           = true;
+assert(std::strcmp(ota::begin_stable_inhibit(), "update_blocked") == 0);
+#endif
 std::puts("ULP OTA transaction: current-ELF root evidence, explicit guard, old-family refusal, "
           "zero drive ACKs, loss/signature/write aborts, reboot/epoch handoff, probation and "
           "rollback/no-replay passed");

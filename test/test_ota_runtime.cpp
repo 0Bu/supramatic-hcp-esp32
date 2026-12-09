@@ -83,7 +83,7 @@ bool     authorization = true, bus_during{}, timeout_during{}, lose_at_end{}, wr
      begin_fail{}, end_fail{}, boot_fail{}, confirm_fail{}, timer_fail{}, check_lock{};
 bool     pause_ok = true, pause_held{}, lose_pause_during{}, lose_pause_end{};
 unsigned pause_requests{}, boot_restores{};
-bool     status_stalled{}, door_inhibited{};
+bool     status_stalled{}, bus_silent{}, door_inhibited{};
 #ifdef SUPRAMATIC_HCP_ULP
 bool disconnected_during_upload{}, ota_abort_fails{};
 #endif
@@ -136,6 +136,7 @@ bool supramatic::acquire_update_inhibit() {
 #endif
     return barrier_ok;
 }
+bool supramatic::update_inhibit_acknowledged() { return barrier_held; }
 bool supramatic::acquire_hcp_pause(hcp::PauseReport* result) {
     assert(barrier_held && begins == 0);
     ++pause_requests;
@@ -281,8 +282,10 @@ esp_err_t esp_timer_delete(esp_timer_handle_t) {
 #ifdef SUPRAMATIC_HCP_ULP
 void refresh_ulp() {
     if (!observation.transport.ulp.enabled) return;
-    observation.published_us = observation.garage.last_bus_us = observation.garage.last_state_us =
-        observation.garage.last_error_us                      = clock_ms * 1000;
+    observation.published_us = clock_ms * 1000;
+    if (bus_silent) return;
+    observation.garage.last_bus_us       = observation.garage.last_state_us =
+        observation.garage.last_error_us = clock_ms * 1000;
     if (status_stalled) return;
     observation.transport.ulp.last_status_us = clock_ms * 1000;
     ++observation.counters.status_polls;
@@ -390,7 +393,7 @@ void reset(bool preserve_ticket = false) {
     ota::boot_ok.store(false);
     ota::reboot_at.store(0);
     ota::staged_partition = nullptr;
-    status_stalled = door_inhibited = false;
+    status_stalled = bus_silent = door_inhibited = false;
     ota::received.store(0);
     ota::total.store(0);
     ota::probation   = {};

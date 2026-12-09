@@ -25,10 +25,11 @@ class ClientFlow(unittest.TestCase):
                  'update_blocked': ''}
         receiver.get.side_effect = [{**ready, 'development_ota': False, 'update_blocked': reason}
                                     for reason in ('update_busy', 'ulp_crc_observation_incomplete',
+                                                   'ulp_bus_quiet_observation_incomplete',
                                                    'update_health')] + [ready]
         with patch.object(ota.time, 'sleep'):
             ota.qualify(receiver)
-        self.assertEqual(receiver.get.call_args_list, [call('/ota/status')] * 4)
+        self.assertEqual(receiver.get.call_args_list, [call('/ota/status')] * 5)
         receiver.post.assert_not_called()
 
     def test_qualify_skips_scratch_flash_when_restart_enables_ota(self):
@@ -576,6 +577,56 @@ class ClientFlow(unittest.TestCase):
                 patch.object(ota, 'deploy') as mock_deploy:
             self.assertEqual(ota.main(), 1)
             mock_deploy.assert_not_called()
+
+    def test_disconnected_roundtrip_accepts_intact_ulp_and_rejects_faulted_ulp(self):
+        payload = bytes(range(256)) * 2
+        baseline = ota.Bundle({'version': '0.7.79', 'board': 'atoms3_lite_a131',
+                               'elf_sha256': '1' * 64, 'ulp_contract_sha256': 'a' * 64}, payload)
+        candidate = ota.Bundle({'version': '0.7.80', 'board': 'atoms3_lite_a131',
+                                'elf_sha256': '2' * 64, 'ulp_contract_sha256': 'a' * 64}, payload)
+        for pin_faults in (0, 1):
+            receiver = Mock()
+            receiver.diagnostics.side_effect = [
+                {
+                    'version': '0.7.80', 'elf_sha256': '2' * 64,
+                    'heap': {'free_internal': 42000, 'largest_internal': 24000},
+                    'hcp': {
+                        'responder_ready': False, 'bus_seen': False, 'connected': False,
+                        'transport': {'ulp': {
+                            'verified_at_boot': True, 'cookie': 7, 'entries': 1,
+                            'pin_faults': pin_faults, 'stack_faults': 0,
+                            'rx_timing_errors': 0, 'tx_timing_errors': 0,
+                        }},
+                    },
+                    'crash': {'status': 'none', 'build_match': 'none'},
+                },
+                *([{'log': {'entries': []}}] if pin_faults else []),
+                {'version': '0.7.80', 'elf_sha256': '2' * 64},
+                {'version': '0.7.79', 'elf_sha256': '1' * 64},
+            ]
+            receiver.get.side_effect = [
+                {'slot': 'ota_1', 'pending_verify': False, 'boot_confirmed': True},
+                {'slot': 'ota_1', 'pending_verify': False, 'boot_confirmed': True},
+                {'slot': 'ota_0', 'pending_verify': False, 'boot_confirmed': True},
+            ]
+            receiver.mcp_call.return_value = {'connected': False, 'door_state': 'unknown'}
+            source = {
+                'version': '0.7.79', 'elf_sha256': '1' * 64, 'slot': 'ota_0',
+                'hcp': {'connected': False, 'responder_ready': False},
+            }
+            with patch.object(ota, 'deploy') as mock_deploy, \
+                    patch.object(ota, 'qualify') as mock_qualify, \
+                    patch.object(ota, 'stable_check', side_effect=[
+                        {'state': 'current', 'reason': ''},
+                        {'state': 'current', 'reason': 'stream_probe_ok'},
+                    ]):
+                if pin_faults:
+                    with self.assertRaises(ota.DeploymentError):
+                        ota.run_roundtrip(receiver, candidate, baseline, source)
+                else:
+                    ota.run_roundtrip(receiver, candidate, baseline, source)
+            self.assertEqual(mock_deploy.call_count, 2)
+            self.assertEqual(mock_qualify.call_count, 0 if pin_faults else 1)
 
 
 if __name__ == '__main__':

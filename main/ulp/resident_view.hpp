@@ -82,7 +82,8 @@ bool read_resident_report(const Contract& c, const ResidentLayout& l, Read read,
 }
 // Physical factory reset and recovery reboots must confirm ULP intent retirement without
 // deadlocking when the ULP already faulted (timing/pin/stack faults latch inhibited=1) or
-// stopped reporting past its control lease. OTA continues to require full healthy drained().
+// stopped reporting past its control lease. Live-bus OTA requires healthy drained(), while
+// quiet disconnected OTA confirms inhibition once the fault-free resident passes lease_us.
 inline bool reset_inhibit_confirmed(bool started, bool report_recent, bool control_inhibit,
                                     bool inhibit_published, uint64_t inhibit_published_us,
                                     uint64_t now_us, uint32_t control_epoch,
@@ -92,5 +93,20 @@ inline bool reset_inhibit_confirmed(bool started, bool report_recent, bool contr
         return state.inhibited && state.control_epoch == control_epoch &&
                static_cast<int32_t>(state.control_sequence - drain_sequence) >= 0;
     return now_us >= inhibit_published_us && now_us - inhibit_published_us > lease_us;
+}
+inline bool update_inhibit_confirmed(bool started, bool report_recent, bool healthy,
+                                     bool control_inhibit, bool inhibit_published,
+                                     uint64_t inhibit_published_us, uint64_t now_us,
+                                     uint32_t control_epoch, uint32_t drain_sequence,
+                                     uint32_t cookie, State const& state) {
+    if (!started || !control_inhibit || !inhibit_published) return false;
+    if (report_recent)
+        return healthy && state.inhibited && state.control_epoch == control_epoch &&
+               static_cast<int32_t>(state.control_sequence - drain_sequence) >= 0;
+    return state.magic == magic && state.schema == schema && state.cookie == cookie &&
+           state.entries == 1 && state.bit_cycles >= 200 && state.bit_cycles <= 500 &&
+           !state.pin_faults && !state.stack_faults && !state.rx_timing_errors &&
+           !state.tx_timing_errors && now_us >= inhibit_published_us &&
+           now_us - inhibit_published_us > lease_us;
 }
 } // namespace supramatic::ulp

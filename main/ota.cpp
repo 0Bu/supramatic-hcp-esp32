@@ -260,14 +260,15 @@ bool valid_slot(const esp_partition_t* slot) {
 bool safe_slots(const esp_partition_t* running, const esp_partition_t* next) {
     return valid_slot(running) && valid_slot(next) && !same_slot(running, next);
 }
-void log_upload_health(const char* stage, uint32_t min_free, uint32_t min_largest) {
-    constexpr unsigned caps         = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    const auto         h            = health_copy();
-    const auto         bus          = read_hcp_observation();
-    const auto         now          = static_cast<uint64_t>(esp_timer_get_time());
-    const auto         issues       = health_issues(h, bus, now, min_free, min_largest);
-    const auto         live_free    = static_cast<uint32_t>(heap_caps_get_free_size(caps));
-    const auto         live_largest = static_cast<uint32_t>(heap_caps_get_largest_free_block(caps));
+void log_upload_health(const char* stage, uint32_t min_free, uint32_t min_largest,
+                       bool allow_disconnected_ulp = false) {
+    constexpr unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const auto         h    = health_copy();
+    const auto         bus  = read_hcp_observation();
+    const auto         now  = static_cast<uint64_t>(esp_timer_get_time());
+    const auto issues = health_issues(h, bus, now, min_free, min_largest, allow_disconnected_ulp);
+    const auto live_free    = static_cast<uint32_t>(heap_caps_get_free_size(caps));
+    const auto live_largest = static_cast<uint32_t>(heap_caps_get_largest_free_block(caps));
     diagnostics::print("OTA_UPLOAD_HEALTH stage=%s issues=0x%04x snap_free=%u snap_largest=%u "
                        "live_free=%u live_largest=%u min_free=%u min_largest=%u\n",
                        stage, static_cast<unsigned>(issues), static_cast<unsigned>(h.free_internal),
@@ -275,14 +276,16 @@ void log_upload_health(const char* stage, uint32_t min_free, uint32_t min_larges
                        static_cast<unsigned>(live_largest), static_cast<unsigned>(min_free),
                        static_cast<unsigned>(min_largest));
 }
-bool wait_stream_health_refresh(uint32_t min_free, uint32_t min_largest) {
+bool wait_stream_health_refresh(uint32_t min_free, uint32_t min_largest,
+                                bool allow_disconnected_ulp = false) {
     constexpr unsigned caps           = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     constexpr uint32_t heap_only_mask = HeapReserve | LargestBlockReserve;
     for (unsigned attempt = 0;; ++attempt) {
-        const auto h      = health_copy();
-        const auto bus    = read_hcp_observation();
-        const auto now    = static_cast<uint64_t>(esp_timer_get_time());
-        const auto issues = health_issues(h, bus, now, min_free, min_largest);
+        const auto h   = health_copy();
+        const auto bus = read_hcp_observation();
+        const auto now = static_cast<uint64_t>(esp_timer_get_time());
+        const auto issues =
+            health_issues(h, bus, now, min_free, min_largest, allow_disconnected_ulp);
         if (issues == 0) return true;
         if (attempt >= 5 || (issues & ~heap_only_mask) != 0) return false;
         const auto live_free    = static_cast<uint32_t>(heap_caps_get_free_size(caps));
@@ -323,12 +326,16 @@ const char* admission_block(bool     allow_transient_management = false,
     if (!version(esp_app_get_description()->version).valid) return "development_channel_required";
     if (!safe_slots(running, esp_ota_get_next_update_partition(running)))
         return "inactive_slot_unavailable";
+    bool allow_disconnected_ulp = false;
 #ifdef SUPRAMATIC_HCP_ULP
-    if (!ulp_update::eligible(previous_restart)) return ulp_update::blocked_reason();
+    const auto elig = ulp_update::eligibility(previous_restart);
+    if (elig == ulp_update::Eligibility::Blocked) return ulp_update::blocked_reason();
+    allow_disconnected_ulp = elig == ulp_update::Eligibility::Disconnected;
 #endif
     const auto h   = health_copy();
     const auto bus = read_hcp_observation();
-    if (!healthy(h, bus, static_cast<uint64_t>(esp_timer_get_time()), min_free, min_largest))
+    if (!healthy(h, bus, static_cast<uint64_t>(esp_timer_get_time()), min_free, min_largest,
+                 allow_disconnected_ulp))
         return "update_health";
     return nullptr;
 }
@@ -418,7 +425,7 @@ void initialize() {
         std::memcmp(retained_bus.elf, esp_app_get_description()->app_elf_sha256, 32) == 0)
         require_protocol = retained_bus.require_protocol != 0;
 #ifdef SUPRAMATIC_HCP_ULP
-    require_protocol = approved_boot;
+    require_protocol = approved_boot && !ulp_update::disconnected_boot();
 #endif
     retained_bus.magic = 0;
     ticket.magic       = 0;
@@ -477,7 +484,7 @@ bool fault_recovery_ready() {
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
            !ulp_migration::busy() &&
 #endif
-           ulp_update::eligible(previous_restart);
+           ulp_update::eligibility(previous_restart) == ulp_update::Eligibility::Live;
 #else
     return false; // UART cannot survive an unacknowledged reset of the sole responder.
 #endif
@@ -529,7 +536,13 @@ bool recovery_inhibits_motion() {
     const auto bus            = read_hcp_observation();
     const auto now_us         = static_cast<uint64_t>(esp_timer_get_time());
     const auto now            = now_us / 1000;
-    uint32_t   issues         = health_issues(current_health, bus, now_us);
+#ifdef SUPRAMATIC_HCP_ULP
+    const bool allow_disconnected_ulp = approved_boot && ulp_update::disconnected_boot();
+#else
+    const bool allow_disconnected_ulp = false;
+#endif
+    uint32_t issues = health_issues(current_health, bus, now_us, heap_reserve_bytes,
+                                    largest_block_reserve_bytes, allow_disconnected_ulp);
     if (!monitoring::probation_ready()) issues |= SupervisionReserve;
     if (!approved_boot) issues |= TicketInvalid;
 #ifdef SUPRAMATIC_HCP_ULP
@@ -835,14 +848,25 @@ int recover_boot_selection(httpd_req_t* req, const char* session, Authorized aut
     const auto before = read_hcp_observation();
     const auto crc    = before.counters.crc_errors;
     const auto now    = static_cast<uint64_t>(esp_timer_get_time());
-    if (!ulp_update::crc_ready(before, now) || !ulp::restart_ready(before, now, crc))
-        return respond(req, 409, "Fresh stationary drive required");
+    const bool live_ready =
+        ulp_update::crc_ready(before, now) && ulp::restart_ready(before, now, crc);
+    const bool disconnected =
+        !live_ready && !flash_probe::faulted() && ulp_update::disconnected_ready(before, now);
+    if (!live_ready && !disconnected) return respond(req, 409, "Fresh stationary drive required");
     const bool acquired = acquire_update_inhibit();
     const auto after    = read_hcp_observation();
-    const bool restored = acquired && authorized(session) && after.transport.ulp.inhibited &&
-                          after.transport.ulp.cookie == before.transport.ulp.cookie &&
-                          ulp::restart_ready(after, esp_timer_get_time(), crc) &&
-                          restore_selection(true);
+    const auto after_us = static_cast<uint64_t>(esp_timer_get_time());
+    const bool guard_ok =
+        live_ready ? (after.transport.ulp.inhibited &&
+                      after.transport.ulp.cookie == before.transport.ulp.cookie &&
+                      ulp::restart_ready(after, after_us, crc))
+                   : (after.transport.ulp.cookie == before.transport.ulp.cookie &&
+                      ulp_update::disconnected_ready(after, after_us) &&
+                      after.counters.accepted_requests == before.counters.accepted_requests &&
+                      after.counters.status_polls == before.counters.status_polls &&
+                      after.counters.scan_polls == before.counters.scan_polls &&
+                      after.transport.replies == before.transport.replies);
+    const bool restored = acquired && authorized(session) && guard_ok && restore_selection(true);
     release_update_inhibit();
     return respond(req, restored ? 200 : 409,
                    restored ? "Previous boot slot verified; qualify again"
@@ -957,7 +981,7 @@ int probe_ulp_flash(httpd_req_t* req, const char* session, Authorized authorized
         !ulp::watermark_matches(hcp_ulp_ota_watermarks.restart, previous_restart.cookie,
                                 previous_restart.nonce, count) ||
         !ulp::restart_ready(o, esp_timer_get_time(), count) ||
-        (!recover && !flash_probe::available() && !ulp_update::requalify(o)) ||
+        (!recover && !ulp_update::prepare_live_flash_probe(o)) ||
         !flash_probe::queue(nonce, count, recover)) {
         release_update_inhibit();
         end_management();
@@ -1139,10 +1163,17 @@ struct Sha256Guard {
     if (st.offer && (field(prefix + 0x30, 32) != st.offered_version ||
                      std::memcmp(prefix + 0xb0, st.offer->elf.data(), st.offer->elf.size()) != 0))
         return st.fail("Application identity differs from the confirmed offer");
-    if (st.offer && !wait_stream_health_refresh(stream_heap_reserve_bytes,
-                                                stream_largest_block_reserve_bytes)) {
+#ifdef SUPRAMATIC_HCP_ULP
+    const bool allow_disconnected_ulp =
+        ulp_update::eligibility(previous_restart) == ulp_update::Eligibility::Disconnected;
+#else
+    const bool allow_disconnected_ulp = false;
+#endif
+    if (st.offer &&
+        !wait_stream_health_refresh(stream_heap_reserve_bytes, stream_largest_block_reserve_bytes,
+                                    allow_disconnected_ulp)) {
         log_upload_health("post_prefix", stream_heap_reserve_bytes,
-                          stream_largest_block_reserve_bytes);
+                          stream_largest_block_reserve_bytes, allow_disconnected_ulp);
         return st.fail("update_health", 503);
     }
 #ifdef SUPRAMATIC_HCP_ULP
@@ -1239,12 +1270,19 @@ TransferResult transfer(StableInput input, size_t length, UploadMode mode,
     const uint32_t min_free = offer ? stream_heap_reserve_bytes : heap_reserve_bytes;
     const uint32_t min_largest =
         offer ? stream_largest_block_reserve_bytes : largest_block_reserve_bytes;
+#ifdef SUPRAMATIC_HCP_ULP
+    const bool allow_disconnected_ulp =
+        ulp_update::eligibility(previous_restart) == ulp_update::Eligibility::Disconnected;
+#else
+    const bool allow_disconnected_ulp = false;
+#endif
     const char* blocked = admission_block(true, min_free, min_largest, inhibit_held);
     if (offer && blocked && same(blocked, "update_health") &&
-        wait_stream_health_refresh(min_free, min_largest))
+        wait_stream_health_refresh(min_free, min_largest, allow_disconnected_ulp))
         blocked = admission_block(true, min_free, min_largest, inhibit_held);
     if (blocked) {
-        if (same(blocked, "update_health")) log_upload_health("admission", min_free, min_largest);
+        if (same(blocked, "update_health"))
+            log_upload_health("admission", min_free, min_largest, allow_disconnected_ulp);
         return {same(blocked, "update_health") ? 503 : 409, blocked};
     }
     const auto* running = esp_ota_get_running_partition();
@@ -1448,22 +1486,35 @@ const char* begin_stable_inhibit() {
     const auto before = read_hcp_observation();
     const auto count  = before.counters.crc_errors;
     const auto now    = static_cast<uint64_t>(esp_timer_get_time());
-    if (!ulp_update::crc_ready(before, now) || !ulp::restart_ready(before, now, count)) {
+    const bool live_ready =
+        ulp_update::crc_ready(before, now) && ulp::restart_ready(before, now, count);
+    const bool disconnected =
+        !live_ready && !flash_probe::faulted() && ulp_update::disconnected_ready(before, now);
+    if (!live_ready && !disconnected) {
         end_management();
         return "update_blocked";
     }
     activity.store(2);
     const bool acquired = acquire_update_inhibit();
     auto       after    = read_hcp_observation();
-    if (acquired) {
+    if (acquired && live_ready) {
         for (unsigned i = 0; i < 20 && !after.transport.ulp.inhibited; ++i) {
             vTaskDelay(pdMS_TO_TICKS(1));
             after = read_hcp_observation();
         }
     }
-    if (!acquired || !after.transport.ulp.inhibited ||
-        after.transport.ulp.cookie != before.transport.ulp.cookie ||
-        !ulp::restart_ready(after, static_cast<uint64_t>(esp_timer_get_time()), count)) {
+    const auto after_us = static_cast<uint64_t>(esp_timer_get_time());
+    const bool guard_ok =
+        live_ready ? (after.transport.ulp.inhibited &&
+                      after.transport.ulp.cookie == before.transport.ulp.cookie &&
+                      ulp::restart_ready(after, after_us, count))
+                   : (after.transport.ulp.cookie == before.transport.ulp.cookie &&
+                      ulp_update::disconnected_ready(after, after_us) &&
+                      after.counters.accepted_requests == before.counters.accepted_requests &&
+                      after.counters.status_polls == before.counters.status_polls &&
+                      after.counters.scan_polls == before.counters.scan_polls &&
+                      after.transport.replies == before.transport.replies);
+    if (!acquired || !guard_ok) {
         release_update_inhibit();
         activity.store(0);
         return "update_blocked";
@@ -1484,10 +1535,12 @@ bool install_stable(StableInput input, const StableImage& image, uint32_t nonce,
 }
 
 bool stream_probe_health() {
-    if (wait_stream_health_refresh(stream_heap_reserve_bytes, stream_largest_block_reserve_bytes))
+    const bool allow_disconnected = ulp_update::disconnected_ready();
+    if (wait_stream_health_refresh(stream_heap_reserve_bytes, stream_largest_block_reserve_bytes,
+                                   allow_disconnected))
         return true;
-    log_upload_health("probe_stream", stream_heap_reserve_bytes,
-                      stream_largest_block_reserve_bytes);
+    log_upload_health("probe_stream", stream_heap_reserve_bytes, stream_largest_block_reserve_bytes,
+                      allow_disconnected);
     return false;
 }
 

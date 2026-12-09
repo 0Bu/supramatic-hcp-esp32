@@ -5,9 +5,12 @@
 Select the firmware version in the LAN dashboard to check for a stable release.
 A newer release opens a confirmation dialog. Select **Install** to close the
 dialog and start the update. The dashboard shows progress at the bottom of the
-screen and verifies the boot slot after probation. Keep the door stationary.
+screen and verifies the boot slot after probation. Keep the door stationary when
+connected to the drive.
 The ESP32 downloads the signed app over HTTPS and may restart for HCP
-qualification. Installation requires live bus feedback and matching ULP firmware.
+qualification. Installation requires either live bus feedback with matching ULP
+firmware or a verified, fault-free ULP resident after at least 5 seconds of HCP
+bus silence (disconnected AtomS3 Lite).
 If its clock is unset, the ESP32 synchronizes with `time.cloudflare.com`
 to validate the HTTPS certificate.
 If the connection is lost, check the recorded status before another attempt.
@@ -23,7 +26,8 @@ device's LAN origin. The `--check` command validates the bundle and makes only
 read-only requests (`GET /session`, `POST /mcp` for `get_diagnostics`, and
 `GET /ota/status`). Use `--roundtrip` before pushing firmware changes to qualify
 and deploy the candidate, verify candidate diagnostics, ULP qualification, and
-`POST /ota/stable/check` (`X-OTA-Stream-Probe: 1`), and restore the baseline via
+`POST /ota/stable/check` (`X-OTA-Stream-Probe: 1`, which exercises the HTTPS
+release stream headroom without writing flash), and restore the baseline via
 `X-OTA-Rollback: previous-slot`. The default command performs a one-way
 qualification and update:
 
@@ -43,15 +47,15 @@ never Stable HTTPS OTA): sending `X-OTA-Rollback: previous-slot` admits a signed
 `stable` image whose version and `app_elf_sha256` exactly match the confirmed
 `stable` application still residing in the inactive OTA slot, while preserving
 all signature, channel, profile, ULP-contract, and ULP-proof checks. Use
-`--roundtrip` before pushing firmware changes to deploy the candidate, verify
-diagnostics, ULP qualification, and `POST /ota/stable/check` with
-`X-OTA-Stream-Probe: 1` (which exercises the HTTPS release stream headroom
-without writing flash), and restore the baseline image via `previous-slot`. Use
 the deployment client for ULP bundles. Stable firmware rejects development
 images.
 UART requires a fresh drive pause receipt.
-ULP requires current-lifetime restart and scratch-flash evidence, live bus
-continuity and a matching signed resident contract.
+ULP requires either current-lifetime restart and scratch-flash evidence with
+live bus continuity and a matching signed resident contract, or a verified
+fault-free ULP resident with at least 5 seconds of continuous HCP bus silence
+(disconnected AtomS3 Lite, without running live-bus restart/scratch-flash
+probes). Disconnected updates retain motion inhibit and abort or roll back if
+drive traffic appears during upload, boot selection, or probation.
 
 During upload, reboot and probation the HCP owner processes neutral replies
 with motion inhibited. Signature verification precedes boot selection. The

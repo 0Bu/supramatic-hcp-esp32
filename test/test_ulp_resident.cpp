@@ -238,6 +238,45 @@ int main() {
         assert(reset_inhibit_confirmed(true, false, true, true, 1'000'000, 1'000'001 + lease_us, 7,
                                        12, state));
     }
+    // update_inhibit_confirmed(): live healthy drain vs. quiet disconnected fault-free resident.
+    {
+        State state{};
+        state.magic            = magic;
+        state.schema           = schema;
+        state.cookie           = 99;
+        state.entries          = 1;
+        state.bit_cycles       = 322;
+        state.control_epoch    = 7;
+        state.control_sequence = 12;
+        state.inhibited        = 1;
+
+        assert(!update_inhibit_confirmed(false, true, true, true, true, 1'000'000, 1'001'000, 7, 12,
+                                         99, state));
+        assert(!update_inhibit_confirmed(true, true, false, true, true, 1'000'000, 1'001'000, 7, 12,
+                                         99, state));
+        assert(update_inhibit_confirmed(true, true, true, true, true, 1'000'000, 1'001'000, 7, 12,
+                                        99, state));
+
+        // Disconnected quiet path (!report_recent): requires fault-free resident & > lease_us,
+        // even if stale LP state.inhibited was 0 from before unplugging.
+        state.inhibited = 0;
+        assert(!update_inhibit_confirmed(true, false, false, true, true, 1'000'000,
+                                         1'000'000 + lease_us, 7, 12, 99, state));
+        assert(update_inhibit_confirmed(true, false, false, true, true, 1'000'000,
+                                        1'000'001 + lease_us, 7, 12, 99, state));
+        for (unsigned fault = 0; fault < 7; ++fault) {
+            auto bad = state;
+            if (fault == 0) bad.pin_faults = 1;
+            if (fault == 1) bad.stack_faults = 1;
+            if (fault == 2) bad.rx_timing_errors = 1;
+            if (fault == 3) bad.tx_timing_errors = 1;
+            if (fault == 4) bad.cookie = 98;
+            if (fault == 5) bad.entries = 2;
+            if (fault == 6) bad.bit_cycles = 199;
+            assert(!update_inhibit_confirmed(true, false, false, true, true, 1'000'000,
+                                             1'000'001 + lease_us, 7, 12, 99, bad));
+        }
+    }
     std::puts("ULP resident view: old/new opaque layouts, bounds, torn reads and original "
               "timestamps passed");
 }
