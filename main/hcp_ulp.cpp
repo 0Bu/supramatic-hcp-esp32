@@ -467,6 +467,11 @@ bool UlpHcpBus::drained() const {
            report_.state.control_epoch == control_.epoch &&
            static_cast<int32_t>(report_.state.control_sequence - drain_sequence_) >= 0;
 }
+bool UlpHcpBus::update_inhibit_confirmed(uint64_t now_us) const {
+    return ulp::update_inhibit_confirmed(started_, report_recent_, healthy_, control_.inhibit != 0,
+                                         inhibit_published_, inhibit_published_us_, now_us,
+                                         control_.epoch, drain_sequence_, cookie_, report_.state);
+}
 bool UlpHcpBus::reset_inhibit_confirmed(uint64_t now_us) const {
     return ulp::reset_inhibit_confirmed(started_, report_recent_, control_.inhibit != 0,
                                         inhibit_published_, inhibit_published_us_, now_us,

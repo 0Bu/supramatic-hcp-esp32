@@ -184,6 +184,15 @@ bool transmit_drained(TickType_t wait) {
     return uart_wait_tx_done(port, wait) == ESP_OK;
 #endif
 }
+bool update_transmit_drained(uint64_t now_us, TickType_t wait) {
+#ifdef SUPRAMATIC_HCP_ULP
+    (void)wait;
+    return bus.update_inhibit_confirmed(now_us);
+#else
+    (void)now_us;
+    return uart_wait_tx_done(port, wait) == ESP_OK;
+#endif
+}
 bool reset_transmit_drained(uint64_t now_us, TickType_t wait) {
 #ifdef SUPRAMATIC_HCP_ULP
     (void)wait;
@@ -330,10 +339,11 @@ void bus_worker(void*) {
             door_target.interrupt(door_revision.load());
             door_receipt.finish(DoorReceiptState::Unknown);
             const auto request = update_request.load();
-            // OTA requires full healthy drain; physical reset and recovery reboot confirm
-            // bus/ULP inhibition without deadlocking on a faulted or halted ULP.
+            // Live-bus OTA requires full healthy drain; quiet disconnected OTA confirms inhibition
+            // once the fault-free resident passes its control lease. Physical reset and recovery
+            // reboot also avoid deadlocking on a faulted or halted ULP.
             if (retired && request && update_ack.load() != request &&
-                transmit_drained(pdMS_TO_TICKS(10)))
+                update_transmit_drained(command_now, pdMS_TO_TICKS(10)))
                 update_ack.store(request);
             if (retired && reset_inhibited.load() && !reset_inhibit_ack.load() &&
                 reset_transmit_drained(command_now, pdMS_TO_TICKS(10)))
@@ -579,7 +589,12 @@ bool update_inhibit_acknowledged() {
 }
 bool acquire_update_inhibit() {
     if (!request_update_inhibit()) return false;
-    for (unsigned i = 0; i < 200; ++i) {
+#ifdef SUPRAMATIC_HCP_ULP
+    constexpr unsigned wait_ms = 650;
+#else
+    constexpr unsigned wait_ms = 200;
+#endif
+    for (unsigned i = 0; i < wait_ms; ++i) {
         if (update_inhibit_acknowledged()) return true;
         vTaskDelay(pdMS_TO_TICKS(1));
     }

@@ -261,9 +261,16 @@ inline bool http_route_allowed_during_transfer(std::string_view uri, bool is_pos
            uri == "/debug/ulp/flash" || uri == "/debug/ulp/migration";
 }
 
+inline bool ulp_resident_ready(const GarageObservation& bus) {
+    const auto& u = bus.transport.ulp;
+    return u.enabled && u.verified_at_boot && u.cookie && u.entries == 1 && u.bit_cycles >= 200 &&
+           u.bit_cycles <= 500 && !u.pin_faults && !u.stack_faults && !u.rx_timing_errors &&
+           !u.tx_timing_errors && !bus.transport.rx_driver_errors && !bus.transport.tx_errors;
+}
 inline uint32_t health_issues(const Health& h, const GarageObservation& bus, uint64_t now_us,
-                              uint32_t min_free    = heap_reserve_bytes,
-                              uint32_t min_largest = largest_block_reserve_bytes) {
+                              uint32_t min_free               = heap_reserve_bytes,
+                              uint32_t min_largest            = largest_block_reserve_bytes,
+                              bool     allow_disconnected_ulp = false) {
     const auto now = now_us / 1000;
     uint32_t   issues{};
     if (!h.connected) issues |= WifiUnavailable;
@@ -274,16 +281,18 @@ inline uint32_t health_issues(const Health& h, const GarageObservation& bus, uin
     if (h.free_internal < min_free) issues |= HeapReserve;
     if (h.largest_internal < min_largest) issues |= LargestBlockReserve;
     if (h.owner_stack < 4096) issues |= OwnerStackReserve;
-    if (!bus.responder_ready) issues |= HcpUnavailable;
+    if (!bus.responder_ready && !(allow_disconnected_ulp && ulp_resident_ready(bus)))
+        issues |= HcpUnavailable;
     if (!observation_fresh(true, bus.published_us, now_us, bus_worker_max_age_us))
         issues |= HcpStale;
     if (bus.stack_free_bytes < 1024) issues |= HcpStackReserve;
     return issues;
 }
 inline bool healthy(const Health& h, const GarageObservation& bus, uint64_t now_us,
-                    uint32_t min_free    = heap_reserve_bytes,
-                    uint32_t min_largest = largest_block_reserve_bytes) {
-    return health_issues(h, bus, now_us, min_free, min_largest) == 0;
+                    uint32_t min_free               = heap_reserve_bytes,
+                    uint32_t min_largest            = largest_block_reserve_bytes,
+                    bool     allow_disconnected_ulp = false) {
+    return health_issues(h, bus, now_us, min_free, min_largest, allow_disconnected_ulp) == 0;
 }
 // A live-drive update must retain valid traffic and reply progress, not just a task heartbeat.
 struct ProtocolWatch {

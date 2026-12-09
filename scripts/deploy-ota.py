@@ -176,7 +176,8 @@ def command(device, route, header, value):
 
 
 def qualify(device):
-    transient = ('update_busy', 'update_health', 'ulp_crc_observation_incomplete')
+    transient = ('update_busy', 'update_health', 'ulp_crc_observation_incomplete',
+                 'ulp_bus_quiet_observation_incomplete')
 
     def settled(status):
         return (status['busy'] or status['pending_verify'] or
@@ -413,7 +414,18 @@ def run_roundtrip(device, candidate_bundle, baseline_bundle, source):
         if status_new.get('slot') == source['slot']:
             raise DeploymentError('Candidate did not switch OTA slot')
         hcp = diag_new.get('hcp') or {}
-        if not (door_new.get('connected') or hcp.get('responder_ready')):
+        ulp = ((hcp.get('transport') or {}).get('ulp') or {})
+        ulp_intact = (
+            not (source.get('hcp') or {}).get('connected') and
+            ulp.get('verified_at_boot') is True and
+            bool(ulp.get('cookie')) and
+            ulp.get('entries') == 1 and
+            not ulp.get('pin_faults') and
+            not ulp.get('stack_faults') and
+            not ulp.get('rx_timing_errors') and
+            not ulp.get('tx_timing_errors')
+        )
+        if not (door_new.get('connected') or hcp.get('responder_ready') or ulp_intact):
             raise DeploymentError('Candidate HCP bus is not healthy')
         crash = diag_new.get('crash') or {}
         if crash.get('build_match') == 'running':

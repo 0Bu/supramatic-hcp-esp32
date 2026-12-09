@@ -628,7 +628,7 @@ function renderNotice(){
  const host=firmware.open?firmware:settings.open?settings:document.body;
  const toast=el('statusToast');
  if(toast.parentElement!==host)host.append(toast);
- const offerBlocked=firmware.open&&firmwareOffer&&!firmwareStationary(state);
+ const offerBlocked=firmware.open&&firmwareOffer&&!firmwareInstallable(state);
  const panelStatus=offerBlocked?t('firmwareStationary'):syslogOpen()?syslogIssue:'';
  const dragStatus=drag?.moved&&drag.canDrag&&drag.targetPct!==null?fmtPct(drag.targetPct):'';
  const value=firmwareActivity||dragStatus||notice||panelStatus||connectionStatus||doorStatus;
@@ -1105,7 +1105,7 @@ function controls(){
   firmwareDialog.close();
   notify(t('firmwareOfferExpired'));
  }
- update('firmwareInstall','disabled',blocked||firmwareRunning||!firmwareOffer||!firmwareStationary(state));
+ update('firmwareInstall','disabled',blocked||firmwareRunning||!firmwareOffer||!firmwareInstallable(state));
  renderDoor();
 }
 let statusBackoff=0,syslogBackoff=0;
@@ -1225,6 +1225,12 @@ function firmwareStationary(sample){
   doorStates.has(door?.state)&&!moving(door)&&door.error===false&&
   Number.isFinite(door.age_ms)&&door.age_ms>=0&&door.age_ms<=500;
 }
+function firmwareDisconnected(sample){
+ const age=sample?.door?.age_ms;
+ return sample?.stable_ota===true&&sample.connected===true&&sample.bus_seen===false&&
+  (age===null||(Number.isFinite(age)&&age>2000));
+}
+const firmwareInstallable=sample=>firmwareStationary(sample)||firmwareDisconnected(sample);
 function showFirmwareOffer(offer){
  firmwareOffer=offer;
  firmwareOfferExpires=performance.now()+120000;
@@ -1285,9 +1291,12 @@ async function checkFirmware(runningVersion,session){
 function requireFirmwareStationary(sample){
  if(!firmwareStationary(sample))throw new UiRequestError('firmwareStationary');
 }
+function requireFirmwareInstallable(sample){
+ if(!firmwareInstallable(sample))throw new UiRequestError('firmwareStationary');
+}
 async function firmwareSource(){
  const sample=await api('/status');
- requireFirmwareStationary(sample);
+ requireFirmwareInstallable(sample);
  const ota=await api('/ota/status');
  if(!stableVersion(sample.version)||sample.version!==ota.version||
     !firmwareDigest(ota.elf_sha256)||!/^ota_[01]$/.test(ota.slot)||
@@ -1306,7 +1315,7 @@ async function firmwareAdmission(){
   const ota=await api('/ota/status');
   if(ota.busy!==false||ota.pending_verify!==false||ota.boot_confirmed!==true)
    throw new UiRequestError('firmwarePreparationFailed');
-  if(!['update_health','ulp_crc_observation_incomplete'].includes(ota.update_blocked))
+  if(!['update_health','ulp_crc_observation_incomplete','ulp_bus_quiet_observation_incomplete'].includes(ota.update_blocked))
    return ota.update_blocked;
  },35,'firmwarePreparationFailed');
 }

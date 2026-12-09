@@ -28,10 +28,17 @@ inline uint32_t checksum(const Receipt& r) {
     for (size_t i = 0; i < offsetof(Receipt, check); ++i) h = (h ^ p[i]) * 16777619U;
     return h;
 }
-inline bool valid(const Receipt& r) {
-    return r.magic == 0x55434f31 && r.nonce && r.cookie && r.state >= Receiving &&
+inline constexpr uint32_t live_magic         = 0x55434f31;
+inline constexpr uint32_t disconnected_magic = 0x55434431;
+inline bool               valid(const Receipt& r) {
+    return r.magic == live_magic && r.nonce && r.cookie && r.state >= Receiving &&
            r.state <= Cancelling && r.check == checksum(r);
 }
+inline bool disconnected_valid(const Receipt& r) {
+    return r.magic == disconnected_magic && r.nonce && r.cookie && r.state >= Receiving &&
+           r.state <= Cancelling && r.check == checksum(r);
+}
+inline bool any_valid(const Receipt& r) { return valid(r) || disconnected_valid(r); }
 inline bool passed(const flash::Receipt& f, const uint8_t* elf, uint32_t cookie) {
     return flash::valid(f) && f.state == flash::Passed && !f.error && f.restored &&
            f.pass == flash::passes && f.written == flash::bytes * flash::passes &&
@@ -53,7 +60,7 @@ inline bool source(const Receipt& r, const flash::Receipt& f, const RestartRecei
                    const uint8_t* elf, const uint8_t* contract, const GarageObservation& o,
                    uint64_t now, uint32_t crc_count = 0) {
     if (!live(o, now, crc_count)) return false;
-    if (r.magic == 0x55434f31) {
+    if (r.magic == live_magic) {
         const bool current = (r.state == Confirmed && !std::memcmp(r.to, elf, 32)) ||
                              (r.state == Retryable && !std::memcmp(r.from, elf, 32));
         return root_valid(r, f, contract) && current && r.cookie == o.transport.ulp.cookie &&
@@ -61,6 +68,20 @@ inline bool source(const Receipt& r, const flash::Receipt& f, const RestartRecei
     }
     return r.magic == 0 && passed(f, elf, o.transport.ulp.cookie) && restart_valid(restart, elf) &&
            restart.cookie == o.transport.ulp.cookie && f.scans == o.counters.scan_polls;
+}
+inline bool disconnected_continuity_intact(const Receipt& r, const uint8_t* elf,
+                                           const uint8_t* contract, const GarageObservation& o,
+                                           uint64_t now) {
+    const auto& u = o.transport.ulp;
+    const bool  sender =
+        (r.state == Receiving || r.state == Selected) && !std::memcmp(r.from, elf, 32);
+    const bool candidate =
+        (r.state == Probation || r.state == CommitReady) && !std::memcmp(r.to, elf, 32);
+    return disconnected_valid(r) && !std::memcmp(r.contract, contract, 128) &&
+           (sender || candidate) && resident_intact(o, now) && bus_absent(o, now) &&
+           u.cookie == r.cookie && u.bit_cycles == r.bit_cycles &&
+           o.counters.accepted_requests == r.root_check && o.counters.scan_polls == r.scans &&
+           o.counters.status_polls == r.polls && o.transport.replies == r.replies;
 }
 inline bool continuity_intact(const Receipt& r, const flash::Receipt& f, const uint8_t* elf,
                               const uint8_t* contract, const GarageObservation& o, uint64_t now,
