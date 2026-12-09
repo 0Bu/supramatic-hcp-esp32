@@ -1702,13 +1702,15 @@ function cancelMotionWatch(){
 function scheduleMotionRead(){
  const door=freshDoor();
  const feedback=freshBusFeedback();
- const aging=feedback&&feedbackDeadline()-performance.now()<1500;
+ const remaining=feedback?feedbackDeadline()-performance.now():-Infinity;
+ const aging=feedback&&remaining<1500;
  const active=(!!door&&(moving(door)||Number.isFinite(door.target_position_200)))||aging;
  const terminal=!!doorReceiptWatch&&doorReceiptWatch.receipt?.revision===doorReceiptWatch.revision&&
   doorReceiptWatch.receipt.command===doorReceiptWatch.command&&terminalReceiptStates.has(doorReceiptWatch.receipt.state);
  const watching=!!doorReceiptWatch&&!terminal&&token===doorReceiptWatch.session&&performance.now()<doorReceiptWatch.waitUntil;
  if(document.hidden||busy||motionTimer!==null||(!feedback&&!watching))return;
- motionTimer=setTimeout(()=>{motionTimer=null;refresh();},active||watching?500:1500);
+ const delay=active||watching?500:Math.max(500,Math.min(1500,Math.floor(remaining)-500));
+ motionTimer=setTimeout(()=>{motionTimer=null;refresh();},delay);
 }
 function sendDoor(command,guard=()=>true){
  const allowed=()=>{

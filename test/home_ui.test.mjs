@@ -991,8 +991,8 @@ test('all bus feedback expires at a combined age of 2000 ms, including time spen
   return ok({ ...status, door: { ...door } });
  }, { qrcode, performance: { now: () => now } });
  await settle();
- now+=1500;
- await ui.expire(1500);
+ now+=1450;
+ await ui.expire(1450);
  assert.equal(ui.paths().filter(path=>path==='/status').length,2);
  now+=1950; // 50 ms on the device + 1950 ms in the browser is still valid.
  await ui.fire('doorArt:click', { detail: 0 });
@@ -1007,7 +1007,22 @@ test('all bus feedback expires at a combined age of 2000 ms, including time spen
  assert.equal(ui.element('doorLight').disabled,true);
  await ui.fire('doorArt:click', { detail: 0 });
  assert.equal(ui.posts().length,1);
+ // Idle renewal preserves 500 ms RTT headroom above the 1500 ms remaining threshold.
+ door = { ...status.door, state: 'closed', position_200: 0, error: false, age_ms: 350 };
+ latency=100;
+ await ui.poll();
+ const renewal = [...ui.timers.values()].find(entry => entry.ms === 1050);
+ assert.ok(renewal, 'expected idle renewal at 1050 ms instead of 1500 ms');
+ const beforeRenew = ui.paths().filter(path => path === '/status').length;
+ now+=1050;
+ await ui.expire(1050);
+ assert.equal(ui.paths().filter(path => path === '/status').length, beforeRenew + 1);
+ assert.equal(ui.element('doorArt').disabled, false);
+ assert.equal(ui.element('doorLight').disabled, false);
+ assert.equal(ui.element('statusToast').textContent, '');
+ assert.notEqual(ui.element('homekitDrive').textContent, 'Nicht verfügbar');
  latency=0;
+ door = { ...status.door, state: 'closed', position_200: 0, error: false, age_ms: 50 };
  // Aging feedback (1900 ms) is already stale 400 ms later (1900 + 400 = 2300 ms > 2000 ms)
  // and immediately blocks interaction + updates UI while fast-polling at 500 ms.
  door = { ...door, age_ms: 1900 };
