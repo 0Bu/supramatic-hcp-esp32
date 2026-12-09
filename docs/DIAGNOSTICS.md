@@ -11,9 +11,17 @@ MCP tools are `get_diagnostics`, `get_door_state`, `get_syslog_status`
 and `get_ota_status`. Send one request per POST. Diagnostics are accessed via
 `POST /mcp` (`get_diagnostics`) and UDP Syslog.
 
+In `GET /status`, `door.age_ms` gives the age of the oldest reported drive
+measurement, including time spent in the owner snapshots. When no drive field
+is available, it gives the age of the last known bus contact, or `null` if
+there is none. The dashboard adds the time elapsed since it requested the
+status. Door and lamp controls expire when the combined age exceeds two seconds.
+
 A LAN door request returns `door_revision`. Its current `command_receipt`
 reports staged intent and observed fresh HCP feedback for that revision.
-Another controller may have caused the observed state.
+The dashboard follows an open or close request for up to 50 seconds. When the
+drive reports the outcome, the dashboard shows it for eight seconds. Another
+controller may have caused the observed state.
 
 `crash.build_match` assigns a stored crash to the running ELF when its full
 digest matches. Use `scripts/symbolize-crash.py` with the saved `get_diagnostics`

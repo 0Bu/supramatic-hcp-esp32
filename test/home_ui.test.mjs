@@ -982,17 +982,32 @@ test('moving door with drive error keeps stop enabled while blocking drag and st
  assert.equal(ui.element('doorArt').getAttribute('aria-label'), 'Garagentor');
 });
 
-test('aging bus feedback expires at 2000 ms combined age and fast-polls at 500 ms while keeping healthy 3 s polls responsive', async () => {
- let now = 1000;
+test('all bus feedback expires at a combined age of 2000 ms, including time spent waiting for HTTP', async () => {
+ let now = 1000, latency = 0;
  let door = { ...status.door, state: 'closed', position_200: 0, error: false, age_ms: 50 };
- const ui = loadUi((path, options, fallback) => path === '/status' ?
-  ok({ ...status, door: { ...door } }) : fallback(path), { qrcode, performance: { now: () => now } });
+ const ui = loadUi((path, options, fallback) => {
+  if(path!=='/status')return fallback(path);
+  now+=latency;
+  return ok({ ...status, door: { ...door } });
+ }, { qrcode, performance: { now: () => now } });
  await settle();
- // Healthy feedback stays interactive 2.5 s after the last 3 s poll (no dropped click).
- now += 2500;
+ now+=1500;
+ await ui.expire(1500);
+ assert.equal(ui.paths().filter(path=>path==='/status').length,2);
+ now+=1950; // 50 ms on the device + 1950 ms in the browser is still valid.
  await ui.fire('doorArt:click', { detail: 0 });
- assert.equal(ui.posts().length, 1);
- assert.equal(ui.posts()[0].options.body.get('command'), 'open');
+ assert.equal(ui.posts().length,1);
+ assert.equal(ui.posts()[0].options.body.get('command'),'open');
+ latency=1000;
+ await ui.poll();
+ now+=951;
+ await ui.expire(951);
+ assert.equal(ui.element('homekitDrive').textContent,'Nicht verfügbar');
+ assert.equal(ui.element('doorArt').disabled,true);
+ assert.equal(ui.element('doorLight').disabled,true);
+ await ui.fire('doorArt:click', { detail: 0 });
+ assert.equal(ui.posts().length,1);
+ latency=0;
  // Aging feedback (1900 ms) is already stale 400 ms later (1900 + 400 = 2300 ms > 2000 ms)
  // and immediately blocks interaction + updates UI while fast-polling at 500 ms.
  door = { ...door, age_ms: 1900 };
@@ -1067,6 +1082,53 @@ test('door messages follow only the acknowledged command revision and reported d
  await ui.poll();
  assert.equal(ui.element('statusToast').textContent,'');
  assert.equal(ui.posts().length,1);
+});
+
+test('endpoint travel watches accept late matching feedback until the travel deadline',async()=>{
+ for(const [command,result,arrival,expected] of [
+  ['open','target_observed',49000,'Tor als offen gemeldet.'],
+  ['close','unknown',16000,'Ausführung nicht bestätigt.'],
+  ['open','target_observed',51000,'']
+ ]){
+  let now=1000;
+  const opening=command==='open';
+  let door={...status.door,state:opening?'closed':'open',position_200:opening?0:200};
+  const ui=loadUi((path,options,fallback)=>{
+   if(path==='/motion')return ok({ok:true,door_revision:7});
+   if(path==='/status')return ok({...status,door});
+   return fallback(path);
+  },{qrcode,performance:{now:()=>now}});
+  await settle();
+  await ui.fire('doorArt:click',{detail:0});
+  assert.equal(ui.posts()[0].options.body.get('command'),command);
+
+  now+=4000;
+  door.command_receipt={revision:7,command:opening?'close':'open',state:'target_observed'};
+  await ui.poll();
+  assert.equal(ui.element('statusToast').textContent,'Keine passende Rückmeldung zum Auftrag.');
+  now+=9000;
+  await ui.poll();
+  assert.equal(ui.element('statusToast').textContent,'');
+
+  if(result==='unknown'){
+   door={...door,state:'closing',position_200:100,
+    command_receipt:{revision:7,command,state:'direction_observed'}};
+   await ui.poll();
+   assert.equal(ui.element('statusToast').textContent,'Schließt · 50 %');
+  }
+  now=1000+arrival;
+  door={...door,state:result==='unknown'?'stopped':'open',position_200:result==='unknown'?80:200,
+   command_receipt:{revision:7,command,state:result}};
+  await ui.poll();
+  assert.equal(ui.element('statusToast').textContent,expected);
+  now+=7999;
+  await ui.poll();
+  assert.equal(ui.element('statusToast').textContent,expected);
+  now+=1;
+  await ui.poll();
+  assert.equal(ui.element('statusToast').textContent,'');
+  assert.equal(ui.posts().length,1);
+ }
 });
 
 test('door status cannot advance the receipt while a different boot session is being read',async()=>{

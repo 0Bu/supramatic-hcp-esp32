@@ -13,6 +13,7 @@
 #include "diagnostics.hpp"
 #include "logic/wifi_rollback.hpp"
 #include "esp_http_server.h"
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
@@ -140,7 +141,53 @@ Request lan(FormAction action) {
     return req;
 }
 void no_writes(unsigned previous) { assert(writes + unpairs + verifiers == previous); }
-int  main() {
+void check_door_status_age(httpd_req_t* req) {
+    View                          view{};
+    supramatic::GarageObservation observation{};
+    auto&                         garage = observation.garage;
+    // The setup owner publishes before the 32-bit millisecond rollover. HTTP serves the view after
+    // it.
+    clock_ms                    = static_cast<uint64_t>(UINT32_MAX) + 100;
+    view.uptime                 = clock_ms - 300;
+    const uint64_t owner_us     = view.uptime * 1000;
+    observation.published_us    = owner_us;
+    observation.responder_ready = true;
+    auto expect_age             = [&](const char* json_age) {
+        set_door_feedback(view, observation, owner_us);
+        assert(send_status(req, view) == ESP_OK);
+        assert(response.find(std::string("\"age_ms\":") + json_age + ",") != std::string::npos);
+    };
+    expect_age("null"); // No bus contact.
+    garage.bus_seen    = true;
+    garage.last_bus_us = owner_us + 1;
+    expect_age("null"); // Future observation.
+    garage.last_bus_us = 0;
+    expect_age("4294967395"); // Known contact at boot, now disconnected.
+    garage.last_bus_us = owner_us;
+    expect_age("300"); // Poll without motor feedback.
+    garage.state       = supramatic::DoorState::Closed;
+    garage.state_valid = garage.position_valid = garage.light_valid = garage.actuator_error_valid =
+        true;
+    garage.last_state_us = garage.last_position_us = garage.last_light_us = garage.last_error_us =
+        owner_us;
+    // A recent poll cannot refresh any published motor field. Its age includes 300 ms in the cache.
+    using supramatic::GarageSnapshot;
+    for (const auto stamp : {&GarageSnapshot::last_state_us, &GarageSnapshot::last_position_us,
+                             &GarageSnapshot::last_light_us, &GarageSnapshot::last_error_us}) {
+        garage.*stamp = owner_us - 1'900'000;
+        expect_age("2200");
+        garage.*stamp = owner_us;
+    }
+    // Expired fields are omitted. Only values still published contribute to the age.
+    garage.last_light_us = owner_us - 2'001'000;
+    expect_age("300");
+    assert(response.find("\"light\":null") != std::string::npos);
+    observation.responder_ready = false;
+    garage.last_state_us        = owner_us - 1'900'000;
+    expect_age("300"); // OTA must see actual contact age when the bus worker is unavailable.
+    assert(response.find("\"bus_seen\":false") != std::string::npos);
+}
+int main() {
     std::memcpy(config.code, "13579246", 9);
     std::memcpy(config.active.ssid, "saved-network", 14);
     config.pairing_pending = 0;
@@ -234,6 +281,7 @@ int  main() {
     view.uptime = 100;
     clock_ms    = 601;
     assert(send_status(&req, view) == ESP_FAIL && http_status == 503);
+    check_door_status_age(&req);
     view.connected          = true;
     view.network.associated = view.network.gateway_verified = true;
     view.network.rssi                                       = -48;
@@ -261,8 +309,9 @@ int  main() {
     view.door_light_control = {true, true, UINT64_MAX};
     view.door_control       = {true, true, 42, UINT64_MAX, true, 66};
     view.door_receipt       = {UINT32_MAX, supramatic::DoorCommand::Position,
-                                supramatic::DoorReceiptState::DirectionObserved};
+                               supramatic::DoorReceiptState::DirectionObserved};
     assert(send_status(&req, view) == ESP_OK && http_status == 200);
+    assert(response.find("\"age_ms\":null,") != std::string::npos);
     assert(normalize_door_name(std::string(door_name_max_bytes, '"'), view.door_name));
     assert(send_status(&req, view) == ESP_OK && http_status == 200);
     assert(supramatic::json::json_syntax_valid(response.data(), response.size()));
@@ -270,10 +319,10 @@ int  main() {
     assert(send_status(&req, view) == ESP_OK && http_status == 200);
     assert(response.find("\"target_position_200\":66") != std::string::npos);
     assert(response.find("\"light_pending\":true,\"light_target\":true,\"light_revision\":"
-                           "\"18446744073709551615\"") != std::string::npos);
+                         "\"18446744073709551615\"") != std::string::npos);
     assert(response.find("\"storage_error\":true") != std::string::npos);
     assert(response.find("\"command_receipt\":{\"revision\":4294967295,\"command\":\"position\","
-                           "\"state\":\"direction_observed\"}") != std::string::npos);
+                         "\"state\":\"direction_observed\"}") != std::string::npos);
     assert(
         response.find("\"matter_fault\":\"leave_event_create\",\"matter_fault_code\":4294967295") !=
         std::string::npos);
@@ -301,5 +350,5 @@ int  main() {
     std::printf("STATUS_JSON %s\n", response.c_str());
     std::puts(
         "Home management: untimed unpaired code access, paired-code rejection, UI rotation/unpair, "
-         "preserved Wi-Fi, session checks and storage failures passed");
+        "preserved Wi-Fi, session checks and storage failures passed");
 }

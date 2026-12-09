@@ -610,7 +610,10 @@ const errorMessage=error=>error instanceof UiRequestError?error.message:t('reque
 let state=null, statusAt=null, token='', busy=false, reading=null, pair=null, matterPair=null;
 let noticeTimer, notice='', connectionStatus='', doorStatus='', firmwareActivity='';
 let syslogIssue='';
-let doorReceiptWatch=null, motionTimer=null, pendingPositionTarget=null;
+let doorReceiptWatch=null, motionTimer=null, feedbackTimer=null, pendingPositionTarget=null;
+// The drive can report the endpoint up to 45 seconds after it first reports movement.
+const travelReceiptWindowMs=50000, receiptNoticeMs=8000;
+const terminalReceiptStates=new Set(['target_observed','expired','rejected','unknown']);
 let firmwareOffer=null, firmwareOfferExpires=0, firmwareAttempt=null, firmwareRunning=false;
 const el=id=>document.getElementById(id);
 function update(id,key,value){
@@ -697,12 +700,23 @@ function scheduleLightRead(){
 }
 const doorStates=new Set(['closed','opening','open','closing','stopped','half_open','vent','moving_to_half','moving_to_vent']);
 const moving=door=>['opening','closing','moving_to_half','moving_to_vent'].includes(door.state);
+function feedbackDeadline(){
+ const age=state?.door?.age_ms;
+ if(statusAt===null||!state?.bus_seen||!Number.isFinite(age)||age<0||age>2000)return -Infinity;
+ return statusAt+2000-age;
+}
 function freshBusFeedback(){
- const door=state?.door;
- if(!statusFresh()||!state.bus_seen||!Number.isFinite(door?.age_ms)||door.age_ms<0||door.age_ms>2000)return null;
- const elapsed=Math.max(0,performance.now()-statusAt);
- const limit=door.age_ms>500?2001:6000;
- return door.age_ms+elapsed<limit?door:null;
+ return !document.hidden&&performance.now()<=feedbackDeadline()?state.door:null;
+}
+function scheduleFeedbackExpiry(){
+ clearTimeout(feedbackTimer);
+ const remaining=feedbackDeadline()-performance.now();
+ if(!document.hidden&&remaining>=0){
+  feedbackTimer=setTimeout(()=>{
+   if(freshBusFeedback())scheduleFeedbackExpiry();
+   else renderDoor();
+  },Math.floor(remaining)+1);
+ }
 }
 function freshDoor(){
  const door=freshBusFeedback();
@@ -769,8 +783,8 @@ function travelMessage(door){
  const watch=doorReceiptWatch;
  const now=performance.now();
  const watchTarget=watch?.command==='position'&&token===watch.session&&watch.targetPct!=null&&
-  now<watch.showUntil&&((!watch.matched&&now<watch.waitUntil)||
-  (watch.receipt?.revision===watch.revision&&
+  now<watch.trackUntil&&((!watch.matched&&now<watch.waitUntil)||
+  (watch.receipt?.revision===watch.revision&&watch.receipt.command===watch.command&&
    ['planning','staged','direction_observed'].includes(watch.receipt.state)))?watch.targetPct:null;
  const target=Number.isFinite(door.target_position_200)?Math.round(door.target_position_200/2):
   (watchTarget??pendingPositionTarget);
@@ -793,17 +807,15 @@ function renderDoorMessage(door){
 function receiptMessage(door){
  const watch=doorReceiptWatch;
  const now=performance.now();
- if(!door||!watch||token!==watch.session||now>=watch.showUntil)return '';
+ if(!door||!watch||token!==watch.session||now>=(watch.terminalUntil??watch.trackUntil))return '';
  const receipt=watch.receipt;
  if(receipt?.revision!==watch.revision||receipt.command!==watch.command){
   if(watch.matched)return '';
-  if(watch.command==='position'&&now<watch.waitUntil)return '';
-  if(watch.command==='position'&&!watch.terminalShown){
-   watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
-  }
-  return now<watch.waitUntil?t('commandAwaitingFeedback'):t('commandFeedbackMissing');
+  if(now<watch.waitUntil)return watch.command==='position'?'':t('commandAwaitingFeedback');
+  return now<watch.waitUntil+receiptNoticeMs?t('commandFeedbackMissing'):'';
  }
  watch.matched=true;
+ if(watch.command!=='stop'&&terminalReceiptStates.has(receipt.state))watch.terminalUntil??=now+receiptNoticeMs;
  switch(receipt.state){
   case 'planning':return watch.command==='position'?'':t('commandAwaitingBus');
   case 'staged':return watch.command==='position'?'':t('commandStaged');
@@ -814,21 +826,9 @@ function receiptMessage(door){
   case 'target_observed':
    if(watch.command==='position')return '';
    return watch.command==='open'?t('openObserved'):watch.command==='close'?t('closedObserved'):t('stopObserved');
-  case 'expired':
-   if(watch.command==='position'&&!watch.terminalShown){
-    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
-   }
-   return t('commandExpired');
-  case 'rejected':
-   if(watch.command==='position'&&!watch.terminalShown){
-    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
-   }
-   return t('hcpRejected');
-  case 'unknown':
-   if(watch.command==='position'&&!watch.terminalShown){
-    watch.terminalShown=true;watch.showUntil=Math.min(watch.showUntil,now+8000);
-   }
-   return t('commandUnconfirmed');
+  case 'expired':return t('commandExpired');
+  case 'rejected':return t('hcpRejected');
+  case 'unknown':return t('commandUnconfirmed');
   default:return '';
  }
 }
@@ -872,7 +872,7 @@ function renderPopupDetails(door,lightLabel){
  text('homekitStatus',t('paired'));
  text('homekitControllers',Number.isInteger(controllers)?numberFormat.format(controllers):'—');
  text('homekitDrive',door?(door.error?t('driveFault'):t('connected')+' · '+doorStateLabel(door.state)):
-  state?.bus_seen?t('connected'):t('unavailable'));
+  freshBusFeedback()?t('connected'):t('unavailable'));
  const hasAuth=typeof state?.homekit_authenticated==='boolean';
  update('homekitAuthRow','hidden',!hasAuth);
  if(hasAuth){
@@ -1113,6 +1113,7 @@ function refresh(force=false){
  if(busy||document.hidden)return Promise.resolve();
  if(!force&&statusBackoff>0){--statusBackoff;return Promise.resolve();}
  if(reading)return reading;
+ clearTimeout(motionTimer);motionTimer=null;
  reading=(async()=>{
   try{
    const pollStarted=performance.now();
@@ -1123,6 +1124,7 @@ function refresh(force=false){
    const previousDoor=freshDoor();
    if(typeof next.uptime_ms==='number'&&next.uptime_ms<state?.uptime_ms)doorReceiptWatch=null;
    state=next;statusAt=pollStarted;
+   scheduleFeedbackExpiry();
    rememberTravel(previousDoor,freshDoor());
    observeLight(state.door);
    if(!state.hap_ready||state.storage_error){pair=null;token='';}
@@ -1161,6 +1163,7 @@ function refresh(force=false){
    cancelLightWatch();
    cancelMotionWatch();
    doorReceiptWatch=null;
+   clearTimeout(feedbackTimer);
    state=null;statusAt=null;token='';pair=null;matterPair=null;lastTravel=null;
    connectionStatus=errorMessage(error);
    render();
@@ -1698,14 +1701,14 @@ function cancelMotionWatch(){
 }
 function scheduleMotionRead(){
  const door=freshDoor();
- const aging=!!state?.bus_seen&&statusFresh()&&Number.isFinite(state?.door?.age_ms)&&
-  state.door.age_ms>500&&state.door.age_ms<=2000;
+ const feedback=freshBusFeedback();
+ const aging=feedback&&feedbackDeadline()-performance.now()<1500;
  const active=(!!door&&(moving(door)||Number.isFinite(door.target_position_200)))||aging;
  const terminal=!!doorReceiptWatch&&doorReceiptWatch.receipt?.revision===doorReceiptWatch.revision&&
-  ['target_observed','expired','rejected','unknown'].includes(doorReceiptWatch.receipt.state);
+  doorReceiptWatch.receipt.command===doorReceiptWatch.command&&terminalReceiptStates.has(doorReceiptWatch.receipt.state);
  const watching=!!doorReceiptWatch&&!terminal&&token===doorReceiptWatch.session&&performance.now()<doorReceiptWatch.waitUntil;
- if(document.hidden||busy||motionTimer!==null||(!active&&!watching))return;
- motionTimer=setTimeout(()=>{motionTimer=null;refresh();},500);
+ if(document.hidden||busy||motionTimer!==null||(!feedback&&!watching))return;
+ motionTimer=setTimeout(()=>{motionTimer=null;refresh();},active||watching?500:1500);
 }
 function sendDoor(command,guard=()=>true){
  const allowed=()=>{
@@ -1718,7 +1721,8 @@ function sendDoor(command,guard=()=>true){
   const revision=response?.door_revision;
   if(document.hidden||response?.ok!==true||!diagnosticUint(revision)||!revision)return;
   const now=performance.now();
-  doorReceiptWatch={revision,command,session:token,matched:false,waitUntil:now+3500,showUntil:now+8000};
+  doorReceiptWatch={revision,command,session:token,matched:false,waitUntil:now+3500,
+   trackUntil:now+(command==='stop'?receiptNoticeMs:travelReceiptWindowMs)};
  });
 }
 async function sendDoorPosition(targetPct,guard=()=>true){
@@ -1739,7 +1743,7 @@ async function sendDoorPosition(targetPct,guard=()=>true){
    if(document.hidden||response?.ok!==true||!diagnosticUint(revision)||!revision)return;
    const now=performance.now();
    doorReceiptWatch={revision,command:'position',targetPct,session:token,matched:false,
-    waitUntil:now+3500,showUntil:now+50000,terminalShown:false};
+    waitUntil:now+3500,trackUntil:now+travelReceiptWindowMs};
   });
  }finally{
   pendingPositionTarget=null;
@@ -1785,7 +1789,7 @@ setInterval(()=>poll(),3000);
 window.addEventListener('online',()=>poll(true));
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
-  statusAt=null;lastTravel=null;doorReceiptWatch=null;cancelLightWatch();cancelMotionWatch();cancelDrag();controls();
+  clearTimeout(feedbackTimer);statusAt=null;lastTravel=null;doorReceiptWatch=null;cancelLightWatch();cancelMotionWatch();cancelDrag();controls();
  }else poll(true);
 });
 </script>
