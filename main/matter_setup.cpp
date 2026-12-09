@@ -18,6 +18,7 @@
 #include "esp_wifi.h"
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
+#include "mdns.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -1202,5 +1203,17 @@ bool get_pairing_codes(char* qr, size_t qr_cap, char* manual, size_t manual_cap)
     std::snprintf(qr, qr_cap, "%s", cached_copy_qr);
     std::snprintf(manual, manual_cap, "%s", cached_copy_manual);
     return true;
+}
+bool add_mdns_delegate_hostname(const char* hostname, uint32_t ipv4) {
+    if (!hostname || !hostname[0]) return false;
+    mdns_ip_addr_t address{};
+    address.addr.type            = ESP_IPADDR_TYPE_V4;
+    address.addr.u_addr.ip4.addr = ipv4;
+    const mdns_ip_addr_t* list   = ipv4 ? &address : nullptr;
+    if (!running.load()) return mdns_delegate_hostname_add(hostname, list) == ESP_OK;
+    if (!try_lock_chip_stack()) return false;
+    const bool ok = mdns_delegate_hostname_add(hostname, list) == ESP_OK;
+    chip::DeviceLayer::PlatformMgr().UnlockChipStack();
+    return ok;
 }
 } // namespace supramatic::matter_setup

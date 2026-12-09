@@ -16,6 +16,7 @@ bool           disconnected_active();
 enum class Eligibility : uint8_t { Blocked, Live, Disconnected };
 Eligibility eligibility(const ulp::RestartReceipt& restart);
 bool        eligible(const ulp::RestartReceipt& restart);
+bool        recovery_ready(const GarageObservation& observation);
 bool        begin(const uint8_t* target_elf, uint32_t nonce, const ulp::RestartReceipt& restart);
 enum class ProbationContinuity : uint8_t { Lost, AwaitingFirstStatus, Held };
 bool                held();

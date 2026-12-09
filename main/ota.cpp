@@ -477,22 +477,26 @@ bool transfer_active() noexcept {
     return transfer_quiesce_depth.load(std::memory_order_acquire) > 0;
 }
 void request_monitor_abort() { monitor_abort.store(true); }
-bool fault_recovery_ready() {
+bool fault_recovery_ready(const GarageObservation& observation) {
 #ifdef SUPRAMATIC_HCP_ULP
-    return activity.load() == 3 && boot_ok.load() && !pending.load() && !reboot_at.load() &&
-           phase.load() != Phase::Fault && !ulp_restart_at.load() && !flash_probe::busy() &&
+    if (activity.load() != 3 || !boot_ok.load() || pending.load() || reboot_at.load() ||
+        phase.load() == Phase::Fault || ulp_restart_at.load() || flash_probe::busy() ||
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
-           !ulp_migration::busy() &&
+        ulp_migration::busy() ||
 #endif
-           ulp_update::eligibility(previous_restart) == ulp_update::Eligibility::Live;
+        !ulp_update::recovery_ready(observation))
+        return false;
+    const auto* running = esp_ota_get_running_partition();
+    return native_confirmed(running) && same_slot(running, esp_ota_get_boot_partition());
 #else
+    (void)observation;
     return false; // UART cannot survive an unacknowledged reset of the sole responder.
 #endif
 }
-bool try_fault_recovery() {
+bool try_fault_recovery(const GarageObservation& observation) {
     unsigned idle = 0;
     if (!activity.compare_exchange_strong(idle, 3)) return false;
-    if (fault_recovery_ready()) return true;
+    if (fault_recovery_ready(observation)) return true;
     activity.store(0);
     return false;
 }

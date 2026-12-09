@@ -91,7 +91,7 @@ bool disconnected_during_upload{}, ota_abort_fails{};
 const unsigned* expected_stable_close{};
 #endif
 unsigned begins{}, writes{}, ends{}, aborts{}, selections{}, confirmations{}, rollbacks{},
-    restarts{}, stops{}, deletes{};
+    restarts{}, stops{}, deletes{}, boot_partition_reads{}, partition_state_reads{};
 unsigned               delay_calls{}, release_management_after_delays{};
 std::function<void()>  on_delay;
 uint64_t               log_baseline{};
@@ -171,9 +171,11 @@ const esp_partition_t* esp_ota_get_next_update_partition(const esp_partition_t*)
     return running == &part0 ? &part1 : &part0;
 }
 const esp_partition_t* esp_ota_get_boot_partition() {
+    ++boot_partition_reads;
     return selected_boot ? selected_boot : running;
 }
 esp_err_t esp_ota_get_state_partition(const esp_partition_t* slot, esp_ota_img_states_t* out) {
+    ++partition_state_reads;
     if (slot != running) {
         *out = inactive_state;
         if (inactive_state_override) return inactive_state_err;
@@ -403,7 +405,7 @@ void reset(bool preserve_ticket = false) {
     bus_during = timeout_during = lose_at_end = write_fail = begin_fail = end_fail = boot_fail =
         confirm_fail = timer_fail = check_lock = false;
     begins = writes = ends = aborts = selections = confirmations = rollbacks = restarts = stops =
-        deletes                                                                         = 0;
+        deletes = boot_partition_reads = partition_state_reads = 0;
     delay_calls = release_management_after_delays = 0;
     on_delay                                      = {};
     supramatic::diagnostics::LogWindow log_window{};
@@ -731,6 +733,7 @@ int main() {
 #include "ulp_ota_cases.hpp"
 #else
     reset();
+    assert(!ota::try_fault_recovery(observation) && !ota::fault_recovery_ready(observation));
     pause_ok = false;
     assert(upload() == ESP_FAIL && http_status == 409);
     assert(pause_requests == 1 && begins == 0 && writes == 0 && ends == 0 && selections == 0);

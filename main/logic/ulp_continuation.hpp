@@ -83,6 +83,19 @@ inline bool disconnected_continuity_intact(const Receipt& r, const uint8_t* elf,
            o.counters.accepted_requests == r.root_check && o.counters.scan_polls == r.scans &&
            o.counters.status_polls == r.polls && o.transport.replies == r.replies;
 }
+// Controlled HP fault-recovery restarts reboot the already-confirmed image while the ULP
+// coprocessor keeps answering HCP2 status polls neutrally. They never write flash or change
+// boot selection, so they require healthy live ULP continuity and an idle/terminal receipt
+// (from either a live or previously disconnected OTA) rather than scratch-flash OTA upload proofs.
+inline bool fault_recovery_receipt(const Receipt& r) {
+    if (r.magic == 0) return true;
+    return (r.magic == live_magic || r.magic == disconnected_magic) && r.check == checksum(r) &&
+           (r.state == Confirmed || r.state == Failed || r.state == Retryable);
+}
+inline bool fault_recovery(const Receipt& r, const GarageObservation& o, uint64_t now,
+                           uint32_t crc_count = 0) {
+    return live(o, now, crc_count) && fault_recovery_receipt(r);
+}
 inline bool continuity_intact(const Receipt& r, const flash::Receipt& f, const uint8_t* elf,
                               const uint8_t* contract, const GarageObservation& o, uint64_t now,
                               uint32_t crc_count = 0) {

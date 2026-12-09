@@ -16,9 +16,10 @@ struct TransferQuiesceGuard {
     TransferQuiesceGuard(const TransferQuiesceGuard&)            = delete;
     TransferQuiesceGuard& operator=(const TransferQuiesceGuard&) = delete;
 };
-// Exclusive fault recovery; never validates a pending image or bypasses ULP qualification.
-bool try_fault_recovery();
-bool fault_recovery_ready();
+// Exclusive fault recovery; never validates a pending image, alters OTA proofs, or restarts without
+// healthy live ULP bus continuity.
+bool try_fault_recovery(const GarageObservation& observation);
+bool fault_recovery_ready(const GarageObservation& observation);
 void request_monitor_abort();
 bool try_management();
 void end_management();

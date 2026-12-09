@@ -23,7 +23,8 @@
 using namespace supramatic;
 namespace {
 uint64_t clock_ms{};
-unsigned delays{}, stop_after{}, resets{}, commits{}, users{}, feeds{}, probes{}, aborts{};
+unsigned delays{}, stop_after{}, resets{}, commits{}, users{}, feeds{}, probes{}, aborts{},
+    recovery_probes{};
 unsigned heap_block = 32000, free_bytes = 64000, minimum_stack = 2000;
 bool     owner_live = true, fail_commit{}, qualify{}, requested{}, acknowledged{}, lease = true;
 bool     has_ledger{}, log_loaded{};
@@ -157,8 +158,11 @@ void poll(bool, uint64_t now) {
 }
 } // namespace syslog
 namespace ota {
-bool try_fault_recovery() { return qualify; }
-bool fault_recovery_ready() { return qualify; }
+bool try_fault_recovery(const GarageObservation&) {
+    ++recovery_probes;
+    return qualify;
+}
+bool fault_recovery_ready(const GarageObservation&) { return qualify; }
 bool try_management() { return !requested; }
 void end_management() {}
 void request_monitor_abort() { ++aborts; }
@@ -330,27 +334,32 @@ int main(int argc, char** argv) {
             ? 365
             : 130); // Persistent actual owner stall, while the independent monitor still runs.
     assert(monitoring::inhibited() && feeds > 100);
-    monitoring::recovery_tick();
-    assert(!requested && !resets); // Missing qualification holds.
+    GarageObservation obs{};
+    monitoring::recovery_tick(obs);
+    assert(!requested && !resets && recovery_probes == 1); // Missing qualification holds.
     if (blocked) {
         assert(!commits);
         return 0;
     }
     qualify = true;
-    monitoring::recovery_tick();
-    assert(requested && !resets && !commits);
-    monitoring::recovery_tick();
+    clock_ms += 500;
+    monitoring::recovery_tick(obs);
+    assert(!requested && !resets && recovery_probes == 1); // Stage-0 retries are throttled for 1 s.
+    clock_ms += 500;
+    monitoring::recovery_tick(obs);
+    assert(requested && !resets && !commits && recovery_probes == 2);
+    monitoring::recovery_tick(obs);
     assert(!commits); // No wait on the same bus task.
     acknowledged = true;
     fail_commit  = storage_failure;
-    monitoring::recovery_tick();
+    monitoring::recovery_tick(obs);
     assert(commits == 1 && !resets);
     clock_ms += 500;
     try {
-        monitoring::recovery_tick();
+        monitoring::recovery_tick(obs);
     } catch (const Stop&) {}
     assert(resets == (storage_failure ? 0U : 1U));
-    for (unsigned i = 0; i < 3; ++i) monitoring::recovery_tick();
+    for (unsigned i = 0; i < 3; ++i) monitoring::recovery_tick(obs);
     assert(commits == 1 &&
            stored.count == 1); // No retry/credit refund, even if commit was ambiguous.
     std::puts("Monitoring runtime: independent progress, real zero stack, deadline, qualification, "
