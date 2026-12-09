@@ -20,7 +20,7 @@ using supramatic::LightControlStatus;
 namespace {
 std::string name = "supramatic-hcp-esp32-ABCDEF123456", host;
 bool        ap_peer{}, published{}, delegated{}, read_failure{}, add_failure{}, delegate_failure{};
-unsigned    reads{}, adds{}, delegates{}, updates{}, removes{};
+unsigned    reads{}, adds{}, delegates{}, updates{}, clears{}, removes{}, service_removes{};
 uint32_t    delegated_ip{};
 std::string console;
 std::string setup_output;
@@ -58,7 +58,14 @@ esp_err_t mdns_delegate_hostname_add(const char* hostname, const mdns_ip_addr_t*
     return ESP_OK;
 }
 esp_err_t mdns_delegate_hostname_set_address(const char* hostname, const mdns_ip_addr_t* address) {
-    assert(std::string(hostname) == DEVICE_MDNS_LABEL && delegated && address && !address->next);
+    assert(std::string(hostname) == DEVICE_MDNS_LABEL && delegated);
+    if (!address) {
+        ++clears;
+        if (delegate_failure) return ESP_FAIL;
+        delegated_ip = 0;
+        return ESP_OK;
+    }
+    assert(!address->next && address->addr.type == ESP_IPADDR_TYPE_V4);
     ++updates;
     if (delegate_failure) return ESP_FAIL;
     delegated_ip = address->addr.u_addr.ip4.addr;
@@ -84,6 +91,14 @@ esp_err_t mdns_service_add_for_host(const char* instance, const char* service, c
     published = true;
     return ESP_OK;
 }
+esp_err_t mdns_service_remove_for_host(const char* instance, const char* service, const char* proto,
+                                       const char* hostname) {
+    assert(!instance && std::string(service) == "_http" && std::string(proto) == "_tcp" &&
+           std::string(hostname) == DEVICE_MDNS_LABEL);
+    ++service_removes;
+    published = false;
+    return ESP_OK;
+}
 int  httpd_req_to_sockfd(httpd_req_t*) { return 1; }
 bool setup_socket_peer(int descriptor) {
     assert(descriptor == 1);
@@ -102,19 +117,31 @@ esp_err_t httpd_req_get_hdr_value_str(httpd_req_t*, const char*, char* output, s
 #include "mdns_methods.inc"
 int main() {
     constexpr uint32_t ip = 0x070200c0;
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+    // Matter builds pre-register DEVICE_MDNS_LABEL in initialize_mdns() before CHIP starts.
+    delegated = true;
+#endif
     refresh_mdns(0, false, 0);
     assert(reads == 0);
     refresh_mdns(1, true, ip);
     assert(reads == 1 && adds == 1 && published);
     assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME);
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+    assert(delegated_ip == ip && delegates == 0 && updates == 1);
+#else
     assert(delegated_ip == ip && delegates == 1 && updates == 0);
+#endif
     refresh_mdns(500, true, ip);
     assert(reads == 1);
     refresh_mdns(1001, true, ip);
     assert(reads == 2 && adds == 1);
     name = "020000000001"; // CHIP changes its primary hostname without changing the UI alias.
     refresh_mdns(2001, true, ip);
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+    assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME && delegates == 0);
+#else
     assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME && delegates == 1);
+#endif
     read_failure = true;
     refresh_mdns(3001, true, ip);
     assert(!network_name.hostname[0]);
@@ -127,13 +154,28 @@ int main() {
     add_failure      = true;
     refresh_mdns(5001, true, ip + 1);
     assert(!published);
-    assert(delegated_ip == ip + 1 && updates == 2);
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+    assert(delegated_ip == ip + 1 && updates == 3 && delegates == 0);
+#else
+    assert(delegated_ip == ip + 1 && updates == 2 && delegates == 1);
+#endif
     add_failure = false;
     refresh_mdns(6001, true, ip + 1);
     assert(published);
-    delegated = published = false; // The shared responder was restarted by its owner.
+    delegated = published = false; // Simulated missing delegate (e.g. responder restart).
     refresh_mdns(7001, true, ip + 1);
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+    // Must fail closed without calling mdns_delegate_hostname_add() while CHIP is running.
+    assert(!delegated && !published && delegates == 0 && !network_name.hostname[0]);
+    delegated = true;
+    refresh_mdns(7501, true,
+                 ip + 1); // Recovers once delegate exists without retry wait? Wait for interval.
+    assert(!network_name.hostname[0]);
+    refresh_mdns(8002, true, ip + 1);
+    assert(delegated && published && delegates == 0);
+#else
     assert(delegated && published && delegates == 2);
+#endif
     View view{};
     view.connected    = true;
     view.lan_token[0] = 'a';
@@ -159,14 +201,18 @@ int main() {
     view.connected    = true;
     view.lan_token[0] = 0;
     assert(!lan_ui(&request, view));
-    refresh_mdns(8001, false, 0);
-    assert(!network_name.hostname[0] && !delegated && removes == 1);
+    refresh_mdns(9002, false, 0);
+    assert(!network_name.hostname[0] && delegated && !published && delegated_ip == 0);
+    assert(removes == 0 && service_removes == 1 && clears == 1);
     delegate_failure = true;
-    refresh_mdns(9001, true, ip);
+    refresh_mdns(10002, true, ip);
     assert(!network_name.hostname[0]);
     delegate_failure = false;
-    refresh_mdns(10001, true, ip);
-    assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME);
+    refresh_mdns(11002, true, ip);
+    assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME && delegated_ip == ip);
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+    assert(delegates == 0);
+#endif
     view              = {};
     view.connected    = true;
     view.hap_ready    = true;

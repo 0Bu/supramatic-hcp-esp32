@@ -24,3 +24,4 @@ bool      mdns_service_exists(const char*, const char*, const char*);
 esp_err_t mdns_service_add(const char*, const char*, const char*, uint16_t, void*, size_t);
 esp_err_t mdns_service_add_for_host(const char*, const char*, const char*, const char*, uint16_t,
                                     void*, size_t);
+esp_err_t mdns_service_remove_for_host(const char*, const char*, const char*, const char*);
