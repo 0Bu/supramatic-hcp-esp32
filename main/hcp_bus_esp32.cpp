@@ -514,7 +514,7 @@ void bus_worker(void*) {
 #ifdef SUPRAMATIC_PROFILE_HOMEKIT
         monitoring::bus_progress(observation);
         monitoring::beat(monitoring::Service::Bus, sample_stack);
-        monitoring::recovery_tick();
+        monitoring::recovery_tick(observation);
 #endif
     }
 }

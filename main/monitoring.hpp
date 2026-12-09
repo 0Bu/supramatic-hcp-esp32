@@ -23,7 +23,8 @@ bool probation_ready(); // All required services completed real work with measur
 bool http_expired();
 bool inhibited();
 bool degraded();
-void recovery_tick(); // Sole HCP owner, nonblocking inhibit handshake before checked reset.
+void recovery_tick(const GarageObservation& observation); // Sole HCP owner, nonblocking inhibit
+                                                          // handshake before checked reset.
 void report(diagnostics::JsonWriter& out);
 struct HttpOperation {
     explicit HttpOperation(bool ota);
@@ -50,7 +51,7 @@ inline bool service_fault() { return false; }
 inline bool probation_ready() { return true; }
 inline bool inhibited() { return false; }
 inline bool degraded() { return false; }
-inline void recovery_tick() {}
+inline void recovery_tick(const GarageObservation&) {}
 inline void report(diagnostics::JsonWriter&) {}
 struct HttpOperation {
     explicit HttpOperation(bool) {}

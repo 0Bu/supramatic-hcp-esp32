@@ -20,7 +20,11 @@ using supramatic::LightControlStatus;
 namespace {
 std::string name = "supramatic-hcp-esp32-ABCDEF123456", host;
 bool        ap_peer{}, published{}, delegated{}, read_failure{}, add_failure{}, delegate_failure{};
-unsigned    reads{}, adds{}, delegates{}, updates{}, clears{}, removes{}, service_removes{};
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+bool matter_delegate_failure{};
+#endif
+unsigned reads{}, adds{}, delegates{}, updates{}, clears{}, removes{}, service_removes{},
+    matter_delegates{};
 uint32_t    delegated_ip{};
 std::string console;
 std::string setup_output;
@@ -114,6 +118,19 @@ esp_err_t httpd_req_get_hdr_value_str(httpd_req_t*, const char*, char* output, s
     output[host.size()] = 0;
     return ESP_OK;
 }
+#if CONFIG_SUPRAMATIC_MATTER_SETUP
+namespace supramatic::matter_setup {
+bool add_mdns_delegate_hostname(const char* hostname, uint32_t ipv4) {
+    assert(std::string(hostname) == DEVICE_MDNS_LABEL && !delegated && ipv4 != 0);
+    ++matter_delegates;
+    if (matter_delegate_failure) return false;
+    delegated    = true;
+    delegated_ip = ipv4;
+    return true;
+}
+} // namespace supramatic::matter_setup
+namespace matter_setup = supramatic::matter_setup;
+#endif
 #include "mdns_methods.inc"
 int main() {
     constexpr uint32_t ip = 0x070200c0;
@@ -127,9 +144,9 @@ int main() {
     assert(reads == 1 && adds == 1 && published);
     assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME);
 #if CONFIG_SUPRAMATIC_MATTER_SETUP
-    assert(delegated_ip == ip && delegates == 0 && updates == 1);
+    assert(delegated_ip == ip && delegates == 0 && matter_delegates == 0 && updates == 1);
 #else
-    assert(delegated_ip == ip && delegates == 1 && updates == 0);
+    assert(delegated_ip == ip && delegates == 1 && matter_delegates == 0 && updates == 0);
 #endif
     refresh_mdns(500, true, ip);
     assert(reads == 1);
@@ -138,7 +155,8 @@ int main() {
     name = "020000000001"; // CHIP changes its primary hostname without changing the UI alias.
     refresh_mdns(2001, true, ip);
 #if CONFIG_SUPRAMATIC_MATTER_SETUP
-    assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME && delegates == 0);
+    assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME && delegates == 0 &&
+           matter_delegates == 0);
 #else
     assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME && delegates == 1);
 #endif
@@ -163,18 +181,20 @@ int main() {
     refresh_mdns(6001, true, ip + 1);
     assert(published);
     delegated = published = false; // Simulated missing delegate (e.g. responder restart).
-    refresh_mdns(7001, true, ip + 1);
 #if CONFIG_SUPRAMATIC_MATTER_SETUP
-    // Must fail closed without calling mdns_delegate_hostname_add() while CHIP is running.
-    assert(!delegated && !published && delegates == 0 && !network_name.hostname[0]);
-    delegated = true;
-    refresh_mdns(7501, true,
-                 ip + 1); // Recovers once delegate exists without retry wait? Wait for interval.
-    assert(!network_name.hostname[0]);
+    matter_delegate_failure = true;
+    refresh_mdns(7001, true, ip + 1);
+    assert(!delegated && !published && matter_delegates == 1 && delegates == 0 &&
+           !network_name.hostname[0]);
+    refresh_mdns(7501, true, ip + 1); // Recovers only after retry interval expires.
+    assert(!network_name.hostname[0] && matter_delegates == 1);
+    matter_delegate_failure = false;
     refresh_mdns(8002, true, ip + 1);
-    assert(delegated && published && delegates == 0);
+    assert(delegated && published && matter_delegates == 2 && delegates == 0 &&
+           std::string(network_name.hostname) == DEVICE_MDNS_NAME);
 #else
-    assert(delegated && published && delegates == 2);
+    refresh_mdns(7001, true, ip + 1);
+    assert(delegated && published && delegates == 2 && matter_delegates == 0);
 #endif
     View view{};
     view.connected    = true;
@@ -211,7 +231,7 @@ int main() {
     refresh_mdns(11002, true, ip);
     assert(std::string(network_name.hostname) == DEVICE_MDNS_NAME && delegated_ip == ip);
 #if CONFIG_SUPRAMATIC_MATTER_SETUP
-    assert(delegates == 0);
+    assert(delegates == 0 && matter_delegates == 2);
 #endif
     view              = {};
     view.connected    = true;

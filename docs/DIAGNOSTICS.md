@@ -24,6 +24,8 @@ traces for startup, HCP and command diagnostics. `MEMORY_STAGE` shows boot
 and session milestones. `BOOT_HEAP` shows early OTA reserve crossings.
 USB logs can carry pairing QR payloads and should stay local.
 
-The supervisor inhibits admission on faults. Controlled restart requires
-healthy retained bus continuity, drained ownership and a restart budget.
+The supervisor inhibits admission on faults. Controlled restart requires a
+confirmed boot slot, healthy live retained bus continuity with a stationary
+drive and idle or terminal OTA state, drained ownership and a restart budget,
+without requiring or altering OTA upload qualification proofs.
 [LED signals](LED.md) · [OTA recovery](OTA.md)

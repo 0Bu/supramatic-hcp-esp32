@@ -894,7 +894,7 @@ observation.transport.parity_errors = 2;
 observation.counters.crc_errors     = 7;
 assert(ota::admission_block() == nullptr);
 ota::activity.store(3);
-assert(!ota::fault_recovery_ready());
+assert(!ota::fault_recovery_ready(observation));
 ota::activity.store(0);
 assert(upload() == ESP_OK && http_status == 202 && ends == 1);
 assert(hcp_ulp_update_receipt.magic == ulp::continuation::disconnected_magic);
@@ -1125,3 +1125,95 @@ assert(std::strcmp(ota::begin_stable_inhibit(), "update_blocked") == 0);
 std::puts("ULP OTA transaction: current-ELF root evidence, explicit guard, old-family refusal, "
           "zero drive ACKs, loss/signature/write aborts, reboot/epoch handoff, probation and "
           "rollback/no-replay passed");
+{
+    // Cold boot (no scratch-flash or restart proofs) with live healthy ULP allows fault recovery
+    // while OTA upload still remains blocked.
+    reset();
+    running    = &part0;
+    boot_state = ESP_OTA_IMG_VALID;
+    live_ulp(1, 1000);
+    ota::initialize();
+    assert(!ulp_update::eligible(ota::previous_restart));
+    assert(ota::try_fault_recovery(observation) && ota::fault_recovery_ready(observation));
+    ota::activity.store(0);
+
+    // After a failed OTA probation rollback (Failed continuation receipt on the confirmed slot),
+    // OTA uploads remain blocked while fault recovery is permitted on healthy ULP continuity.
+    reset();
+    source_proof();
+    assert(upload() == ESP_OK);
+    commit_boot();
+    candidate_boot();
+    try {
+        healthy_tick(61000);
+        assert(false);
+    } catch (const Restart&) {}
+    assert(rollbacks == 1 && hcp_ulp_update_receipt.state == ulp::continuation::Failed);
+    reset(true);
+    running    = &part0;
+    boot_state = ESP_OTA_IMG_VALID;
+    live_ulp(3, 3000);
+    ota::initialize();
+    assert(ota::boot_ok.load() && !ota::pending.load() && ota::admission_block() != nullptr);
+    assert(ota::try_fault_recovery(observation) && ota::fault_recovery_ready(observation));
+    ota::activity.store(0);
+
+    // Refusals: pending probation, moving door, unquiet CRC (allowed after 10 s quiet window),
+    // Cancelling state, boot partition mismatch, Phase::Fault, active flash probe, and busy
+    // management.
+    ota::pending.store(true);
+    assert(!ota::try_fault_recovery(observation));
+    ota::pending.store(false);
+
+    const auto boot_reads_before  = boot_partition_reads;
+    const auto state_reads_before = partition_state_reads;
+    observation.garage.state      = DoorState::Closing;
+    assert(!ota::try_fault_recovery(observation));
+    assert(boot_partition_reads == boot_reads_before &&
+           partition_state_reads == state_reads_before);
+    observation.garage.state = DoorState::Closed;
+
+    observation.counters.crc_errors = 1;
+    refresh_ulp();
+    assert(!ota::try_fault_recovery(observation));
+    ulp_update::observe_crc();
+    clock_ms += 9'999;
+    ++observation.counters.status_polls;
+    refresh_ulp();
+    ulp_update::observe_crc();
+    assert(!ota::try_fault_recovery(observation));
+    ++clock_ms;
+    ++observation.counters.status_polls;
+    refresh_ulp();
+    ota::poll();
+    assert(ota::try_fault_recovery(observation) && ota::fault_recovery_ready(observation));
+    ota::activity.store(0);
+    observation.counters.crc_errors = 0;
+
+    auto cancelling  = ulp_update::snapshot();
+    cancelling.state = ulp::continuation::Cancelling;
+    ulp_update::publish(cancelling);
+    assert(!ota::try_fault_recovery(observation));
+    auto confirmed  = cancelling;
+    confirmed.state = ulp::continuation::Confirmed;
+    ulp_update::publish(confirmed);
+
+    selected_boot = &part1;
+    assert(!ota::try_fault_recovery(observation));
+    selected_boot = &part0;
+
+    ota::phase.store(ota::Phase::Fault);
+    assert(!ota::try_fault_recovery(observation));
+    ota::phase.store(ota::Phase::Idle);
+
+    flash_probe::active = true;
+    assert(!ota::try_fault_recovery(observation));
+    flash_probe::active = false;
+
+    assert(ota::try_management());
+    assert(!ota::try_fault_recovery(observation));
+    ota::end_management();
+
+    std::puts(
+        "ULP fault recovery: cold boot, post-rollback, CRC-quiet and boundary refusals passed");
+}

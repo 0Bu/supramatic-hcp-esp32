@@ -508,6 +508,79 @@ int main() {
             assert(!c::disconnected_continuity_intact(dr, to_elf, contract, active, now));
         }
     }
+    {
+        namespace c = supramatic::ulp::continuation;
+        GarageObservation o{};
+        const uint64_t    now         = 5'000'000;
+        o.responder_ready             = true;
+        o.published_us                = now;
+        o.garage.bus_seen             = true;
+        o.garage.state_valid          = true;
+        o.garage.actuator_error_valid = true;
+        o.garage.state                = DoorState::Closed;
+        o.garage.last_bus_us = o.garage.last_state_us = o.garage.last_error_us = now;
+        o.counters.scan_polls                                                  = 1;
+        o.counters.status_polls                                                = 1200;
+        o.transport.replies                                                    = 1200;
+        o.transport.ulp                      = {true, true, 7, 1, 322};
+        o.transport.ulp.control_epoch        = 2;
+        o.transport.ulp.max_status_gap_ticks = 21030;
+        o.transport.ulp.last_status_us       = now;
+
+        // Cold boot (no continuation receipt) and healthy live ULP allow fault recovery.
+        c::Receipt empty{};
+        assert(c::fault_recovery(empty, o, now));
+
+        // Idle/terminal receipt states from live or prior disconnected OTA allow recovery;
+        // active/in-flight states reject it.
+        for (const auto magic : {c::live_magic, c::disconnected_magic}) {
+            for (const auto state : {c::Confirmed, c::Failed, c::Retryable}) {
+                c::Receipt r{};
+                r.magic = magic;
+                r.state = state;
+                r.check = c::checksum(r);
+                assert(c::fault_recovery(r, o, now));
+            }
+            for (const auto state : {c::Empty, c::Receiving, c::Selected, c::Probation,
+                                     c::CommitReady, c::Cancelling}) {
+                c::Receipt r{};
+                r.magic = magic;
+                r.state = state;
+                r.check = c::checksum(r);
+                assert(!c::fault_recovery(r, o, now));
+            }
+            c::Receipt bad_check{};
+            bad_check.magic = magic;
+            bad_check.state = c::Failed;
+            bad_check.check = c::checksum(bad_check) + 1;
+            assert(!c::fault_recovery(bad_check, o, now));
+        }
+
+        // Corrupt receipt magic fails closed.
+        c::Receipt bad_magic{};
+        bad_magic.magic = 0x12345678;
+        assert(!c::fault_recovery(bad_magic, o, now));
+
+        // Unhealthy ULP continuity blocks fault recovery even with an idle receipt.
+        auto bad_obs         = o;
+        bad_obs.garage.state = DoorState::Opening;
+        assert(!c::fault_recovery(empty, bad_obs, now));
+        bad_obs              = o;
+        bad_obs.published_us = 1;
+        assert(!c::fault_recovery(empty, bad_obs, now));
+        bad_obs                     = o;
+        bad_obs.counters.crc_errors = 1;
+        assert(!c::fault_recovery(empty, bad_obs, now, 0));
+        bad_obs                           = o;
+        bad_obs.transport.ulp.rx_max_late = bad_obs.transport.ulp.bit_cycles / 3;
+        assert(!c::fault_recovery(empty, bad_obs, now));
+        bad_obs                       = o;
+        bad_obs.transport.ulp.entries = 2;
+        assert(!c::fault_recovery(empty, bad_obs, now));
+        bad_obs                                = o;
+        bad_obs.transport.ulp.verified_at_boot = false;
+        assert(!c::fault_recovery(empty, bad_obs, now));
+    }
 #endif
     std::puts("OTA policy: signed identity fields, version/channel admission, resource/freshness "
               "gates and probation boundaries passed");

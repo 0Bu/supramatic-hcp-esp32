@@ -126,14 +126,11 @@ void        refresh_mdns(uint64_t now, bool connected, uint32_t ipv4) {
         network_name.delegated = false; // The native profile already owns this primary name.
     } else if (!mdns_hostname_exists(DEVICE_MDNS_LABEL)) {
 #if CONFIG_SUPRAMATIC_MATTER_SETUP
-        // Never call mdns_delegate_hostname_add() while CHIP is running: espressif/mdns shares
-        // one binary action_sema with CHIP's mdns_hostname_set(). initialize_mdns() pre-registers
-        // DEVICE_MDNS_LABEL before matter_setup::start().
-        return;
+        if (!matter_setup::add_mdns_delegate_hostname(DEVICE_MDNS_LABEL, ipv4)) return;
 #else
         if (mdns_delegate_hostname_add(DEVICE_MDNS_LABEL, &address) != ESP_OK) return;
-        network_name.delegated = true;
 #endif
+        network_name.delegated = true;
     } else if (!network_name.registered || !network_name.delegated ||
                network_name.address != ipv4) {
         if (mdns_delegate_hostname_set_address(DEVICE_MDNS_LABEL, &address) != ESP_OK) return;

@@ -242,6 +242,17 @@ Eligibility eligibility(const ulp::RestartReceipt& restart) {
 bool eligible(const ulp::RestartReceipt& restart) {
     return eligibility(restart) != Eligibility::Blocked;
 }
+bool recovery_ready(const GarageObservation& o) {
+#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
+    if (!ulp_migration::motion_allowed()) return false;
+#endif
+    const auto now = static_cast<uint64_t>(esp_timer_get_time());
+    if (!crc_ready(o, now) || !c::live(o, now, o.counters.crc_errors)) return false;
+    portENTER_CRITICAL(&mux);
+    const bool ok = c::fault_recovery_receipt(work);
+    portEXIT_CRITICAL(&mux);
+    return ok;
+}
 bool begin(const uint8_t* target, uint32_t nonce, const ulp::RestartReceipt& restart) {
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
     if (!ulp_migration::motion_allowed()) return false;

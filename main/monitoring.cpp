@@ -386,17 +386,27 @@ void maintenance() {
     limited.store(false);
     ram("SUPERVISOR ledger=retired observed_health_ms=600000");
 }
-void recovery_tick() {
+void recovery_tick(const GarageObservation& observation) {
     // Sole HCP HP worker. Never call acquire_update_inhibit() here: it waits on this worker.
-    static uint32_t since{};
+    static uint32_t since{}, next_attempt{};
+    static bool     attempt_throttled{};
     auto            stage = recovery_stage.load();
     if (!stage) {
+        const auto now = now_ms();
         if (!reset_cause.load() || limited.load() || !storage_ok.load() ||
-            elapsed(now_ms(), boot_at) < 120000)
+            elapsed(now, boot_at) < 120000) {
+            attempt_throttled = false;
             return;
-        if (!ota::try_fault_recovery()) return;
+        }
+        if (attempt_throttled && elapsed(now, next_attempt) >= 0x80000000U) return;
+        if (!ota::try_fault_recovery(observation)) {
+            next_attempt      = now + 1000;
+            attempt_throttled = true;
+            return;
+        }
+        attempt_throttled = false;
         recovering.store(true);
-        since = now_ms();
+        since = now;
         if (!request_update_inhibit()) {
             recovery_stage.store(4);
             return;
@@ -409,7 +419,7 @@ void recovery_tick() {
             if (elapsed(now_ms(), since) > 5000) recovery_stage.store(4);
             return;
         }
-        if (!ota::fault_recovery_ready()) {
+        if (!ota::fault_recovery_ready(observation)) {
             recovery_stage.store(4);
             return;
         }
@@ -427,7 +437,7 @@ void recovery_tick() {
         return;
     }
     if (stage == 2 && elapsed(now_ms(), since) >= 300) {
-        if (!update_inhibit_acknowledged() || !ota::fault_recovery_ready()) {
+        if (!update_inhibit_acknowledged() || !ota::fault_recovery_ready(observation)) {
             recovery_stage.store(4);
             return;
         }

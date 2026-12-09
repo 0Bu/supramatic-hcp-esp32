@@ -8,6 +8,7 @@
 namespace supramatic::matter_setup {
 #if CONFIG_SUPRAMATIC_MATTER_SETUP
 bool        shared_mdns_hostname(char* output, size_t capacity);
+bool        add_mdns_delegate_hostname(const char* hostname, uint32_t ipv4);
 bool        repair_network(bool dhcp_only);
 bool        start(bool wifi_configured);
 void        probe();
@@ -28,6 +29,7 @@ bool        unpair();
 bool        open_commissioning();
 bool        get_pairing_codes(char* qr, size_t qr_cap, char* manual, size_t manual_cap);
 #else
+inline bool        add_mdns_delegate_hostname(const char*, uint32_t) { return false; }
 inline void        probe() {}
 inline bool        repair_network(bool) { return false; }
 inline bool        start(bool) { return true; }
