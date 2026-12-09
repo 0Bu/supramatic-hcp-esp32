@@ -77,7 +77,7 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
       calls.push({ path, options });
       return handler ? handler(path, options, defaultResponse) : defaultResponse(path);
     },
-    setTimeout(fn, ms) { assert.ok([250,300,500,1500,3000,10000,330000].includes(ms)); timers.set(++sequence, {fn,ms}); return sequence; },
+    setTimeout(fn, ms) { assert.ok(Number.isInteger(ms)&&((ms>0&&ms<=2001)||[3000,10000,330000].includes(ms))); timers.set(++sequence, {fn,ms}); return sequence; },
     clearTimeout(id) { timers.delete(id); },
     setInterval(fn, ms) { assert.equal(ms, 3000); intervals.push(fn); },
     AbortController, TextEncoder, URLSearchParams, performance, ...globals

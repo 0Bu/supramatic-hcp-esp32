@@ -46,6 +46,7 @@
 #include "driver/gpio.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -166,7 +167,7 @@ struct View {
     supramatic::DoorControlStatus door_control{};
     DoorCommandReceipt            door_receipt{};
     bool                          door_error{}, door_error_valid{};
-    int64_t                       door_age_ms = -1;
+    uint64_t                      oldest_door_sample_ms = UINT64_MAX;
 };
 bool setup_network_ready(const View& view) {
     return view.connected && view.hap_ready && !view.fault && !view.pending && view.lan_token[0] &&
@@ -429,6 +430,31 @@ bool configure_button() {
     button.pull_up_en   = GPIO_PULLUP_ENABLE;
     return gpio_config(&button) == ESP_OK;
 }
+void set_door_feedback(View& view, const GarageObservation& observation, uint64_t now_us) {
+    const auto& garage = observation.garage;
+    view.responder     = observation.responder_ready;
+    view.bus_seen      = bus_contact_fresh(observation, now_us);
+    uint64_t oldest_us = garage.last_bus_us;
+    // A bus poll updates contact without updating any motor values. Age the response from
+    // the oldest field actually published, falling back to contact alone for a silent drive.
+    const auto fresh = [&](bool valid, uint64_t sampled_us) {
+        if (!view.bus_seen || !observation_fresh(valid, sampled_us, now_us, bus_max_age_us))
+            return false;
+        oldest_us = std::min(oldest_us, sampled_us);
+        return true;
+    };
+    view.door_state = fresh(garage.state_valid, garage.last_state_us)
+                          ? diagnostics::door_name(garage.state)
+                          : "unknown";
+    view.door_position =
+        fresh(garage.position_valid, garage.last_position_us) ? garage.position_200 : -1;
+    view.door_light_valid = fresh(garage.light_valid, garage.last_light_us);
+    view.door_error_valid = fresh(garage.actuator_error_valid, garage.last_error_us);
+    view.door_light_on    = garage.light_on;
+    view.door_error       = garage.actuator_error;
+    view.oldest_door_sample_ms =
+        garage.bus_seen && now_us >= garage.last_bus_us ? oldest_us / 1000 : UINT64_MAX;
+}
 void publish_view() {
     diagnostics::sample_owner_stack();
     View view{};
@@ -455,22 +481,7 @@ void publish_view() {
     view.matter_window_open  = matter_setup::is_commissioning_open();
     auto       observation   = read_hcp_observation();
     const auto now_us        = static_cast<uint64_t>(esp_timer_get_time());
-    view.responder           = observation.responder_ready;
-    view.bus_seen            = bus_contact_fresh(observation, now_us);
-    view.door_state    = view.bus_seen && state_fresh(observation.garage, now_us, bus_max_age_us)
-                             ? diagnostics::door_name(observation.garage.state)
-                             : "unknown";
-    view.door_position = view.bus_seen && position_fresh(observation.garage, now_us, bus_max_age_us)
-                             ? observation.garage.position_200
-                             : -1;
-    view.door_light_valid = view.bus_seen && observation_fresh(observation.garage.light_valid,
-                                                               observation.garage.last_light_us,
-                                                               now_us, bus_max_age_us);
-    view.door_error_valid =
-        view.bus_seen &&
-        observation_fresh(observation.garage.actuator_error_valid, observation.garage.last_error_us,
-                          now_us, bus_max_age_us);
-    view.door_light_on      = observation.garage.light_on;
+    set_door_feedback(view, observation, now_us);
     view.door_light_control = read_light_control_status();
     view.door_control       = observation.door_control;
     if (view.door_control.pending &&
@@ -481,11 +492,7 @@ void publish_view() {
     // The owner may have settled against a newer sample than this mailbox read.
     if (observation.garage.last_light_us < view.door_light_control.feedback_us)
         view.door_light_control.pending = true;
-    view.door_error    = observation.garage.actuator_error;
-    view.door_age_ms   = (observation.garage.bus_seen && now_us >= observation.garage.last_bus_us)
-                             ? static_cast<int64_t>((now_us - observation.garage.last_bus_us) / 1000)
-                             : -1;
-    view.free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    view.free_internal    = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     view.largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!ota::transfer_active())
         refresh_mdns(view.uptime, view.connected, static_cast<uint32_t>(wifi::address()));
@@ -662,8 +669,9 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
         std::strcpy(door_light, view.door_light_on ? "true" : "false");
     else
         std::strcpy(door_light, "null");
-    if (view.door_age_ms >= 0)
-        std::snprintf(door_age, sizeof(door_age), "%lld", static_cast<long long>(view.door_age_ms));
+    if (view.oldest_door_sample_ms != UINT64_MAX && now >= view.oldest_door_sample_ms)
+        std::snprintf(door_age, sizeof(door_age), "%llu",
+                      static_cast<unsigned long long>(now - view.oldest_door_sample_ms));
     else
         std::strcpy(door_age, "null");
     if (view.door_receipt.revision) {
