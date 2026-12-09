@@ -32,10 +32,12 @@ const stableOffer={state:'available',version:'0.7.60',offer:'a'.repeat(64),
   sha256:'b'.repeat(64),elf:'c'.repeat(64),bytes:1250000};
 const accepted=()=>({...ok({}),status:202});
 function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=false,prepared=false,
+                   disconnected=false,busSeen=!disconnected,doorError=false,doorAgeMs=50,
+                   transientBlocked='',
                    changed=false,badScratch=false,lostRestart=false,lostInstall=false,badElf=false,
                    staleRestartProof=false,rollback=false,checkRejected,unrecorded=false,
                    holdInitialCheck=false,progress=false,installError='',otherSession='',locale='en-US'}={}){
- let checks=0,restart=0,scratch=0,install=0,finalReads=0,nonce=0,testNow=0;
+ let checks=0,restart=0,scratch=0,install=0,finalReads=0,nonce=0,testNow=0,otaStatusReads=0;
  let restartReads=0, lostBeforeAdmission=false, sourceReconciled=false, releaseCheck;
  const runningElf='f'.repeat(64);
  const legacySlot='ota_0',targetSlot='ota_1';
@@ -46,7 +48,11 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
   const version=updated?stableOffer.version:'0.7.59';
   const slot=updated?targetSlot:legacySlot;
   if(path==='/status')return ok({...status,paired_controllers:1,stable_ota:enabled,version,
-    door:{...status.door,state:moving||(moveOnInstall&&checks>0)?'opening':'closed'}});
+    bus_seen:busSeen,
+    door:disconnected?{state:'unknown',position_200:null,target_position_200:null,light:null,
+      light_pending:false,light_target:null,light_revision:'0',error:null,age_ms:null,
+      command_receipt:null}:{...status.door,state:moving||(moveOnInstall&&checks>0)?'opening':'closed',
+      error:doorError,age_ms:doorAgeMs}});
   if(path==='/session')return ok({token:
     (otherSession==='before'&&checks>0||otherSession==='after'&&restart)?'5'.repeat(32):restart?tokenB:tokenA});
   if(path===stableFeed+'/check'&&post){
@@ -69,7 +75,8 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
      received,total:receiving?stableOffer.bytes:0,
      hcp_guard:{nonce:stale?install+1:install,state:install?4:0,retryable:false},
      update_blocked:final&&rollback?'ulp_previous_attempt_failed':
-       prepared||scratch?'':'ulp_evidence_or_live_continuity_missing'});
+       transientBlocked&&otaStatusReads++===0?transientBlocked:
+       prepared||scratch||disconnected?'':'ulp_evidence_or_live_continuity_missing'});
   }
   if(path==='/debug/ulp/restart'&&post){
    restart=Number.parseInt(options.headers['X-ULP-Nonce'],16);
@@ -263,21 +270,41 @@ test('an unrelated LAN session cannot authorize preparation or installation',asy
  }
 });
 
-test('moving or changing feedback, bad scratch proof and a changed offer prevent install',async()=>{
+test('moving, faulted or stale connected feedback still blocks install while disconnected AtomS3 Lite installs without live-bus proofs',async()=>{
  for(const [args,count,message] of [
    [{moving:true},1,/stationary door/],
    [{moveOnInstall:true},1,/stationary door/],
+   [{doorError:true},1,/stationary door/],
+   [{doorAgeMs:501},1,/stationary door/],
    [{badScratch:true},3,/preparation failed/],
    [{changed:true,prepared:true},2,/available release changed/]
  ]){
   const ui=stableUi(args);
   await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
-  if(args.moving)assert.equal(ui.element('firmwareInstall').disabled,true);
+  if(args.moving||args.doorError||args.doorAgeMs>500){
+   assert.equal(ui.element('firmwareInstall').disabled,true);
+   assert.match(ui.element('statusToast').textContent,/stationary door/);
+  }
   await ui.fire('firmwareInstall:click');await settleFirmware(ui);
   assert.equal(ui.posts().length,count);
   assert.ok(!firmwarePosts(ui).includes(stableFeed+'/install'));
   assert.match(ui.element('statusToast').textContent,message);
  }
+
+ const staleFaultUi=stableUi({busSeen:false,doorAgeMs:500});
+ await settle();await staleFaultUi.fire('firmwareUpdate:click');await settleFirmware(staleFaultUi);
+ assert.equal(staleFaultUi.element('firmwareInstall').disabled,true);
+ assert.match(staleFaultUi.element('statusToast').textContent,/stationary door/);
+
+ const ui=stableUi({disconnected:true,transientBlocked:'ulp_bus_quiet_observation_incomplete'});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,true);
+ assert.equal(ui.element('firmwareInstall').disabled,false);
+ assert.doesNotMatch(ui.element('statusToast').textContent,/stationary door/);
+ assert.equal(ui.element('statusToast').textContent,'Door unavailable');
+ await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
+ assert.equal(ui.element('statusToast').textContent,'Version 0.7.60 installed.');
 });
 
 test('an expired offer requires a new check and a rollback never presents success',async()=>{

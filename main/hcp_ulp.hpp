@@ -9,6 +9,7 @@ public:
     void                  set_inhibited(bool value);
     void                  set_diagnostics(bool enabled);
     bool                  drained() const;
+    bool                  update_inhibit_confirmed(uint64_t now_us) const;
     bool                  reset_inhibit_confirmed(uint64_t now_us) const;
     bool                  submit(DoorCommand command, uint64_t now_us, uint64_t expires = 0);
     void                  cancel_commands();

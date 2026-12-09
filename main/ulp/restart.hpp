@@ -47,6 +47,23 @@ inline bool watermark_matches(const CrcWatermark& r, uint32_t cookie, uint32_t n
     return r.check == watermark_check(r) && r.cookie == cookie && r.nonce == nonce &&
            r.count == count && count != UINT32_MAX;
 }
+inline constexpr uint64_t disconnected_quiet_us = 5'000'000;
+inline bool               resident_intact(const GarageObservation& o, uint64_t now) {
+    const auto& u = o.transport.ulp;
+    return observation_fresh(true, o.published_us, now, bus_worker_max_age_us) && u.enabled &&
+           u.verified_at_boot && u.cookie && u.entries == 1 && u.bit_cycles >= 200 &&
+           u.bit_cycles <= 500 && !u.pin_faults && !u.stack_faults && !u.rx_timing_errors &&
+           !u.tx_timing_errors && !o.transport.rx_driver_errors && !o.transport.tx_errors &&
+           !o.transport.fifo_overflows && !o.transport.buffer_full && !o.transport.event_drops;
+}
+inline bool bus_absent(const GarageObservation& o, uint64_t now) {
+    return !bus_contact_fresh(o, now) && o.transport.ulp.last_status_us == 0;
+}
+inline bool cold_disconnected(const GarageObservation& o, uint64_t now) {
+    return resident_intact(o, now) && bus_absent(o, now) && !o.garage.bus_seen &&
+           !o.counters.accepted_requests && !o.counters.status_polls && !o.counters.scan_polls &&
+           !o.transport.replies && now >= disconnected_quiet_us;
+}
 inline bool restart_ready(const GarageObservation& o, uint64_t now, uint32_t crc_count = 0) {
     const auto& u = o.transport.ulp;
     return bus_contact_fresh(o, now) && o.counters.status_polls &&
