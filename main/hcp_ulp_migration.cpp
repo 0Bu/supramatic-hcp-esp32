@@ -52,7 +52,8 @@ portMUX_TYPE          journal_mux = portMUX_INITIALIZER_UNLOCKED;
 portMUX_TYPE          wire_mux    = portMUX_INITIALIZER_UNLOCKED;
 m::Receipt            work{};
 std::atomic<bool>     initialized{}, completed{}, management{};
-std::atomic<uint32_t> requested{}, requested_target{}, loader_state{}, grant{}, grant_us{};
+std::atomic<uint32_t> requested{}, requested_target{}, requested_crc{}, requested_cookie{},
+    loader_state{}, grant{}, grant_us{};
 // loader_state: 0 idle, 1 UART owns pins, 2 staged, 3 LP owns pins, 4 stopped,
 // 5 LP is acquiring pins, 6 neutral UART recovery hold.
 StaticTask_t  loader_storage;
@@ -265,7 +266,7 @@ void select_uart_pads() {
     (void)rtc_gpio_deinit(static_cast<gpio_num_t>(board::rx_gpio));
     (void)rtc_gpio_deinit(static_cast<gpio_num_t>(board::tx_gpio));
 }
-bool take_over(m::Receipt& r) {
+bool take_over(m::Receipt& r, uint32_t expected_crc) {
     if (!prepare_uart_pins()) return false;
     const auto&         image   = ulp::resident_image(r.source_index);
     const auto          started = now();
@@ -291,7 +292,7 @@ bool take_over(m::Receipt& r) {
             (report.state.pin_faults || report.state.stack_faults ||
              report.state.rx_timing_errors || report.state.tx_timing_errors ||
              report.state.overflows || report.state.parity_errors || report.state.framing_errors ||
-             report.counters.crc_errors || report.counters.malformed_frames ||
+             report.counters.crc_errors != expected_crc || report.counters.malformed_frames ||
              report.counters.exceptions || report.counters.output_too_small))
             return false;
         if (read && report.state.inhibited && report.state.control_epoch &&
@@ -514,19 +515,31 @@ bool apply_same_baseline(m::Receipt& r, const m::Receipt& prior,
     }
     return true;
 }
+bool pending_ota_boot() {
+    const auto*          running = esp_ota_get_running_partition();
+    esp_ota_img_states_t boot{};
+    return esp_reset_reason() == ESP_RST_SW && running &&
+           esp_ota_get_state_partition(running, &boot) == ESP_OK &&
+           boot == ESP_OTA_IMG_PENDING_VERIFY;
+}
 } // namespace
 void initialize() {
     if (initialized.exchange(true)) return;
     auto             r = hcp_ulp_migration_receipt;
     const m::Receipt empty{};
     if (esp_reset_reason() == ESP_RST_POWERON ||
-        std::memcmp(&r, &empty, offsetof(m::Receipt, check)) == 0)
+        std::memcmp(&r, &empty, offsetof(m::Receipt, check)) == 0) {
         r = {};
-    else if (!m::valid(r)) {
-        r.magic           = 0x554d4731;
-        r.phase           = m::Failed;
-        r.error           = 20;
-        r.owner_confirmed = 0;
+    } else if (!m::valid(r)) {
+        if (pending_ota_boot() && r.magic != 0x554d4731) {
+            // Non-bridge firmware never initialized +744..+964; clear legacy SRAM noise on entry.
+            r = {};
+        } else {
+            r.magic           = 0x554d4731;
+            r.phase           = m::Failed;
+            r.error           = 20;
+            r.owner_confirmed = 0;
+        }
     }
     publish(r);
 }
@@ -540,8 +553,10 @@ bool busy() { return management.load() || loader_state.load() == 6; }
 void run_pending(UlpHcpBus& bus) {
     const auto nonce = requested.exchange(0);
     if (!nonce) return;
-    const auto old   = read_hcp_observation();
-    const auto prior = snapshot();
+    const auto expected_crc    = requested_crc.load();
+    const auto expected_cookie = requested_cookie.load();
+    const auto old             = read_hcp_observation();
+    const auto prior           = snapshot();
     loader_state.store(0);
     grant.store(0);
     first_target_ticks.store(0);
@@ -567,7 +582,8 @@ void run_pending(UlpHcpBus& bus) {
     std::memcpy(r.authorizing_elf, esp_app_get_description()->app_elf_sha256, 32);
     publish(r);
     bool keeper_active = false, locked = false;
-    if (!r.error && (!bus.drained() || !ulp::restart_ready(old, now()) || !digest_valid(target) ||
+    if (!r.error && (!bus.drained() || old.transport.ulp.cookie != expected_cookie ||
+                     !ulp::restart_ready(old, now(), expected_crc) || !digest_valid(target) ||
                      !digest_valid(ulp::resident_image(r.source_index)) || !prepare_uart()))
         r.error = 1;
     if (!r.error) {
@@ -590,7 +606,7 @@ void run_pending(UlpHcpBus& bus) {
     if (!r.error) {
         spi_flash_op_lock();
         locked = true;
-        if (!take_over(r))
+        if (!take_over(r, expected_crc))
             r.error = 3;
         else {
             (void)uart_flush_input(port);
@@ -763,8 +779,10 @@ int probe(httpd_req_t* req, const char* session, bool (*authorized)(const char*)
     const auto prior = snapshot();
     if (!std::strcmp(action, "recover")) {
         const auto current = read_hcp_observation();
+        const auto ts      = now();
+        const auto count   = current.counters.crc_errors;
         if (!m::valid(prior) || prior.phase != m::Failed || prior.nonce != nonce ||
-            !ulp::restart_ready(current, now()) ||
+            !ulp_update::crc_ready(current, ts) || !ulp::restart_ready(current, ts, count) ||
             current.transport.ulp.cookie != hcp_ulp_retained.owner.cookie ||
             std::memcmp(ulp::active_contract().binary_sha, prior.source_sha, 32) ||
             httpd_req_get_hdr_value_str(req, "X-Confirm-Drive", confirmation,
@@ -802,7 +820,10 @@ int probe(httpd_req_t* req, const char* session, bool (*authorized)(const char*)
         if (prior.owner_confirmed) return response(req, 200, "Kernel trial already accepted");
         ota::ManagementGuard lock(true);
         const auto           current = read_hcp_observation();
-        if (!lock || !ulp::restart_ready(current, now()) ||
+        const auto           ts      = now();
+        const auto           count   = current.counters.crc_errors;
+        if (!lock || !ulp_update::crc_ready(current, ts) ||
+            !ulp::restart_ready(current, ts, count) ||
             current.transport.ulp.cookie != prior.target_cookie)
             return response(req, 409, "Fresh stationary drive and idle management required");
         auto r            = prior;
@@ -824,9 +845,15 @@ int probe(httpd_req_t* req, const char* session, bool (*authorized)(const char*)
         return response(req, 409, "Single trial or prior same-kernel keeper proof required");
     if (ota::busy() || !ota::try_management())
         return response(req, 409, "Update or management busy");
-    bool admitted = authorized(session) && ulp::restart_ready(read_hcp_observation(), now()) &&
-                    acquire_update_inhibit();
-    if (!admitted || !authorized(session) || !ulp::restart_ready(read_hcp_observation(), now())) {
+    const auto before   = read_hcp_observation();
+    const auto count    = before.counters.crc_errors;
+    const auto started  = now();
+    bool       admitted = authorized(session) && ulp_update::crc_ready(before, started) &&
+                    ulp::restart_ready(before, started, count);
+    if (admitted) admitted = acquire_update_inhibit();
+    const auto after = read_hcp_observation();
+    if (!admitted || !authorized(session) || !ulp::restart_ready(after, now(), count) ||
+        after.transport.ulp.cookie != before.transport.ulp.cookie) {
         release_update_inhibit();
         ota::end_management();
         return response(req, 409, "Fresh stationary drive and neutral source owner required");
@@ -834,6 +861,8 @@ int probe(httpd_req_t* req, const char* session, bool (*authorized)(const char*)
     used = true;
     management.store(true);
     requested_target.store(same ? ulp::active_resident() : 1);
+    requested_crc.store(count);
+    requested_cookie.store(before.transport.ulp.cookie);
     requested.store(nonce);
     return response(req, 202, "Single neutral kernel handoff scheduled; no OTA or NVS write");
 }

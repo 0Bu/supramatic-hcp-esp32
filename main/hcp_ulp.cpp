@@ -218,7 +218,12 @@ bool UlpHcpBus::start() {
 #endif
     const bool cold             = esp_reset_reason() == ESP_RST_POWERON && !reattaching_;
     diagnostics_.ulp.cold_start = cold;
-    if (cold) active_index.store(0);
+    if (cold) {
+        active_index.store(0);
+#ifndef SUPRAMATIC_ULP_RESIDENT_BRIDGE
+        hcp_ulp_runtime_retained.migration = {};
+#endif
+    }
     if (cold || !known_owner()) {
         // An unknown warm owner is never reset or overwritten.
         if (!cold) return fail(2);

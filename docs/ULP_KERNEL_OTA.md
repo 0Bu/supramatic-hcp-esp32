@@ -17,7 +17,10 @@ candidate. The sole worker switches during an RTU idle interval with neutral
 UART coverage. Confirmation requires fresh matching replies and operator
 confirmation of the normal drive display (`confirm` after a passing `same` or
 `candidate` trial; `recover` after a failed trial). An invalid retained journal
-inhibits motion.
+inhibits motion. First-boot OTA entry into a bridge clears uninitialized legacy
+RTC memory when no migration journal was ever written, and migration admission
+accepts a steady historical ULP CRC count once 10 seconds of CRC-free bus
+traffic are observed.
 
 ```sh
 python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local status
