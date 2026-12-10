@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 #include <atomic>
 #ifdef SUPRAMATIC_PROFILE_HOMEKIT
+#include "logic/hcp_trace_log.hpp"
 #include "ota.hpp"
 #include "hap_backend.hpp"
 #include "syslog.hpp"
@@ -255,8 +256,9 @@ void bus_worker(void*) {
     auto& door_target   = worker_door_target;
     auto& door_receipt  = worker_door_receipt;
 #ifdef SUPRAMATIC_PROFILE_HOMEKIT
-    uint32_t          logged_target_revision{};
-    DoorTarget::Phase logged_target_phase{};
+    uint32_t                         logged_target_revision{};
+    DoorTarget::Phase                logged_target_phase{};
+    diagnostics::FeedbackDropTracker feedback_drop;
 #endif
     for (;;) {
 #ifndef SUPRAMATIC_HCP_ULP
@@ -477,7 +479,15 @@ void bus_worker(void*) {
         }
         last_light_valid = light.light_valid;
         last_light_on    = light.light_on;
+#ifdef SUPRAMATIC_HCP_ULP
+        const bool bus_healthy = bus.healthy();
+#else
+        const bool bus_healthy = true;
+#endif
 #ifdef SUPRAMATIC_PROFILE_HOMEKIT
+        diagnostics::FeedbackDropEvent drop{};
+        if (syslog::configured() && feedback_drop.observe(light, bus_healthy, drop))
+            bus_event(7, drop.raw_state, drop.packed);
         const auto target_status = door_target.status();
         if (syslog::configured() && (logged_target_revision != target_status.revision ||
                                      logged_target_phase != door_target.phase())) {
@@ -497,11 +507,7 @@ void bus_worker(void*) {
             stack_free_bytes  = uxTaskGetStackHighWaterMark(nullptr);
             next_stack_sample = now + 1'000'000;
         }
-#ifdef SUPRAMATIC_HCP_ULP
-        worker_observation = GarageObservation{bus.snapshot(), bus.healthy(), now};
-#else
-        worker_observation = GarageObservation{bus.snapshot(), true, now};
-#endif
+        worker_observation                   = GarageObservation{bus.snapshot(), bus_healthy, now};
         auto& observation                    = worker_observation;
         observation.counters                 = bus.counters();
         observation.transport                = bus.diagnostics();
@@ -688,6 +694,19 @@ void poll_hcp_diagnostics() {
                                    DoorTarget::reason_name((event.value >> 4U) & 0xfU),
                                    (event.value & 0x100U) ? "open" : "close",
                                    static_cast<unsigned>(event.age_ms));
+        } else if (event.kind == 7) {
+            if (syslog::configured())
+                diagnostics::print(
+                    "HCP_FEEDBACK_DROP reg1=%04x reg2=%04x count=%u valid=%u%u%u%u bus=%u "
+                    "healthy=%u\n",
+                    static_cast<unsigned>((event.age_ms >> 16U) & 0xffffU),
+                    static_cast<unsigned>(event.value), static_cast<unsigned>(event.age_ms & 0xfU),
+                    static_cast<unsigned>((event.age_ms >> 4U) & 1U),
+                    static_cast<unsigned>((event.age_ms >> 5U) & 1U),
+                    static_cast<unsigned>((event.age_ms >> 6U) & 1U),
+                    static_cast<unsigned>((event.age_ms >> 7U) & 1U),
+                    static_cast<unsigned>((event.age_ms >> 8U) & 1U),
+                    static_cast<unsigned>((event.age_ms >> 9U) & 1U));
         } else
             diagnostics::print("HCP_UART error=%u\n", event.value);
     }

@@ -3,6 +3,7 @@
 #include "logic/homekit_mapping.hpp"
 #include "logic/status_led.hpp"
 #include "logic/hcp_trace_log.hpp"
+#include <algorithm>
 #include <cassert>
 #include <string>
 #include <thread>
@@ -309,6 +310,93 @@ int main() {
         },
         &sends);
     assert(!write_report(failed, system, observation, crash, escaped) && sends == 1);
+    {
+        // Short broadcasts and unknown states on a live bus must bypass the 1 s RAW throttle
+        // and emit bounded HCP_FEEDBACK_ANOMALY lines, while partial disconnected fixtures stay
+        // quiet.
+        HcpTraceLog       trace;
+        GarageObservation o{};
+        o.transport.ulp.cookie        = 7;
+        o.garage.bus_seen             = true;
+        o.garage.state_valid          = true;
+        o.garage.position_valid       = true;
+        o.garage.light_valid          = true;
+        o.garage.actuator_error_valid = true;
+        o.garage.raw_feedback_valid   = true;
+        o.garage.raw_register_count   = 9;
+        o.garage.state                = DoorState::Closing;
+        o.garage.raw_state            = 0x0260;
+        o.garage.raw_registers[1]     = 0x0000;
+        o.garage.raw_registers[2]     = 0x0260;
+        o.garage.last_broadcast_us    = 1'000'000;
+        std::vector<std::string> lines;
+        auto                     sink = [&](const char* line) { lines.emplace_back(line); };
+        trace.poll(true, o, 1000, "test", nullptr, sink);
+        assert(std::none_of(lines.begin(), lines.end(), [](const std::string& s) {
+            return s.find("HCP_FEEDBACK_ANOMALY") != std::string::npos;
+        }));
+        // Unknown state within the 1 s RAW throttle window emits HCP_FEEDBACK_ANOMALY immediately.
+        o.garage.state             = DoorState::Unknown;
+        o.garage.state_valid       = false;
+        o.garage.raw_state         = 0x1234;
+        o.garage.raw_registers[2]  = 0x1234;
+        o.garage.last_broadcast_us = 1'100'000;
+        trace.poll(true, o, 1100, "test", nullptr, sink);
+        assert(!lines.empty() && lines.back().find("HCP_FEEDBACK_ANOMALY") == 0);
+        assert(lines.back().find("count=9 valid=0111 raw_state=1234") != std::string::npos);
+        const auto after_unknown = lines.size();
+        // Repeated identical anomaly within 1 s is rate-limited.
+        trace.poll(true, o, 1400, "test", nullptr, sink);
+        assert(lines.size() == after_unknown);
+        // Distinct short broadcast (>= 250 ms later) emits immediately with count=3.
+        o.garage.raw_register_count   = 3;
+        o.garage.light_valid          = false;
+        o.garage.actuator_error_valid = false;
+        o.garage.raw_registers[2]     = 0x0160;
+        o.garage.raw_state            = 0x0160;
+        o.garage.state                = DoorState::Opening;
+        o.garage.state_valid          = true;
+        o.garage.last_broadcast_us    = 1'400'000;
+        trace.poll(true, o, 1400, "test", nullptr, sink);
+        assert(lines.size() == after_unknown + 1);
+        assert(lines.back().find("HCP_FEEDBACK_ANOMALY") == 0 &&
+               lines.back().find("count=3 valid=1100 raw_state=0160") != std::string::npos);
+    }
+    {
+        // FeedbackDropTracker stays silent until live healthy feedback is observed,
+        // edge-triggers on drops, deduplicates identical frames, and re-arms on recovery.
+        FeedbackDropTracker tracker;
+        FeedbackDropEvent   ev{};
+        GarageSnapshot      snap{};
+        snap.state_valid = false;
+        assert(!tracker.observe(snap, false, ev)); // Unarmed before live bus traffic.
+        snap.bus_seen             = true;
+        snap.state_valid          = true;
+        snap.position_valid       = true;
+        snap.light_valid          = true;
+        snap.actuator_error_valid = true;
+        snap.state                = DoorState::Closed;
+        snap.raw_register_count   = 9;
+        snap.raw_state            = 0x4060;
+        snap.raw_registers[1]     = 0x0000;
+        assert(!tracker.observe(snap, true, ev)); // Armed, normal -> no event.
+        snap.state_valid      = false;
+        snap.state            = DoorState::Unknown;
+        snap.raw_state        = 0x7760;
+        snap.raw_registers[1] = 0x0002;
+        assert(tracker.observe(snap, true, ev));
+        assert(ev.raw_state == 0x7760 && (ev.packed & 0xfU) == 9 &&
+               ((ev.packed >> 4U) & 0xfU) == 0xeU && ((ev.packed >> 16U) & 0xffffU) == 0x0002U);
+        assert(!tracker.observe(snap, true, ev)); // Deduplicates identical consecutive state.
+        snap.raw_state = 0x7761;
+        assert(tracker.observe(snap, true, ev)); // Distinct raw_state emits again.
+        snap.state_valid = true;
+        snap.state       = DoorState::Closed;
+        snap.raw_state   = 0x4060;
+        assert(!tracker.observe(snap, true, ev)); // Re-armed on recovery.
+        snap.light_valid = false;
+        assert(tracker.observe(snap, true, ev)); // New drop emits again.
+    }
     std::puts("Diagnostics: bounded/redacted concurrent log, JSON escaping, stale bus and stream "
               "failure passed");
 }

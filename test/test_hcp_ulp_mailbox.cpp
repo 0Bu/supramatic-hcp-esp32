@@ -757,6 +757,65 @@ int main() {
         assert(ulp::hp_light_expires_ticks(lp_tick, 1500000ULL, rate) ==
                lp_tick + ulp::us_to_ticks(1500000ULL, rate));
     }
+    // HP-side bounded report clock-skew helpers (preserving the LP binary untouched):
+    // 1. hp_rtc_elapsed_ticks boundary checks.
+    {
+        constexpr uint32_t rate        = 136000U;
+        const uint64_t     margin_tick = ulp::us_to_ticks(ulp::hp_report_skew_margin_us, rate);
+        uint64_t           elapsed     = 99;
+        assert(ulp::hp_rtc_elapsed_ticks(1000, 1000, rate, elapsed) && elapsed == 0);
+        assert(ulp::hp_rtc_elapsed_ticks(1250, 1000, rate, elapsed) && elapsed == 250);
+        assert(ulp::hp_rtc_elapsed_ticks(1000 - 1, 1000, rate, elapsed) && elapsed == 0);
+        assert(ulp::hp_rtc_elapsed_ticks(1000 - margin_tick, 1000, rate, elapsed) && elapsed == 0);
+        elapsed = 99;
+        assert(!ulp::hp_rtc_elapsed_ticks(1000 - margin_tick - 1, 1000, rate, elapsed) &&
+               elapsed == 0);
+        elapsed = 99;
+        assert(!ulp::hp_rtc_elapsed_ticks(999, 1000, 0, elapsed) && elapsed == 0);
+    }
+    // 2. hp_mapped_time boundary checks.
+    {
+        bool valid = true;
+        assert(ulp::hp_mapped_time(900, 1000, 200, valid) == 100 && valid);
+        assert(ulp::hp_mapped_time(1001, 1000, 200, valid) == 200 && valid);
+        assert(ulp::hp_mapped_time(1000 + ulp::hp_report_skew_margin_us, 1000, 200, valid) == 200 &&
+               valid);
+        assert(ulp::hp_mapped_time(1000 + ulp::hp_report_skew_margin_us + 1, 1000, 200, valid) ==
+                   0 &&
+               !valid);
+        valid = true;
+        assert(ulp::hp_mapped_time(900, 1000, 50, valid) == 0 && !valid);
+        valid = false;
+        assert(ulp::hp_mapped_time(1000, 1000, 200, valid) == 0 && !valid);
+    }
+    // 3. End-to-end simulation of broadcast without publish() Q20-vs-integer rounding:
+    // LP stamps broadcast at T2 using fixed_ticks_to_us(T2 - origin, ratio) while
+    // s.rtc_ticks/s.now_us remain at previous poll T1 < T2; HP reads stamp == T2.
+    {
+        uint64_t seed         = 0x123456789abcdef0ULL;
+        unsigned saw_raw_skew = 0;
+        for (unsigned i = 0; i < 2000; ++i) {
+            seed                 = seed * 6364136223846793005ULL + 1;
+            const uint32_t rate  = 100000U + static_cast<uint32_t>(seed % 100001U);
+            const auto     ratio = ulp::tick_ratio(rate);
+            const uint64_t t1    = 1000000ULL + (seed & 0x3ffffULL);
+            const uint64_t gap   = 1ULL + ((seed >> 18U) % rate);
+            const uint64_t t2    = t1 + gap;
+            const uint64_t s_now = ulp::fixed_ticks_to_us(t1, ratio);
+            const uint64_t b_us  = ulp::fixed_ticks_to_us(t2, ratio);
+            const uint64_t hp_t  = ulp::ticks_to_us(t2, rate) + 500000ULL;
+            uint64_t       elapsed{};
+            assert(ulp::hp_rtc_elapsed_ticks(t2, t1, rate, elapsed) && elapsed == gap);
+            const uint64_t lp_now    = s_now + ulp::ticks_to_us(elapsed, rate);
+            bool           raw_valid = true;
+            (void)ulp::mapped_time(b_us, lp_now, hp_t, raw_valid);
+            if (!raw_valid) ++saw_raw_skew;
+            bool           hp_valid = true;
+            const uint64_t mapped   = ulp::hp_mapped_time(b_us, lp_now, hp_t, hp_valid);
+            assert(hp_valid && mapped >= hp_t - 2 && mapped <= hp_t);
+        }
+        assert(saw_raw_skew > 0);
+    }
     std::puts("ULP IPC: lease expiry, epoch retirement, priority stop, one-shot pulses and LP "
               "feedback admission passed");
 }

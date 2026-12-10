@@ -7,6 +7,46 @@
 #include <cstring>
 #include <type_traits>
 namespace supramatic::diagnostics {
+struct FeedbackDropEvent {
+    uint16_t raw_state{};
+    uint32_t packed{};
+};
+
+// Edge-triggered tracker for feedback validity drops on the 10 ms bus worker.
+// Stays quiet until live healthy 9-register feedback is observed (bench mode).
+class FeedbackDropTracker {
+public:
+    bool observe(const GarageSnapshot& s, bool healthy, FeedbackDropEvent& out) noexcept {
+        const uint32_t valid_mask = (s.state_valid ? 1U : 0U) | (s.position_valid ? 2U : 0U) |
+                                    (s.light_valid ? 4U : 0U) | (s.actuator_error_valid ? 8U : 0U);
+        const bool normal = healthy && s.bus_seen && valid_mask == 0xfU &&
+                            s.state != DoorState::Unknown && s.raw_register_count == 9;
+        if (normal) {
+            armed_          = true;
+            in_drop_        = false;
+            last_packed_    = 0;
+            last_raw_state_ = 0;
+            return false;
+        }
+        if (!armed_) return false;
+        const uint32_t count  = s.raw_register_count < 15 ? s.raw_register_count : 15;
+        const uint32_t packed = (count & 0xfU) | (valid_mask << 4U) | (s.bus_seen ? 0x100U : 0U) |
+                                (healthy ? 0x200U : 0U) |
+                                (static_cast<uint32_t>(s.raw_registers[1]) << 16U);
+        if (in_drop_ && packed == last_packed_ && s.raw_state == last_raw_state_) return false;
+        in_drop_        = true;
+        last_packed_    = packed;
+        last_raw_state_ = s.raw_state;
+        out             = {s.raw_state, packed};
+        return true;
+    }
+
+private:
+    bool     armed_{}, in_drop_{};
+    uint16_t last_raw_state_{};
+    uint32_t last_packed_{};
+};
+
 // Monitoring IO-task formatter only: no bus writes, network operations or dynamic storage.
 class HcpTraceLog {
 public:
@@ -23,12 +63,19 @@ public:
         const auto& t      = o.transport;
         const auto& u      = t.ulp;
         if (!started_ || cookie_ != u.cookie) {
-            started_       = true;
-            cookie_        = u.cookie;
-            raw_kind_      = 0;
-            startup_bytes_ = 0;
-            feedback_seen_ = false;
-            next_feedback_ = 0;
+            started_             = true;
+            cookie_              = u.cookie;
+            raw_kind_            = 0;
+            startup_bytes_       = 0;
+            feedback_seen_       = false;
+            anomaly_seen_        = false;
+            next_feedback_       = 0;
+            next_anomaly_        = 0;
+            next_anomaly_change_ = 0;
+            last_anomaly_count_  = 0;
+            last_anomaly_valid_  = 0;
+            last_anomaly_reg1_   = 0;
+            last_anomaly_reg2_   = 0;
             next_summary_ = next_change_ = 0;
             char digest[65]{};
             if (elf)
@@ -150,6 +197,48 @@ public:
                  static_cast<unsigned>(g.raw_registers[7]),
                  static_cast<unsigned>(g.raw_registers[8]));
         }
+        const bool anomaly_short = g.raw_register_count > 0 && g.raw_register_count != 9;
+        const bool anomaly_invalid =
+            g.bus_seen && g.raw_register_count == 9 &&
+            (!g.state_valid || g.state == DoorState::Unknown || !g.position_valid ||
+             !g.light_valid || !g.actuator_error_valid);
+        if ((anomaly_short || anomaly_invalid) &&
+            observation_fresh(g.raw_feedback_valid, g.last_broadcast_us, now_us, bus_max_age_us)) {
+            const uint8_t valid_mask = static_cast<uint8_t>(
+                (g.state_valid ? 1U : 0U) | (g.position_valid ? 2U : 0U) |
+                (g.light_valid ? 4U : 0U) | (g.actuator_error_valid ? 8U : 0U));
+            const bool signature_changed =
+                !anomaly_seen_ || g.raw_register_count != last_anomaly_count_ ||
+                valid_mask != last_anomaly_valid_ || g.raw_registers[1] != last_anomaly_reg1_ ||
+                g.raw_registers[2] != last_anomaly_reg2_;
+            if (now >= next_anomaly_ || (signature_changed && now >= next_anomaly_change_)) {
+                anomaly_seen_        = true;
+                next_anomaly_        = now + 1000;
+                next_anomaly_change_ = now + 250;
+                last_anomaly_count_  = g.raw_register_count;
+                last_anomaly_valid_  = valid_mask;
+                last_anomaly_reg1_   = g.raw_registers[1];
+                last_anomaly_reg2_   = g.raw_registers[2];
+                emit(sink,
+                     "HCP_FEEDBACK_ANOMALY cookie=%u count=%u valid=%u%u%u%u raw_state=%04x "
+                     "pos=%u regs=%04x,%04x,%04x,%04x,%04x,%04x,%04x,%04x,%04x",
+                     u.cookie, static_cast<unsigned>(g.raw_register_count), g.state_valid ? 1U : 0U,
+                     g.position_valid ? 1U : 0U, g.light_valid ? 1U : 0U,
+                     g.actuator_error_valid ? 1U : 0U, static_cast<unsigned>(g.raw_state),
+                     g.position_valid ? static_cast<unsigned>(g.position_200) : 255U,
+                     static_cast<unsigned>(g.raw_registers[0]),
+                     static_cast<unsigned>(g.raw_registers[1]),
+                     static_cast<unsigned>(g.raw_registers[2]),
+                     static_cast<unsigned>(g.raw_registers[3]),
+                     static_cast<unsigned>(g.raw_registers[4]),
+                     static_cast<unsigned>(g.raw_registers[5]),
+                     static_cast<unsigned>(g.raw_registers[6]),
+                     static_cast<unsigned>(g.raw_registers[7]),
+                     static_cast<unsigned>(g.raw_registers[8]));
+            }
+        } else {
+            anomaly_seen_ = false;
+        }
         const auto&    c      = o.counters;
         const uint64_t errors = static_cast<uint64_t>(c.crc_errors) + c.malformed_frames +
                                 t.parity_errors + t.frame_errors + t.rx_overflows +
@@ -197,10 +286,11 @@ private:
         else
             sink("HCP_DIAG format_limit");
     }
-    bool     started_{}, feedback_seen_{};
-    uint8_t  raw_kind_{};
+    bool     started_{}, feedback_seen_{}, anomaly_seen_{};
+    uint8_t  raw_kind_{}, last_anomaly_count_{}, last_anomaly_valid_{};
     uint32_t cookie_{}, startup_bytes_{};
-    uint16_t last_registers_[8]{};
-    uint64_t errors_{}, next_summary_{}, next_change_{}, next_feedback_{};
+    uint16_t last_registers_[8]{}, last_anomaly_reg1_{}, last_anomaly_reg2_{};
+    uint64_t errors_{}, next_summary_{}, next_change_{}, next_feedback_{}, next_anomaly_{},
+        next_anomaly_change_{};
 };
 } // namespace supramatic::diagnostics
