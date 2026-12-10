@@ -177,6 +177,43 @@ private:
     uint64_t    expires_ticks_{};
 };
 
+// Broadcasts update snapshot timestamps in place without publishing a new
+// s.rtc_ticks/s.now_us anchor, and cross-core RTC latching or Q20-to-integer
+// tick conversion can place a just-received LP timestamp slightly ahead of
+// the HP clock reading. Clamp only a tightly bounded future skew; larger
+// future timestamps and older-than-boot timestamps remain invalid.
+inline constexpr uint64_t hp_report_skew_margin_us = 2000;
+static_assert(hp_report_skew_margin_us > 0 && hp_report_skew_margin_us < bus_worker_max_age_us);
+
+inline bool hp_rtc_elapsed_ticks(uint64_t stamp, uint64_t anchor_ticks, uint32_t hz,
+                                 uint64_t& elapsed_ticks) noexcept {
+    if (stamp >= anchor_ticks) {
+        elapsed_ticks = stamp - anchor_ticks;
+        return true;
+    }
+    if (hz && anchor_ticks - stamp <= us_to_ticks(hp_report_skew_margin_us, hz)) {
+        elapsed_ticks = 0;
+        return true;
+    }
+    elapsed_ticks = 0;
+    return false;
+}
+
+inline uint64_t hp_mapped_time(uint64_t value, uint64_t lp_now, uint64_t hp_now,
+                               bool& valid) noexcept {
+    if (!valid) return 0;
+    if (value > lp_now) {
+        if (value - lp_now <= hp_report_skew_margin_us) return hp_now;
+        valid = false;
+        return 0;
+    }
+    if (lp_now - value > hp_now) {
+        valid = false;
+        return 0;
+    }
+    return hp_now - (lp_now - value);
+}
+
 // Physical factory reset and recovery reboots must confirm ULP intent retirement without
 // deadlocking when the ULP already faulted (timing/pin/stack faults latch inhibited=1) or
 // stopped reporting past its control lease. Live-bus OTA requires healthy drained(), while

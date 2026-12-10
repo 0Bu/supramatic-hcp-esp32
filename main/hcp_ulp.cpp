@@ -146,7 +146,7 @@ bool verify_code(UlpDiagnostics& diagnostic, bool cold) {
     diagnostic.verify_stage = 6;
     return true;
 }
-using ulp::mapped_time;
+using ulp::hp_mapped_time;
 } // namespace
 namespace ulp {
 const ResidentImage& resident_image(unsigned index) {
@@ -361,36 +361,36 @@ bool UlpHcpBus::poll(uint64_t now) {
         coherent && (latest.state.runtime_flags & 2U) &&
         (!(report_.state.runtime_flags & 2U) || report_.state.cookie != latest.state.cookie ||
          report_.state.last_status_ticks != latest.state.last_status_ticks);
-    report_              = latest;
-    const auto&    s     = latest.state;
-    const uint64_t stamp = rtc_time_get();
-    const bool     recent =
-        stamp >= s.rtc_ticks && stamp - s.rtc_ticks <= ulp::us_to_ticks(bus_worker_max_age_us, hz_);
-    auto& sampling = diagnostics_.ulp.report_sampling;
+    report_           = latest;
+    const auto& s     = latest.state;
+    uint64_t    stamp = rtc_time_get();
+    if (stamp < s.rtc_ticks) stamp = rtc_time_get();
+    uint64_t   elapsed_ticks = 0;
+    const bool stamp_ok      = ulp::hp_rtc_elapsed_ticks(stamp, s.rtc_ticks, hz_, elapsed_ticks);
+    const bool recent   = stamp_ok && elapsed_ticks <= ulp::us_to_ticks(bus_worker_max_age_us, hz_);
+    auto&      sampling = diagnostics_.ulp.report_sampling;
     if (sampling.enabled)
-        sampling.sample(coherent, stamp >= s.rtc_ticks ? ulp::ticks_to_us(stamp - s.rtc_ticks, hz_)
-                                                       : UINT64_MAX);
+        sampling.sample(coherent, stamp_ok ? ulp::ticks_to_us(elapsed_ticks, hz_) : UINT64_MAX);
     report_recent_ = recent && s.magic == ulp::magic && s.schema == ulp::schema &&
                      s.cookie == cookie_ && s.entries == 1;
     healthy_ = report_recent_ && s.control_epoch == control_.epoch && !s.pin_faults &&
                !s.stack_faults && !s.rx_timing_errors && !s.tx_timing_errors;
     garage_ = latest.garage;
-    if (stamp < s.rtc_ticks) garage_ = {}; // An impossible future sample is never fresh.
-    const uint64_t lp_now =
-        s.now_us + (stamp >= s.rtc_ticks ? ulp::ticks_to_us(stamp - s.rtc_ticks, hz_) : 0);
-    garage_.last_bus_us   = mapped_time(garage_.last_bus_us, lp_now, now, garage_.bus_seen);
-    garage_.last_state_us = mapped_time(garage_.last_state_us, lp_now, now, garage_.state_valid);
+    if (!stamp_ok) garage_ = {}; // An impossible future sample is never fresh.
+    const uint64_t lp_now = s.now_us + (stamp_ok ? ulp::ticks_to_us(elapsed_ticks, hz_) : 0);
+    garage_.last_bus_us   = hp_mapped_time(garage_.last_bus_us, lp_now, now, garage_.bus_seen);
+    garage_.last_state_us = hp_mapped_time(garage_.last_state_us, lp_now, now, garage_.state_valid);
     garage_.last_position_us =
-        mapped_time(garage_.last_position_us, lp_now, now, garage_.position_valid);
-    garage_.last_light_us = mapped_time(garage_.last_light_us, lp_now, now, garage_.light_valid);
+        hp_mapped_time(garage_.last_position_us, lp_now, now, garage_.position_valid);
+    garage_.last_light_us = hp_mapped_time(garage_.last_light_us, lp_now, now, garage_.light_valid);
     garage_.last_error_us =
-        mapped_time(garage_.last_error_us, lp_now, now, garage_.actuator_error_valid);
+        hp_mapped_time(garage_.last_error_us, lp_now, now, garage_.actuator_error_valid);
     garage_.last_broadcast_us =
-        mapped_time(garage_.last_broadcast_us, lp_now, now, garage_.raw_feedback_valid);
+        hp_mapped_time(garage_.last_broadcast_us, lp_now, now, garage_.raw_feedback_valid);
     garage_.last_obstruction_us =
-        mapped_time(garage_.last_obstruction_us, lp_now, now, garage_.obstruction_valid);
+        hp_mapped_time(garage_.last_obstruction_us, lp_now, now, garage_.obstruction_valid);
     bool feedback            = garage_.state_valid || garage_.position_valid || garage_.light_valid;
-    garage_.last_feedback_us = mapped_time(garage_.last_feedback_us, lp_now, now, feedback);
+    garage_.last_feedback_us = hp_mapped_time(garage_.last_feedback_us, lp_now, now, feedback);
     counters_                = latest.counters;
     auto& diagnostic         = diagnostics_.ulp;
     diagnostic.enabled       = true;
@@ -412,8 +412,8 @@ bool UlpHcpBus::poll(uint64_t now) {
         diagnostic.last_status_us = 0;
     else if (new_status) {
         const uint32_t ticks_since_reply = static_cast<uint32_t>(s.rtc_ticks) - s.last_status_ticks;
-        const auto     age        = ulp::ticks_to_us(stamp - s.rtc_ticks + ticks_since_reply, hz_);
-        diagnostic.last_status_us = age < now ? now - age : 0;
+        const auto     age               = ulp::ticks_to_us(elapsed_ticks + ticks_since_reply, hz_);
+        diagnostic.last_status_us        = age < now ? now - age : 0;
     }
     diagnostic.startup_frame_bytes = latest.startup_bytes & 0xffffU;
     if (diagnostic.cold_start && !diagnostic.first_reply_observed_uptime_us && s.replies)
@@ -434,7 +434,7 @@ bool UlpHcpBus::poll(uint64_t now) {
         diagnostics_.first_error_kind       = (s.runtime_flags & 16U) ? 2 : 1;
         diagnostics_.first_error_time_valid = latest.transfer_size != 0;
         diagnostics_.first_error_us =
-            mapped_time(latest.transfer_us, lp_now, now, diagnostics_.first_error_time_valid);
+            hp_mapped_time(latest.transfer_us, lp_now, now, diagnostics_.first_error_time_valid);
         std::memcpy(diagnostics_.first_error, latest.transfer, sizeof(latest.transfer));
         diagnostics_.first_error_trace_count     = (s.runtime_flags & 256U) ? 1 : 0;
         diagnostics_.first_error_trace_quantum   = 1;
@@ -452,7 +452,8 @@ bool UlpHcpBus::poll(uint64_t now) {
     } else {
         diagnostics_.last_transfer_size = latest.transfer_size;
         bool transferred                = latest.transfer_size != 0;
-        diagnostics_.last_transfer_us   = mapped_time(latest.transfer_us, lp_now, now, transferred);
+        diagnostics_.last_transfer_us =
+            hp_mapped_time(latest.transfer_us, lp_now, now, transferred);
         std::memcpy(diagnostics_.last_transfer, latest.transfer, sizeof(latest.transfer));
     }
     return lease_expired;
