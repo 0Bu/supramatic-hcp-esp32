@@ -16,12 +16,22 @@ Open is `0x0110`, Close is `0x0120`, Stop is `0x0140`. The lamp uses one
 `0x0800/0x0200` toggle when fresh observed state differs from the target.
 The action gap is at least 500 ms. Motion intents expire after two seconds
 and lamp intents after three. They are consumed once.
+The ULP also requires a short lease from the main processor. When that lease
+expires, renewing it retires outstanding commands even if no bus frame
+arrived during the gap. A new request can then be admitted.
 
 The HP planner combines rapid absolute targets. Reversal waits for Stop,
 fresh rest feedback and a one-second pause, and any observed end of travel
-starts the same one-second pause before a new direction pulse. An explicit
-Stop remains permitted during a drive-managed fault return. Intermediate
-percentage targets
+starts the same one-second pause before a new direction pulse.
+
+A newly reported drive fault cancels earlier motion requests. During a fault
+return, an explicit Stop requested after the fault can use the next eligible
+status poll once the 500 ms stop lock has elapsed. A shorter broadcast can
+omit the fault register. If a poll arrives while that feedback is missing, it
+retires the pending request. If a full broadcast confirms the same fault
+before the poll, the Stop keeps its original deadline.
+
+Intermediate percentage targets
 (via the Web UI drag gesture or Matter 1.5 `ClosureDimension` on EP 3) drive
 closed-loop against fresh `position_200` broadcasts and issue a single `0x0140`
 Stop with a small velocity-bounded braking lead without automatic reversal. The

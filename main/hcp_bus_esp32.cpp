@@ -307,8 +307,15 @@ void bus_worker(void*) {
 #ifdef SUPRAMATIC_PROFILE_HOMEKIT
         if (syslog::configuration_loaded()) bus.set_diagnostics(syslog::configured());
 #endif
-        bus.poll(static_cast<uint64_t>(esp_timer_get_time()));
         bus.set_inhibited(commands_inhibited());
+        if (bus.poll(static_cast<uint64_t>(esp_timer_get_time()))) {
+            // Invalidate queued tickets and plans admitted before the LP lease lapsed.
+            portENTER_CRITICAL(&light_mux);
+            admission_epoch.fetch_add(1);
+            light_target.clear();
+            portEXIT_CRITICAL(&light_mux);
+            door_receipt.finish(DoorReceiptState::Unknown);
+        }
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
         ulp_migration::run_pending(bus);
 #endif
@@ -366,7 +373,8 @@ void bus_worker(void*) {
                 AdmissionLock lock(0);
                 if (lock) {
                     stop = xQueueReceive(stops, &intent, 0) == pdTRUE;
-                    if (stop) (void)xQueueReset(goals); // Retire goals in the same transaction.
+                    if (stop && intent.epoch == admission_epoch.load())
+                        (void)xQueueReset(goals); // A Stop only retires goals in its own epoch.
                     have_intent = stop || xQueueReceive(goals, &intent, 0) == pdTRUE;
                 }
             }
@@ -376,7 +384,7 @@ void bus_worker(void*) {
                                    command_now, intent.expires, bus.raw_broadcast_us());
                 if (command_now >= intent.expires) door_receipt.finish(DoorReceiptState::Expired);
             }
-            if (have_intent && stop) {
+            if (have_intent && stop && intent.epoch == admission_epoch.load()) {
                 door_target.interrupt(static_cast<uint32_t>(intent.generation), intent.expires);
                 if (command_now < intent.expires && intent.epoch == admission_epoch.load())
                     door_receipt.stage(bus.submit(DoorCommand::Stop, command_now, intent.expires));
@@ -733,6 +741,7 @@ bool queue_door_request(DoorCommand command, uint32_t* revision, uint8_t target_
         // most 20 ms; the worker always uses a zero-time take above.
         AdmissionLock lock(pdMS_TO_TICKS(20));
         const auto    admitted_now = static_cast<uint64_t>(esp_timer_get_time());
+        Intent        intent{};
         if (!lock)
             reason = "admission_busy";
         else if (epoch != admission_epoch.load() || commands_inhibited())
@@ -743,13 +752,14 @@ bool queue_door_request(DoorCommand command, uint32_t* revision, uint8_t target_
                  (command == DoorCommand::Position &&
                   !position_fresh(observation.garage, admitted_now, bus_max_age_us)))
             reason = "feedback";
-        else if (command != DoorCommand::Stop && uxQueueMessagesWaiting(stops))
+        else if (command != DoorCommand::Stop && xQueuePeek(stops, &intent, 0) == pdTRUE &&
+                 intent.epoch == epoch)
             reason = "stop_pending";
         else {
             sequence = door_revision.fetch_add(1) + 1;
             if (!sequence) sequence = door_revision.fetch_add(1) + 1;
-            const Intent intent{command, now + GarageCommands::lifetime_us, sequence,
-                                epoch,   observation.garage.actuator_error, target_200};
+            intent = {command, now + GarageCommands::lifetime_us, sequence,
+                      epoch,   observation.garage.actuator_error, target_200};
             queued =
                 xQueueOverwrite(command == DoorCommand::Stop ? stops : goals, &intent) == pdTRUE;
         }

@@ -468,6 +468,51 @@ void test_observations_and_freshness() {
     }
 }
 
+void test_fault_edges_across_partial_broadcasts() {
+    Responder  responder;
+    Frame      frame{}, output{};
+    const auto report = [&](uint64_t now, uint16_t quantity, uint16_t flags) {
+        const auto size = broadcast(frame, quantity, 100, 0x0100, flags); // Opening.
+        CHECK(responder.process(frame.data(), size, nullptr, 0, now) == 0);
+    };
+    const auto poll = [&](uint64_t now) {
+        const auto size = request(frame);
+        CHECK(responder.process(frame.data(), size, output.data(), output.size(), now) == 21);
+        return get_u16(output.data() + 7);
+    };
+    report(1'000'000, 7, 0);
+    CHECK(responder.submit(DoorCommand::Stop, 1'010'000));
+    report(1'020'000, 7, 0x1000); // First fault cancels the queued Stop.
+    CHECK(poll(1'530'000) == 0);
+
+    CHECK(responder.submit(DoorCommand::Stop, 1'540'000));
+    report(1'550'000, 3, 0); // Last error word is absent.
+    CHECK(!responder.snapshot().actuator_error_valid);
+    CHECK(!responder.submit(DoorCommand::Stop, 1'555'000));
+    report(1'560'000, 7, 0x1000);
+    CHECK(poll(1'570'000) == 0x0140); // Same fault, fresh feedback, one explicit Stop.
+    CHECK(poll(1'580'000) == 0);
+
+    // Transport loss ends the history used to distinguish successive fault reports.
+    responder.invalidate_feedback();
+    report(3'000'000, 3, 0);
+    CHECK(!responder.submit(DoorCommand::Stop, 3'010'000));
+    report(3'020'000, 7, 0x1000);
+    CHECK(!responder.submit(DoorCommand::Stop, 3'030'000,
+                            3'010'000 + GarageCommands::lifetime_us)); // Ticket predates the fault.
+    CHECK(responder.submit(DoorCommand::Stop, 3'540'000));
+    report(3'550'000, 3, 0);
+    CHECK(poll(3'560'000) == 0); // A poll with missing feedback retires the intent.
+    report(3'570'000, 7, 0x1000);
+    CHECK(poll(3'580'000) == 0);
+
+    report(4'000'000, 7, 0); // A confirmed clear separates two actual fault episodes.
+    CHECK(responder.submit(DoorCommand::Stop, 4'010'000));
+    report(4'020'000, 3, 0);
+    report(4'030'000, 7, 0x1000);
+    CHECK(poll(4'540'000) == 0);
+}
+
 void test_mcp() {
     using namespace supramatic::mcp;
 
@@ -805,6 +850,7 @@ int main() {
     test_captured_lamp_transfer<ContinuousResponder>();
     test_rejections_are_atomic();
     test_observations_and_freshness();
+    test_fault_edges_across_partial_broadcasts();
     test_mcp();
     std::printf("logic: %u checks, %u failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

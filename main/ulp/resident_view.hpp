@@ -80,8 +80,7 @@ bool read_resident_report(const Contract& c, const ResidentLayout& l, Read read,
     }
     return false;
 }
-// Keep HP control lease and intent lifetimes slightly below the LP caps so cross-core
-// RTC clock skew between LP frame stamping and HP publishing never drops valid intents.
+// The LP can stamp a frame before the HP publishes the control it reads for that frame.
 inline constexpr uint64_t hp_lease_us              = 90000;
 inline constexpr uint64_t hp_intent_skew_margin_us = 5000;
 static_assert(hp_lease_us > 10000 && hp_lease_us < lease_us);
@@ -92,13 +91,91 @@ inline uint64_t hp_lease_until_ticks(uint64_t now_ticks, uint32_t hz) noexcept {
     return now_ticks + us_to_ticks(hp_lease_us, hz);
 }
 
-inline uint64_t hp_intent_expires_ticks(uint64_t now_ticks, uint64_t remaining_us,
-                                        uint64_t max_lifetime_us, uint32_t hz) noexcept {
-    const uint64_t cap =
-        max_lifetime_us > hp_intent_skew_margin_us ? max_lifetime_us - hp_intent_skew_margin_us : 1;
+inline uint64_t hp_light_expires_ticks(uint64_t now_ticks, uint64_t remaining_us,
+                                       uint32_t hz) noexcept {
+    constexpr auto cap     = GarageCommands::light_lifetime_us - hp_intent_skew_margin_us;
     const uint64_t bounded = remaining_us < cap ? remaining_us : cap;
     return now_ticks + us_to_ticks(bounded, hz);
 }
+inline void write_hp_intent(Intent& slot, DoorCommand command, uint64_t expires_ticks) {
+    if (++slot.generation == 0) ++slot.generation;
+    slot.command       = static_cast<uint32_t>(command);
+    slot.expires_ticks = expires_ticks;
+}
+
+// The LP infers motion admission time from the expiry. Shortening that expiry moves the
+// command across a stop/fault barrier. Hold a new intent on the HP until its original
+// deadline fits the LP window, with room for a frame timestamp taken before publication.
+class HpControlPublisher {
+public:
+    bool stage_motion(Control& control, DoorCommand command, uint64_t now_ticks,
+                      uint64_t sampled_hp_us, uint64_t expires_us, uint32_t hz) {
+        if (command_ == DoorCommand::Stop && command != DoorCommand::Stop) return false;
+        if (expires_us <= sampled_hp_us) return false;
+        const uint64_t remaining_us = expires_us - sampled_hp_us;
+        if (remaining_us > GarageCommands::lifetime_us) return false;
+        // Round down in both clocks. A tick rounded up by either conversion could make a
+        // request at or before a fault appear newer than that fault to the LP.
+        const uint64_t rtc_ticks = remaining_us * hz / 1'000'000;
+        const uint64_t lp_ticks  = (remaining_us << 20) / tick_ratio(hz);
+        const uint64_t ticks     = rtc_ticks < lp_ticks ? rtc_ticks : lp_ticks;
+        if (!ticks) return false;
+        command_       = command;
+        expires_ticks_ = now_ticks + ticks;
+        // Retire both unread directions and a direction already queued on the LP. This
+        // cancellation has its own generation, distinct from the eventual Stop pulse.
+        if (command == DoorCommand::Stop) retire_motion(control);
+        return true;
+    }
+
+    struct Publication {
+        uint64_t wait_us;
+        bool     lease_expired;
+    };
+    Publication publish(Control& control, uint64_t now_ticks, uint32_t hz, uint32_t consumed_stop) {
+        Publication result{0, control.lease_until_ticks && now_ticks >= control.lease_until_ticks};
+        // The LP may have received no frames during the gap. Retire both unread slots and
+        // commands already in its arbiter in the same control that restores its lease.
+        if (result.lease_expired) cancel_all(control);
+        control.lease_until_ticks = hp_lease_until_ticks(now_ticks, hz);
+        if (command_ == DoorCommand::None) return result;
+        if (control.inhibit || now_ticks >= expires_ticks_) {
+            discard_staged_motion();
+            return result;
+        }
+        // A changed priority generation consumes slot 0 even when it carries only a
+        // cancellation. Keep a fresh direction private until the LP acknowledges that slot.
+        const auto& priority = control.intents[1];
+        if (command_ != DoorCommand::Stop && !priority.command &&
+            priority.generation != consumed_stop)
+            return result;
+        constexpr auto safe_window_us = GarageCommands::lifetime_us - hp_intent_skew_margin_us;
+        const uint64_t cap            = safe_window_us * hz / 1'000'000;
+        const uint64_t remaining      = expires_ticks_ - now_ticks;
+        if (remaining > cap) {
+            result.wait_us = ticks_to_us(remaining - cap, hz) + 1;
+            return result;
+        }
+        write_hp_intent(control.intents[command_ == DoorCommand::Stop ? 1 : 0], command_,
+                        expires_ticks_);
+        discard_staged_motion();
+        return result;
+    }
+
+    void discard_staged_motion() { command_ = DoorCommand::None; }
+    void cancel_all(Control& control) {
+        discard_staged_motion();
+        ++control.cancel_all;
+        for (auto& slot : control.intents) {
+            slot.command       = 0;
+            slot.expires_ticks = 0;
+        }
+    }
+
+private:
+    DoorCommand command_{};
+    uint64_t    expires_ticks_{};
+};
 
 // Physical factory reset and recovery reboots must confirm ULP intent retirement without
 // deadlocking when the ULP already faulted (timing/pin/stack faults latch inhibited=1) or

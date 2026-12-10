@@ -195,6 +195,8 @@ if [ "$run_firmware" = yes ]; then
     scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter
     suites+=("sdk-bus_only" "sdk-homekit" "sdk-homekit_matter_ulp")
     firmware_checked=true
+elif [ "$firmware_mode" = no ]; then
+    echo "==> [Tier 2 Firmware] Pinned Docker SDK builds skipped by --host-only"
 else
     echo "==> [Tier 2 Firmware] Pinned Docker SDK builds skipped (no firmware changes; pass --firmware to force)"
 fi
