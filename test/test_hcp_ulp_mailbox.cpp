@@ -34,6 +34,7 @@ struct Fixture {
     hcp::ContinuousResponder responder;
     ulp::State               report{};
     ulp::Control             control{};
+    uint32_t                 cancel_all{};
     Fixture() {
         report.control_epoch = 1;
         control.epoch        = 1;
@@ -42,6 +43,11 @@ struct Fixture {
     }
     void renew(uint64_t now) { control.lease_until_ticks = stamp(now) + stamp(ulp::lease_us); }
     bool deliver(uint64_t now) {
+        // The resident engine applies cancellation generations before consuming the mailbox.
+        if (control.cancel_all != cancel_all) {
+            responder.cancel_commands();
+            cancel_all = control.cancel_all;
+        }
         return ulp::consume(control, report, responder, stamp(now), now, hz, ulp::tick_ratio(hz));
     }
     void intent(unsigned slot, DoorCommand command, uint64_t expires) {
@@ -60,8 +66,163 @@ struct AdmissionProbe {
         return true;
     }
 };
+
+void fault_ordering(uint32_t rate) {
+    constexpr int64_t fault_hp   = 4'000'000;
+    const uint64_t    fault_tick = 10ULL * rate + 123;
+    const uint32_t    ratio      = ulp::tick_ratio(rate);
+    const uint64_t    fault_lp   = ulp::fixed_ticks_to_us(fault_tick, ratio);
+    for (const auto command : {DoorCommand::Stop, DoorCommand::OpenTarget}) {
+        const uint16_t state = command == DoorCommand::Stop ? 0x0100 : 0x4000;
+        const uint16_t word  = command == DoorCommand::Stop ? 0x0140 : 0x0110;
+        for (const int offset : {-1000, 0, 1, 1000, 4900}) {
+            for (const bool delayed : {false, true}) {
+                // A suspended HP worker can first sample the RTC well after both admission
+                // and fault. Its later timestamp must not move the original command deadline.
+                const uint64_t admission = fault_hp + offset;
+                const uint64_t sampled   = delayed ? fault_hp + 20'000 : admission;
+                const int64_t  delta     = static_cast<int64_t>(sampled) - fault_hp;
+                const uint64_t rtc       = delta < 0 ? fault_tick - ulp::us_to_ticks(-delta, rate)
+                                                     : fault_tick + delta * rate / 1'000'000;
+                ulp::Control   control{};
+                ulp::State     report{};
+                control.inhibit = 0;
+                control.epoch = report.control_epoch = 1;
+                ulp::HpControlPublisher  hp;
+                hcp::ContinuousResponder drive;
+                feedback(drive, state, 0, fault_lp - 1);
+                feedback(drive, state, 0x1000, fault_lp);
+                assert(hp.stage_motion(control, command, rtc, sampled,
+                                       admission + GarageCommands::lifetime_us, rate));
+                const uint64_t publish_tick = fault_tick + ulp::us_to_ticks(30'000, rate);
+                hp.publish(control, publish_tick, rate, 0);
+                control.lease_until_ticks = ulp::hp_lease_until_ticks(publish_tick, rate);
+                // The LP frame started before HP publication. Use the actual fixed-point clock.
+                const uint64_t frame = publish_tick - ulp::us_to_ticks(4500, rate);
+                const uint64_t when  = ulp::fixed_ticks_to_us(frame, ratio);
+                assert(ulp::consume(control, report, drive, frame, when, rate, ratio));
+                const uint64_t action_time = fault_lp + GarageCommands::reverse_settle_us + 1;
+                feedback(drive, state, 0x1000, action_time);
+                assert(poll(drive, action_time).reg2 == (offset >= 1000 ? word : 0));
+                assert(poll(drive, action_time + 1).reg2 == 0);
+            }
+        }
+    }
+}
+
+void motion_publication() {
+    constexpr uint64_t      now = 1'100'000, expires = now + GarageCommands::lifetime_us;
+    Fixture                 f;
+    ulp::HpControlPublisher hp;
+    f.intent(0, DoorCommand::OpenTarget, 3'000'000);
+    f.renew(now);
+    assert(f.deliver(now) && f.report.consumed[0] == 1); // Queued on LP before its next poll.
+    assert(hp.stage_motion(f.control, DoorCommand::CloseTarget, stamp(now), now, expires, hz));
+    assert(hp.stage_motion(f.control, DoorCommand::Stop, stamp(now), now, expires, hz));
+    assert(!hp.stage_motion(f.control, DoorCommand::OpenTarget, stamp(now), now, expires, hz));
+    hp.publish(f.control, stamp(now), hz, f.report.consumed[1]);
+    assert(f.deliver(now));
+    assert(poll(f.responder, now + 1).reg2 == 0); // Pending LP and unpublished HP goals retired.
+    assert(f.report.consumed[1] == f.control.intents[1].generation);
+    feedback(f.responder, 0x0100, 0, now + 6000);
+    hp.publish(f.control, stamp(now + 6000), hz, f.report.consumed[1]);
+    assert(f.deliver(now + 6000));
+    assert(poll(f.responder, now + 6000).reg2 == 0x0140);
+    auto generation = f.control.intents[1].generation;
+    hp.publish(f.control, stamp(now + 7000), hz, f.report.consumed[1]);
+    assert(f.control.intents[1].generation == generation);
+    assert(poll(f.responder, now + 7000).reg2 == 0);
+
+    enum class Retire { Cancel, Inhibit, Expire };
+    for (const auto command : {DoorCommand::OpenTarget, DoorCommand::Stop}) {
+        for (const auto retire : {Retire::Cancel, Retire::Inhibit, Retire::Expire}) {
+            ulp::Control control{};
+            control.inhibit = 0;
+            ulp::write_hp_intent(control.intents[2], DoorCommand::LightOn, stamp(expires));
+            assert(hp.stage_motion(control, command, stamp(now), now, expires, hz));
+            if (retire == Retire::Cancel) hp.discard_staged_motion();
+            if (retire == Retire::Inhibit) control.inhibit = 1;
+            hp.publish(control, stamp(retire == Retire::Expire ? expires : now), hz, 0);
+            control.inhibit = 0;
+            hp.publish(control, stamp(retire == Retire::Expire ? expires + 1 : now + 6000), hz, 0);
+            assert(!control.intents[0].command && !control.intents[1].command);
+            assert(control.intents[2].command == static_cast<uint32_t>(DoorCommand::LightOn));
+        }
+    }
+    Fixture stalled;
+    stalled.renew(now);
+    assert(hp.stage_motion(stalled.control, DoorCommand::OpenTarget, stamp(now), now, expires, hz));
+    assert(hp.publish(stalled.control, stamp(now), hz, stalled.report.consumed[1]).wait_us > 0);
+    assert(!stalled.deliver(now + 110'000) && stalled.report.inhibited);
+    assert(hp.publish(stalled.control, stamp(now + 120'000), hz, stalled.report.consumed[1])
+               .lease_expired);
+    assert(stalled.deliver(now + 120'000));
+    assert(poll(stalled.responder, now + 120'000).reg2 == 0);
+    hp.publish(stalled.control, stamp(now + 125'000), hz, stalled.report.consumed[1]);
+    assert(!stalled.control.intents[0].generation);
+}
+
+void lease_gap_without_lp_frame() {
+    constexpr uint64_t now = 2'100'000, resumed = now + 120'000;
+    for (const auto command : {DoorCommand::OpenTarget, DoorCommand::Stop, DoorCommand::LightOn}) {
+        for (const bool delivered : {false, true}) {
+            Fixture                 f;
+            ulp::HpControlPublisher hp;
+            feedback(f.responder, command == DoorCommand::Stop ? 0x0100 : 0x4000, 0, now);
+            auto submit = [&](uint64_t at) {
+                constexpr uint64_t remaining = 1'500'000;
+                if (command == DoorCommand::LightOn) {
+                    ulp::write_hp_intent(f.control.intents[2], command,
+                                         ulp::hp_light_expires_ticks(stamp(at), remaining, hz));
+                } else {
+                    assert(hp.stage_motion(f.control, command, stamp(at), at, at + remaining, hz));
+                }
+                const auto renewal = hp.publish(f.control, stamp(at), hz, f.report.consumed[1]);
+                assert(!renewal.wait_us && !renewal.lease_expired);
+            };
+            f.renew(now);
+            submit(now);
+            if (delivered) assert(f.deliver(now)); // Already queued on LP, no matching poll yet.
+            // No LP frame observes the expired lease. Both the old mailbox and the LP arbiter
+            // must be retired on the first frame after the HP renews its lease.
+            assert(hp.publish(f.control, stamp(resumed), hz, f.report.consumed[1]).lease_expired);
+            assert(f.control.cancel_all == 1);
+            assert(f.deliver(resumed));
+            assert(poll(f.responder, resumed).reg2 == 0);
+            submit(resumed + 1000);
+            assert(f.control.cancel_all == 1);
+            assert(f.deliver(resumed + 1000));
+            const auto word = command == DoorCommand::OpenTarget ? 0x0110
+                              : command == DoorCommand::Stop     ? 0x0140
+                                                                 : 0x0800;
+            assert(poll(f.responder, resumed + 1000).reg2 == word);
+            assert(poll(f.responder, resumed + 1001).reg2 == 0);
+        }
+    }
+
+    // A fresh direction can arrive before the first LP frame has retired an unread Stop.
+    for (const uint64_t ack_delay : {1000U, 15'000U}) {
+        Fixture                 f;
+        ulp::HpControlPublisher hp;
+        f.intent(1, DoorCommand::Stop, now + GarageCommands::lifetime_us);
+        hp.publish(f.control, stamp(now), hz, f.report.consumed[1]);
+        assert(hp.publish(f.control, stamp(resumed), hz, f.report.consumed[1]).lease_expired);
+        assert(hp.stage_motion(f.control, DoorCommand::OpenTarget, stamp(resumed), resumed,
+                               resumed + 10'000, hz));
+        hp.publish(f.control, stamp(resumed), hz, f.report.consumed[1]);
+        assert(!f.control.intents[0].generation);
+        assert(f.deliver(resumed + ack_delay));
+        assert(poll(f.responder, resumed + ack_delay).reg2 == 0);
+        hp.publish(f.control, stamp(resumed + ack_delay), hz, f.report.consumed[1]);
+        assert(f.deliver(resumed + ack_delay));
+        assert(poll(f.responder, resumed + ack_delay).reg2 == (ack_delay < 10'000 ? 0x0110 : 0));
+        assert(poll(f.responder, resumed + ack_delay + 1).reg2 == 0);
+    }
+}
 } // namespace
 int main() {
+    motion_publication();
+    lease_gap_without_lp_frame();
     for (const auto external_state : {uint16_t{0x4000}, uint16_t{0x0200}}) {
         Fixture f;
         f.intent(0, DoorCommand::OpenTarget, 3000000);
@@ -499,6 +660,7 @@ int main() {
         assert(poll(f.responder, 3300000).reg2 == (opening ? 0x0120 : 0x0110));
     }
     for (const uint32_t rate : {100000U, 136000U, 136001U, 200000U}) {
+        fault_ordering(rate);
         const auto     ratio   = ulp::tick_ratio(rate);
         const uint64_t lp_now  = 1000000ULL;
         const uint64_t lp_tick = ulp::us_to_ticks(lp_now, rate);
@@ -514,8 +676,7 @@ int main() {
             control.inhibit           = 0;
             control.lease_until_ticks = hp_tick + ulp::us_to_ticks(ulp::lease_us, rate);
             control.intents[0]        = {1, static_cast<uint32_t>(DoorCommand::OpenTarget),
-                                         ulp::hp_intent_expires_ticks(hp_tick, GarageCommands::lifetime_us,
-                                                                      GarageCommands::lifetime_us, rate)};
+                                         hp_tick + ulp::us_to_ticks(1'000'000, rate)};
             feedback(r, 0x4000, 0, lp_now);
             assert(!ulp::consume(control, report, r, lp_tick, lp_now, rate, ratio));
             assert(report.inhibited == 1 && report.consumed[0] == 1);
@@ -560,12 +721,23 @@ int main() {
                 const DoorCommand cmd =
                     slot == 0 ? DoorCommand::OpenTarget
                               : (slot == 1 ? DoorCommand::Stop : DoorCommand::LightOn);
-                ctrl.intents[slot] = {1, static_cast<uint32_t>(cmd),
-                                      ulp::hp_intent_expires_ticks(hp_tick, life, life, rate)};
-                feedback(rs, slot == 1 ? 0x0100 : 0x4000, 0, lp_now);
-                assert(ulp::consume(ctrl, rep, rs, lp_tick, lp_now, rate, ratio));
-                assert(!rep.inhibited && rep.consumed[slot] == 1);
-                const auto action = poll(rs, lp_now);
+                const uint64_t delay = ulp::us_to_ticks(ulp::hp_intent_skew_margin_us, rate);
+                if (slot == 2) {
+                    ulp::write_hp_intent(ctrl.intents[slot], cmd,
+                                         ulp::hp_light_expires_ticks(hp_tick, life, rate));
+                } else {
+                    ulp::HpControlPublisher publisher;
+                    assert(publisher.stage_motion(ctrl, cmd, hp_tick, lp_now, lp_now + life, rate));
+                    publisher.publish(ctrl, hp_tick, rate, rep.consumed[1]);
+                    assert(!ctrl.intents[slot].command && !ctrl.intents[slot].expires_ticks);
+                    publisher.publish(ctrl, hp_tick + delay, rate, rep.consumed[1]);
+                }
+                const uint64_t stamp = lp_tick + (slot == 2 ? 0 : delay);
+                const uint64_t when  = ulp::fixed_ticks_to_us(stamp, ratio);
+                feedback(rs, slot == 1 ? 0x0100 : 0x4000, 0, when);
+                assert(ulp::consume(ctrl, rep, rs, stamp, when, rate, ratio));
+                assert(!rep.inhibited && rep.consumed[slot] == ctrl.intents[slot].generation);
+                const auto action = poll(rs, when);
                 if (slot == 0) assert(action.reg2 == 0x0110);
                 if (slot == 1) assert(action.reg2 == 0x0140);
                 if (slot == 2) assert(action.reg2 == 0x0800 && action.reg3 == 0x0200);
@@ -582,8 +754,8 @@ int main() {
         assert(!ulp::consume(ctrl, rep, r, lp_tick + ulp::us_to_ticks(ulp::hp_lease_us, rate),
                              lp_now + ulp::hp_lease_us, rate, ratio));
         assert(rep.inhibited == 1);
-        assert(ulp::hp_intent_expires_ticks(lp_tick, 1500000ULL, GarageCommands::lifetime_us,
-                                            rate) == lp_tick + ulp::us_to_ticks(1500000ULL, rate));
+        assert(ulp::hp_light_expires_ticks(lp_tick, 1500000ULL, rate) ==
+               lp_tick + ulp::us_to_ticks(1500000ULL, rate));
     }
     std::puts("ULP IPC: lease expiry, epoch retirement, priority stop, one-shot pulses and LP "
               "feedback admission passed");

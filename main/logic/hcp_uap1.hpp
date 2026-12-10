@@ -92,6 +92,7 @@ public:
         snapshot_.position_valid       = false;
         snapshot_.light_valid          = false;
         snapshot_.actuator_error_valid = false;
+        snapshot_.actuator_error       = false; // Re-arm fault detection after transport loss.
         snapshot_.obstruction_valid    = false;
         snapshot_.raw_feedback_valid   = false;
     }
@@ -317,14 +318,13 @@ private:
             const uint16_t flags = get_u16(frame + 7 + 2 * 6);
             next.light_on        = (flags & 0x0010U) != 0;
             next.actuator_error  = (flags & 0x3000U) != 0;
-            next.last_light_us   = now_us;
-            next.last_error_us   = now_us;
-            has_feedback         = true;
+            // A shorter broadcast omits this register without clearing its last reported bit.
+            if (next.actuator_error && !snapshot_.actuator_error) commands_.drive_fault(now_us);
+            next.last_light_us = now_us;
+            next.last_error_us = now_us;
+            has_feedback       = true;
         }
         if (has_feedback) next.last_feedback_us = now_us;
-        if (next.actuator_error_valid && next.actuator_error &&
-            (!snapshot_.actuator_error_valid || !snapshot_.actuator_error))
-            commands_.drive_fault(now_us);
         snapshot_ = next;
         increment(counters_.accepted_requests);
         commands_.observe(snapshot_, now_us);

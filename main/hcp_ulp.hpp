@@ -5,7 +5,7 @@ namespace supramatic {
 class UlpHcpBus {
 public:
     bool                  start();
-    void                  poll(uint64_t now_us);
+    bool                  poll(uint64_t now_us); // Signals loss of the previous control lease.
     void                  set_inhibited(bool value);
     void                  set_diagnostics(bool enabled);
     bool                  drained() const;
@@ -32,18 +32,19 @@ public:
     const hcp::PauseReport& pause() const { return pause_; }
 
 private:
-    void                publish_control(uint64_t now_us);
-    bool                read_report(ulp::ResidentReport& report) const;
-    bool                read_state(ulp::State& state) const;
-    ulp::ResidentReport report_{};
-    ulp::Control        control_{};
-    GarageSnapshot      garage_{};
-    hcp::Counters       counters_{};
-    BusDiagnostics      diagnostics_{};
-    hcp::PauseReport    pause_{};
-    uint32_t            hz_{}, cookie_{}, drain_sequence_{}, action_sequence_{};
-    uint64_t            next_control_us_{}, next_report_us_{}, inhibit_published_us_{};
-    bool                started_{}, healthy_{}, report_recent_{}, inhibit_published_{};
-    bool                reattaching_{};
+    bool                    publish_control(uint64_t now_us);
+    bool                    read_report(ulp::ResidentReport& report) const;
+    bool                    read_state(ulp::State& state) const;
+    ulp::ResidentReport     report_{};
+    ulp::Control            control_{};
+    ulp::HpControlPublisher publisher_{};
+    GarageSnapshot          garage_{};
+    hcp::Counters           counters_{};
+    BusDiagnostics          diagnostics_{};
+    hcp::PauseReport        pause_{};
+    uint32_t                hz_{}, cookie_{}, drain_sequence_{}, action_sequence_{};
+    uint64_t                next_control_us_{}, next_report_us_{}, inhibit_published_us_{};
+    bool                    started_{}, healthy_{}, report_recent_{}, inhibit_published_{};
+    bool                    reattaching_{};
 };
 } // namespace supramatic

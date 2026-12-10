@@ -1,6 +1,10 @@
 #include "hcp_bus_esp32.hpp"
 #include "logic/hcp_rtu.hpp"
 #include "logic/homekit_mapping.hpp"
+#ifdef SUPRAMATIC_HCP_ULP
+#include "hcp_ulp.hpp"
+#include "logic/door_target.hpp"
+#endif
 #include "driver/uart.h"
 #include "driver/gpio.h"
 #include "freertos/task.h"
@@ -28,6 +32,11 @@ unsigned       uart_replies{}, queue_resets{};
 uint8_t        feedback[23] = {0, 0x10, 0x9D, 0x31, 0, 7, 14, 0, 0, 0, 0, 0x40,
                                0, 0,    0,    0,    0, 0, 0,  0, 0, 0, 0};
 unsigned       ready_writes{}, driver_installs{}, idle_sets{};
+#ifdef SUPRAMATIC_HCP_ULP
+unsigned ulp_ticks{}, submissions{};
+bool     submit_after_lease_loss{};
+uint32_t obsolete_stop{}, next_goal{}, current_stop{};
+#endif
 struct WorkerStopped {};
 void execute_worker() {
     try {
@@ -87,7 +96,12 @@ BaseType_t xQueueReceive(QueueHandle_t queue, void* value, TickType_t timeout) {
         queue->full = false;
         return pdTRUE;
     }
-    assert(queue == &ready_queue && timeout == 500);
+    assert(queue == &ready_queue);
+#ifdef SUPRAMATIC_HCP_ULP
+    assert(timeout == 3000);
+#else
+    assert(timeout == 500);
+#endif
     if (!queue->full) return pdFALSE;
     *static_cast<uint32_t*>(value) = queue->value;
     queue->full                    = false;
@@ -100,7 +114,7 @@ BaseType_t xQueueReset(QueueHandle_t q) {
 }
 UBaseType_t uxQueueMessagesWaiting(QueueHandle_t q) { return q->full ? 1 : 0; }
 BaseType_t  xQueuePeek(QueueHandle_t queue, void* value, TickType_t timeout) {
-    assert(queue == &snapshot_queue && timeout == 0);
+    assert((queue == &snapshot_queue || queue == &stop_queue) && timeout == 0);
     if (!queue->full) return pdFALSE;
     std::memcpy(value, queue->bytes, queue->item_size);
     return pdTRUE;
@@ -123,8 +137,77 @@ UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t handle) {
     assert(handle == nullptr);
     return 1234;
 }
-void      vTaskDelay(TickType_t) { assert(false); }
-int64_t   esp_timer_get_time() { return clock_us += 2000; }
+#ifdef SUPRAMATIC_HCP_ULP
+namespace supramatic {
+bool UlpHcpBus::start() { return true; }
+bool UlpHcpBus::poll(uint64_t now) {
+    healthy_         = true;
+    garage_.bus_seen = garage_.state_valid = garage_.actuator_error_valid = true;
+    garage_.last_bus_us = garage_.last_state_us = garage_.last_error_us = now;
+    garage_.state           = ulp_ticks < 4 ? DoorState::Closed : DoorState::Opening;
+    submit_after_lease_loss = ulp_ticks == 2;
+    return submit_after_lease_loss;
+}
+void     UlpHcpBus::set_inhibited(bool value) { assert(!value); }
+bool     UlpHcpBus::drained() const { return true; }
+bool     UlpHcpBus::update_inhibit_confirmed(uint64_t) const { return true; }
+bool     UlpHcpBus::reset_inhibit_confirmed(uint64_t) const { return true; }
+void     UlpHcpBus::cancel_commands() {}
+void     UlpHcpBus::cancel_motion() {}
+void     UlpHcpBus::cancel_light() {}
+uint16_t UlpHcpBus::take_last_action() { return 0; }
+bool     UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires) {
+    assert(now < expires);
+    assert((ulp_ticks == 3 && command == DoorCommand::OpenTarget) ||
+               (ulp_ticks == 4 && command == DoorCommand::Stop));
+    ++submissions;
+    return true;
+}
+} // namespace supramatic
+void vTaskDelay(TickType_t ticks) {
+    using namespace supramatic;
+    assert(ticks == 1);
+    switch (++ulp_ticks) {
+    case 1:
+        break; // Let the worker publish its first valid observation.
+    case 2:
+        assert(submit_door_command(DoorCommand::Stop, &obsolete_stop));
+        break;
+    case 3: {
+        const auto snapshot = read_hcp_observation();
+        assert(snapshot.door_receipt.revision == 0); // No receipt yet for the new goal.
+        assert(snapshot.door_control.revision != obsolete_stop);
+        assert(!stop_queue.full && goal_queue.full && submissions == 0);
+        clock_us += DoorTarget::debounce_us;
+        break;
+    }
+    case 4:
+        assert(submissions == 1 && read_hcp_observation().door_control.revision == next_goal);
+        assert(submit_door_target(false));
+        assert(submit_door_command(DoorCommand::Stop, &current_stop));
+        assert(!submit_door_target(true)); // The Stop in this epoch still takes priority.
+        break;
+    case 5:
+        assert(!stop_queue.full && !goal_queue.full && submissions == 2);
+        assert(read_hcp_observation().door_control.revision == current_stop);
+        throw WorkerStopped();
+    default:
+        assert(false);
+    }
+}
+#else
+void vTaskDelay(TickType_t) { assert(false); }
+#endif
+int64_t esp_timer_get_time() {
+#ifdef SUPRAMATIC_HCP_ULP
+    if (submit_after_lease_loss) {
+        // Run the producer after the worker advances its epoch and before it dequeues the Stop.
+        submit_after_lease_loss = false;
+        assert(stop_queue.full && supramatic::submit_door_target(true, &next_goal));
+    }
+#endif
+    return clock_us += 2000;
+}
 esp_err_t gpio_set_level(gpio_num_t gpio, int level) {
     assert(gpio == 6 && level == 1);
     ++idle_sets;
@@ -208,6 +291,15 @@ int      print(const char*, ...) {
 int main(int argc, char** argv) {
     assert(argc == 2);
     assert(!supramatic::read_hcp_observation().responder_ready);
+#ifdef SUPRAMATIC_HCP_ULP
+    assert(std::strcmp(argv[1], "stop_epoch") == 0);
+    delayed = true;
+    assert(!supramatic::start_hcp_responder());
+    execute_worker();
+    assert(ulp_ticks == 5 && obsolete_stop < next_goal && next_goal < current_stop);
+    std::puts("Production ULP worker: only a current-epoch Stop takes priority");
+    return 0;
+#endif
     snapshot_failure                          = std::strcmp(argv[1], "snapshot_failure") == 0;
     delayed                                   = std::strcmp(argv[1], "delayed") == 0;
     create_failure                            = std::strcmp(argv[1], "create_failure") == 0;

@@ -304,6 +304,7 @@ bool UlpHcpBus::start() {
 }
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
 bool UlpHcpBus::reattach() {
+    publisher_.discard_staged_motion();
     started_ = healthy_ = report_recent_ = inhibit_published_ = false;
     control_                                                  = {};
     report_                                                   = {};
@@ -317,11 +318,15 @@ bool UlpHcpBus::reattach() {
     return result;
 }
 #endif
-void UlpHcpBus::publish_control(uint64_t now_us) {
+bool UlpHcpBus::publish_control(uint64_t now_us) {
     control_.sequence += 2U;
-    control_.lease_until_ticks = ulp::hp_lease_until_ticks(rtc_time_get(), hz_);
-    auto& target               = channel().control;
-    target.sequence            = control_.sequence | 1U;
+    const uint64_t ticks = rtc_time_get();
+    if (!healthy_) publisher_.discard_staged_motion();
+    const auto renewal = publisher_.publish(control_, ticks, hz_, report_.state.consumed[1]);
+    next_control_us_ =
+        now_us + (renewal.wait_us && renewal.wait_us < 10'000 ? renewal.wait_us : 10'000);
+    auto& target    = channel().control;
+    target.sequence = control_.sequence | 1U;
     __sync_synchronize();
     auto*       dst = reinterpret_cast<volatile uint32_t*>(&target);
     const auto* src = reinterpret_cast<const uint32_t*>(&control_);
@@ -336,15 +341,13 @@ void UlpHcpBus::publish_control(uint64_t now_us) {
     } else {
         inhibit_published_ = false;
     }
+    return renewal.lease_expired;
 }
-void UlpHcpBus::poll(uint64_t now) {
-    if (!started_) return;
-    if (now >= next_control_us_) {
-        publish_control(now);
-        next_control_us_ = now + 10000;
-    }
+bool UlpHcpBus::poll(uint64_t now) {
+    if (!started_) return false;
+    const bool lease_expired = now >= next_control_us_ && publish_control(now);
     // Bound HP traffic on the RTC memory bus. Cached receipts keep their age.
-    if (now < next_report_us_) return;
+    if (now < next_report_us_) return lease_expired;
     ulp::ResidentReport latest{};
     const bool          coherent = read_report(latest);
     next_report_us_              = ulp::next_report_poll_us(now, coherent);
@@ -447,6 +450,7 @@ void UlpHcpBus::poll(uint64_t now) {
         diagnostics_.last_transfer_us   = mapped_time(latest.transfer_us, lp_now, now, transferred);
         std::memcpy(diagnostics_.last_transfer, latest.transfer, sizeof(latest.transfer));
     }
+    return lease_expired;
 }
 void UlpHcpBus::set_diagnostics(bool enabled) {
     if (diagnostics_.ulp.report_sampling.enabled != enabled)
@@ -457,6 +461,7 @@ void UlpHcpBus::set_diagnostics(bool enabled) {
 }
 void UlpHcpBus::set_inhibited(bool value) {
     if (control_.inhibit == static_cast<uint32_t>(value)) return;
+    if (value) publisher_.discard_staged_motion();
     control_.inhibit   = value;
     drain_sequence_    = control_.sequence + 2U;
     inhibit_published_ = false;
@@ -478,11 +483,11 @@ bool UlpHcpBus::reset_inhibit_confirmed(uint64_t now_us) const {
                                         control_.epoch, drain_sequence_, report_.state);
 }
 void UlpHcpBus::cancel_commands() {
-    ++control_.cancel_all;
-    for (auto& intent : control_.intents) intent.command = 0;
+    publisher_.cancel_all(control_);
     next_control_us_ = 0;
 }
 void UlpHcpBus::cancel_motion() {
+    publisher_.discard_staged_motion();
     ulp::retire_motion(control_);
     next_control_us_ = 0;
 }
@@ -495,20 +500,23 @@ bool UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires) {
     if (!started_ || !healthy_ || control_.inhibit || command == DoorCommand::None ||
         command == DoorCommand::Position)
         return false;
-    const unsigned slot =
-        command == DoorCommand::Stop
-            ? 1
-            : (command == DoorCommand::LightOn || command == DoorCommand::LightOff ? 2 : 0);
-    const uint64_t life =
-        slot == 2 ? GarageCommands::light_lifetime_us : GarageCommands::lifetime_us;
+    const bool     light = command == DoorCommand::LightOn || command == DoorCommand::LightOff;
+    const uint64_t life  = light ? GarageCommands::light_lifetime_us : GarageCommands::lifetime_us;
     if (!expires) expires = now + life;
     if (expires <= now || expires - now > life) return false;
     if (!ulp::motion_kernel_ready()) return false;
-    auto& intent = control_.intents[slot];
-    if (++intent.generation == 0) ++intent.generation;
-    intent.command       = static_cast<uint32_t>(command);
-    intent.expires_ticks = ulp::hp_intent_expires_ticks(rtc_time_get(), expires - now, life, hz_);
-    next_control_us_     = 0;
+    // Sample the RTC first, then the HP clock. Time spent since the worker polled the bus,
+    // including preemption, must not extend an existing intent past its absolute deadline.
+    const uint64_t ticks      = rtc_time_get();
+    const uint64_t sampled_us = static_cast<uint64_t>(esp_timer_get_time());
+    if (sampled_us < now || sampled_us >= expires) return false;
+    if (light) {
+        ulp::write_hp_intent(control_.intents[2], command,
+                             ulp::hp_light_expires_ticks(ticks, expires - sampled_us, hz_));
+    } else if (!publisher_.stage_motion(control_, command, ticks, sampled_us, expires, hz_)) {
+        return false;
+    }
+    next_control_us_ = 0;
     return true;
 }
 uint16_t UlpHcpBus::take_last_action() {
