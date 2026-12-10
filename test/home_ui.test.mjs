@@ -36,9 +36,11 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
                    transientBlocked='',
                    changed=false,badScratch=false,lostRestart=false,lostInstall=false,badElf=false,
                    staleRestartProof=false,rollback=false,checkRejected,unrecorded=false,
-                   holdInitialCheck=false,progress=false,installError='',otherSession='',locale='en-US'}={}){
+                   holdInitialCheck=false,holdPreparation=false,progress=false,installError='',otherSession='',locale='en-US'}={}){
  let checks=0,restart=0,scratch=0,install=0,finalReads=0,nonce=0,testNow=0,otaStatusReads=0;
  let restartReads=0, lostBeforeAdmission=false, sourceReconciled=false, releaseCheck;
+ let preparationReads=0, releasePreparation;
+ const statusDelays=[];
  const runningElf='f'.repeat(64);
  const legacySlot='ota_0',targetSlot='ota_1';
  const ui=loadUi((path,options,fallback)=>{
@@ -47,12 +49,15 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
   const updated=final&&!rollback;
   const version=updated?stableOffer.version:'0.7.59';
   const slot=updated?targetSlot:legacySlot;
-  if(path==='/status')return ok({...status,paired_controllers:1,stable_ota:enabled,version,
+  if(path==='/status'){
+   testNow+=statusDelays.shift()??0;
+   return ok({...status,paired_controllers:1,stable_ota:enabled,version,
     bus_seen:busSeen,
     door:disconnected?{state:'unknown',position_200:null,target_position_200:null,light:null,
       light_pending:false,light_target:null,light_revision:'0',error:null,age_ms:null,
       command_receipt:null}:{...status.door,state:moving||(moveOnInstall&&checks>0)?'opening':'closed',
       error:doorError,age_ms:doorAgeMs}});
+  }
   if(path==='/session')return ok({token:
     (otherSession==='before'&&checks>0||otherSession==='after'&&restart)?'5'.repeat(32):restart?tokenB:tokenA});
   if(path===stableFeed+'/check'&&post){
@@ -69,7 +74,7 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
    const stale=receiving&&finalReads===0;
    const received=receiving?(finalReads===2?stableOffer.bytes:stableOffer.bytes/2):0;
    if(install)finalReads++;
-   return ok({busy:!!install&&!final,pending_verify:!!install&&!final&&!receiving,boot_confirmed:!install||final,
+   const response=ok({busy:!!install&&!final,pending_verify:!!install&&!final&&!receiving,boot_confirmed:!install||final,
      version,elf_sha256:lostBeforeAdmission&&!sourceReconciled?'6'.repeat(64):updated&&!badElf?stableOffer.elf:runningElf,
      slot,boot_slot:slot,phase:updated?'confirmed':receiving?'receiving':install&&!final?'probation':'ready',
      received,total:receiving?stableOffer.bytes:0,
@@ -77,6 +82,9 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
      update_blocked:final&&rollback?'ulp_previous_attempt_failed':
        transientBlocked&&otaStatusReads++===0?transientBlocked:
        prepared||scratch||disconnected?'':'ulp_evidence_or_live_continuity_missing'});
+   if(holdPreparation&&++preparationReads===2)
+    return new Promise(resolve=>{releasePreparation=()=>resolve(response);});
+   return response;
   }
   if(path==='/debug/ulp/restart'&&post){
    restart=Number.parseInt(options.headers['X-ULP-Nonce'],16);
@@ -102,7 +110,8 @@ function stableUi({enabled=true,offer=stableOffer,moving=false,moveOnInstall=fal
  },{qrcode,navigator:{languages:[locale]},performance:{now:()=>testNow},
     crypto:{getRandomValues:array=>{array[0]=++nonce;return array;}}});
  return {...ui,advanceTime:ms=>{testNow+=ms;},confirmSource:()=>{sourceReconciled=true;},
-  releaseCheck:()=>releaseCheck()};
+  releasePreparation:()=>releasePreparation(),
+  releaseCheck:()=>releaseCheck(),delayStatusReads:(...delays)=>statusDelays.push(...delays)};
 }
 const firmwarePosts=ui=>ui.posts().map(request=>request.path);
 async function settleFirmware(ui){
@@ -174,7 +183,7 @@ test('a non-newer offer is rejected in the toast and never opens the dialog',asy
 });
 
 test('install obtains restart and restored scratch proof with new session and observes final probation',async()=>{
- const ui=stableUi({lostRestart:true,lostInstall:true});
+ const ui=stableUi({lostRestart:true,lostInstall:true,holdPreparation:true});
  await settle();
  const toast=ui.element('statusToast'),pageHost=toast.parentElement;
  await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
@@ -183,6 +192,7 @@ test('install obtains restart and restored scratch proof with new session and ob
  assert.equal(ui.element('firmwareDialog').open,false);
  assert.equal(toast.parentElement,pageHost);
  assert.match(toast.textContent,/Preparing firmware installation/);
+ ui.releasePreparation();
  await settleFirmware(ui);
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check','/debug/ulp/restart','/debug/ulp/flash',
    stableFeed+'/check',stableFeed+'/install']);
@@ -205,14 +215,14 @@ test('install obtains restart and restored scratch proof with new session and ob
 });
 
 test('firmware progress follows only the confirmed attempt and signed byte total',async()=>{
- const ui=stableUi({prepared:true,progress:true,locale:'de-DE'});
+ const ui=stableUi({prepared:true,progress:true,holdPreparation:true,locale:'de-DE'});
  const toast=ui.element('statusToast'),pageHost=toast.parentElement;
  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
  await ui.fire('firmwareInstall:click');await settle();
  assert.equal(ui.element('firmwareDialog').open,false);
  assert.equal(toast.parentElement,pageHost);
  assert.match(toast.textContent,/wird vorbereitet/);
- for(let i=0;i<8;i++)await settle();
+ ui.releasePreparation();await settle();
  assert.match(toast.textContent,/wird geladen und geprüft/);
  await ui.expire(3000);await settle();
  assert.equal(toast.getAttribute('data-visible'),'true');
@@ -266,6 +276,7 @@ test('an unrelated LAN session cannot authorize preparation or installation',asy
   await ui.fire('firmwareInstall:click');await settleFirmware(ui);
   assert.deepEqual(firmwarePosts(ui),otherSession==='before'?[stableFeed+'/check']:
     [stableFeed+'/check','/debug/ulp/restart']);
+  assert.equal(ui.element('firmwareDialog').open,false);
   assert.match(ui.element('statusToast').textContent,/device session changed/);
  }
 });
@@ -289,6 +300,7 @@ test('moving, faulted or stale connected feedback still blocks install while dis
   assert.equal(ui.posts().length,count);
   assert.ok(!firmwarePosts(ui).includes(stableFeed+'/install'));
   assert.match(ui.element('statusToast').textContent,message);
+  if(args.moveOnInstall)assert.equal(ui.element('firmwareDialog').open,true);
  }
 
  const staleFaultUi=stableUi({busSeen:false,doorAgeMs:500});
@@ -305,6 +317,105 @@ test('moving, faulted or stale connected feedback still blocks install while dis
  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
  assert.equal(ui.element('statusToast').textContent,'Version 0.7.60 installed.');
+});
+
+test('a stale firmware offer rechecks the drive and remains open after a slow response',async()=>{
+ const ui=stableUi({prepared:true});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ const install=ui.element('firmwareInstall');
+ ui.advanceTime(450); // The device reported a 50 ms old stationary sample.
+ assert.equal(install.textContent,'Install');
+ ui.advanceTime(1);
+ await ui.expire(451);
+ assert.equal(install.textContent,'Check and install');
+ assert.equal(install.disabled,false);
+ assert.match(ui.element('statusToast').textContent,/drive status has expired/);
+ ui.delayStatusReads(451);
+ await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,true);
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+ ui.delayStatusReads(450,450); // Both live reads are still valid at the exact boundary.
+ await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check',stableFeed+'/install']);
+ assert.equal(ui.element('statusToast').textContent,'Version 0.7.60 installed.');
+});
+
+test('delayed drive reads stop firmware probes and final installation',async()=>{
+ for(const [options,delays,expected] of [
+  [{},[0,451],[]],
+  [{},[0,0,0,451],['/debug/ulp/restart']],
+  [{prepared:true},[0,451],[stableFeed+'/check']],
+  [{disconnected:true},[501],[]]
+ ]){
+  const ui=stableUi(options);
+  await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+  ui.delayStatusReads(...delays);
+  await ui.fire('firmwareInstall:click');await settleFirmware(ui);
+  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',...expected]);
+  assert.match(ui.element('statusToast').textContent,/drive status has expired/);
+ }
+});
+
+test('closing a firmware offer cancels a pending drive check before installation',async()=>{
+ const ui=stableUi({prepared:true});
+ await settle();await ui.fire('firmwareUpdate:click');await settleFirmware(ui);
+ const checking=ui.fire('firmwareInstall:click');
+ await ui.fire('firmwareClose:click');
+ await checking;await settleFirmware(ui);
+ assert.equal(ui.element('firmwareDialog').open,false);
+ assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check']);
+ assert.ok(![...ui.timers.values()].some(entry=>entry.ms===451));
+});
+
+test('dismissing a stalled firmware preflight releases the UI and ignores its late result',async()=>{
+ for(const pathToHold of ['/session','/ota/status','/status']){
+  const pendingRead=Promise.withResolvers(), renewal=Promise.withResolvers(), nextCheck=Promise.withResolvers();
+  const sample={...status,stable_ota:true,version:'0.7.59',paired_controllers:1};
+  let hold='',signal,checks=0,now=0,holdRenewal=false,renewing=false;
+  const ui=loadUi((path,options,fallback)=>{
+   if(path===hold){
+    hold='';signal=options.signal;
+    return pendingRead.promise;
+   }
+   if(path==='/status'){
+    if(holdRenewal){holdRenewal=false;renewing=true;return renewal.promise;}
+    return ok(sample);
+   }
+   if(path==='/ota/status')return ok({version:'0.7.59',elf_sha256:'f'.repeat(64),slot:'ota_0',
+    boot_slot:'ota_0',boot_confirmed:true,busy:false,pending_verify:false});
+   if(path===stableFeed+'/check')return ++checks===1?accepted():nextCheck.promise;
+   if(path===stableFeed+'/status')return ok(stableOffer);
+   return fallback(path);
+  },{qrcode,performance:{now:()=>now}});
+  await settle();
+  await ui.fire('firmwareUpdate:click');
+  hold=pathToHold;
+  await ui.fire('firmwareInstall:click');
+  assert.equal(signal.aborted,false,pathToHold);
+  assert.equal(ui.element('firmwareDialog').open,true);
+  if(pathToHold==='/status'){now=2500;holdRenewal=true;}
+  await ui.fire('firmwareClose:click');
+  assert.equal(signal.aborted,true,pathToHold);
+  assert.equal(renewing,pathToHold==='/status');
+  if(renewing){
+   assert.equal(ui.element('doorArt').disabled,true);
+   renewal.resolve(ok(sample));await settle();
+  }
+  assert.equal(ui.element('doorArt').disabled,false);
+  assert.equal(ui.element('firmwareUpdate').disabled,false);
+  assert.equal(ui.element('statusToast').textContent,'');
+  await ui.fire('firmwareUpdate:click');
+  assert.equal(checks,2);
+  pendingRead.resolve(rejected(503,'Device status unavailable'));
+  await settle();
+  assert.equal(ui.element('firmwareUpdate').disabled,true);
+  assert.equal(ui.element('firmwareCheckSpinner').hidden,false);
+  assert.equal(ui.element('statusToast').textContent,'');
+  nextCheck.resolve(accepted());
+  await settle();
+  assert.equal(ui.element('firmwareDialog').open,true);
+  assert.deepEqual(firmwarePosts(ui),[stableFeed+'/check',stableFeed+'/check']);
+ }
 });
 
 test('an expired offer requires a new check and a rollback never presents success',async()=>{
@@ -424,7 +535,7 @@ test('unpaired: the code is shown and fetched with the home-network session toke
   assert.equal(ui.element('pairing').hidden, true);
   assert.equal(ui.element('newCode').disabled, true);
   await settle();
-  assert.deepEqual(pairingPaths(ui), ['/status', '/session', '/pairing']);
+  assert.deepEqual(pairingPaths(ui), ['/status', '/session', '/status', '/session', '/pairing']);
   assert.equal(ui.calls.find(call => call.path === '/pairing').options.headers['X-Setup-Token'], tokenA);
   assert.equal(ui.element('pairing').hidden, false);
   assert.equal(ui.element('code').textContent, '111-22-333');
@@ -884,7 +995,7 @@ test('Matter: commissioning window fetches codes and displays QR', async () => {
    : fallback(path);
  });
  await settle();
- assert.deepEqual(pairingPaths(ui), ['/status', '/session', '/pairing', '/matter/pairing']);
+ assert.deepEqual(pairingPaths(ui), ['/status', '/session', '/status', '/session', '/pairing', '/matter/pairing']);
  assert.equal(ui.element('matter').textContent, 'Einrichtung läuft');
  assert.equal(ui.element('matterPairing').hidden, false);
  assert.equal(ui.element('matterCode').textContent, '3497-283-9124');
@@ -993,7 +1104,7 @@ test('all bus feedback expires at a combined age of 2000 ms, including time spen
  await settle();
  now+=1450;
  await ui.expire(1450);
- assert.equal(ui.paths().filter(path=>path==='/status').length,2);
+ assert.equal(ui.paths().filter(path=>path==='/status').length,3);
  now+=1950; // 50 ms on the device + 1950 ms in the browser is still valid.
  await ui.fire('doorArt:click', { detail: 0 });
  assert.equal(ui.posts().length,1);
@@ -1166,6 +1277,34 @@ test('door status cannot advance the receipt while a different boot session is b
  await settle();
  assert.equal(ui.element('statusToast').textContent,'');
  assert.equal(ui.posts().length,1);
+});
+
+test('a gesture started in one boot session cannot send a command in the next session',async()=>{
+ for(const gesture of ['keyboard','drag','lamp']){
+  let session=tokenA,finishSession;
+  const ui=loadUi((path,options,fallback)=>{
+   if(path==='/session'&&session===null)return new Promise(resolve=>{finishSession=resolve;});
+   return path==='/session'?ok({token:session}):fallback(path);
+  });
+  await settle();
+  const pointer={pointerId:1,isPrimary:true,button:0,clientX:0,clientY:100};
+  if(gesture==='drag')await ui.fire('doorArt:pointerdown',pointer);
+  if(gesture==='lamp')await ui.fire('doorLight:click');
+  session=null;
+  await ui.poll();
+  if(gesture==='keyboard')await ui.fire('doorArt:click',{detail:0});
+  session=tokenB;
+  finishSession(ok({token:session}));
+  await settle();
+  if(gesture==='drag')await ui.fire('doorArt:pointerup',{...pointer,clientY:45});
+  if(gesture==='lamp')await ui.expire(250);
+  assert.equal(ui.posts().length,0,gesture);
+  await ui.poll();
+  assert.equal(ui.element('doorArt').disabled,false,gesture);
+  await ui.fire('doorArt:click',{detail:0});
+  assert.equal(ui.posts().length,1,gesture);
+  assert.equal(ui.posts()[0].options.body.get('token'),tokenB);
+ }
 });
 
 test('an expired or lost door receipt never repeats the original action',async()=>{
@@ -1455,4 +1594,154 @@ test('HTTP 503 backs off periodic polling and recovers on the next window or onl
   await ui.poll();
   assert.ok(ui.calls.length > initialCalls);
   assert.equal(ui.element('statusToast').textContent, '');
+});
+
+test('a same-session door receipt survives a short status, session or visibility interruption', async () => {
+  for (const interruption of ['/status', '/session', 'hidden', 'hidden-ack']) {
+    let now=1000, failure='', finishAck, finishSession, holdSession=false;
+    let door={...status.door};
+    const ui=loadUi((path, options, fallback) => {
+      if(path===failure)return rejected(503,'Device status unavailable');
+      if(path==='/motion'&&interruption==='hidden-ack')
+        return new Promise(resolve=>{finishAck=resolve;});
+      if(path==='/motion')return ok({ok:true,door_revision:7});
+      if(path==='/status')return ok({...status,door});
+      if(path==='/session'&&holdSession)return new Promise(resolve=>{finishSession=resolve;});
+      return fallback(path);
+    }, {qrcode,performance:{now:()=>now}});
+    await settle();
+    await ui.fire('doorArt:click',{detail:0});
+    if(interruption.startsWith('hidden')){
+      await ui.setHidden(true);
+      if(finishAck){finishAck(ok({ok:true,door_revision:7}));await settle();}
+    }else{
+      failure=interruption;
+      await ui.poll();
+      failure='';
+    }
+    now+=1000;
+    door={...door,state:'open',position_200:200,
+      command_receipt:{revision:7,command:'open',state:'target_observed'}};
+    holdSession=true;
+    if(interruption.startsWith('hidden'))await ui.setHidden(false);
+    else await ui.fire('window:online');
+    assert.equal(ui.element('doorArt').disabled,true,interruption);
+    assert.notEqual(ui.element('statusToast').textContent,'Tor als offen gemeldet.',interruption);
+    finishSession(ok({token:tokenA}));await settle();
+    assert.equal(ui.element('statusToast').textContent,'Tor als offen gemeldet.',interruption);
+    await ui.poll(); // Normal renewal retains the last verified status and outcome as a pair.
+    assert.equal(ui.element('statusToast').textContent,'Tor als offen gemeldet.',interruption);
+    finishSession(ok({token:tokenA}));await settle();
+    assert.equal(ui.element('statusToast').textContent,'Tor als offen gemeldet.',interruption);
+    assert.equal(ui.posts().length,1,interruption);
+  }
+});
+
+test('foregrounding starts a new status read and discards late results from the hidden tab', async () => {
+  for(const oldPath of ['/status','/session','/pairing','/matter/pairing']){
+    let suspend='', finishOld, oldSignal, statusReads=0, finishCurrent;
+    let changed=false, holdCurrent=false;
+    const ui=loadUi((path,options,fallback)=>{
+      if(path==='/status')statusReads++;
+      if(path===suspend){suspend='';oldSignal=options.signal;return new Promise(resolve=>{finishOld=resolve;});}
+      if(path==='/status'){
+        const door=changed?{...status.door,state:'opening',position_200:100}:status.door;
+        return ok({...status,door,matter:'commissioning',matter_window_open:true});
+      }
+      if(path==='/session'&&holdCurrent)return new Promise(resolve=>{finishCurrent=resolve;});
+      if(path==='/session'&&changed)return ok({token:tokenB});
+      return fallback(path);
+    });
+    await settle();
+    suspend=oldPath;
+    await ui.poll();
+    const previousReads=statusReads;
+    await ui.setHidden(true);
+    assert.equal(oldSignal.aborted,true,oldPath);
+    changed=true;holdCurrent=true;
+    await ui.setHidden(false);
+    assert.equal(statusReads,previousReads+1,oldPath);
+    assert.equal(ui.element('doorArt').disabled,true,oldPath);
+    finishOld(rejected(503,'Device status unavailable'));await settle();
+    await ui.poll();
+    assert.equal(statusReads,previousReads+1,oldPath); // The current read still owns the poll.
+    holdCurrent=false;
+    finishCurrent(ok({token:tokenB}));await settle();
+    assert.equal(ui.element('doorArt').disabled,false,oldPath);
+    assert.equal(ui.element('doorArt').getAttribute('aria-label'),'Garagentor anhalten',oldPath);
+    assert.equal(ui.posts().length,0,oldPath);
+  }
+});
+
+test('a session change between status and token requires another status from the new boot', async () => {
+  for(const gap of ['none','hidden','read error']){
+    let door={...status.door,state:'opening',position_200:100};
+    let session=tokenA, switchAfterStatus=false, holdStatus=false, fail=false, finishRead;
+    const ui=loadUi((path,options,fallback)=>{
+      if(path==='/session')return ok({token:session});
+      if(path!=='/status')return fallback(path);
+      if(fail)return rejected(503,'Device status unavailable');
+      const sample=ok({...status,door});
+      if(switchAfterStatus){
+        switchAfterStatus=false;session=tokenB;holdStatus=true;
+        door={...door,state:'stopped'};
+      }else if(holdStatus)return new Promise(resolve=>{finishRead=()=>resolve(sample);});
+      return sample;
+    });
+    await settle();
+    assert.equal(ui.element('doorArt').getAttribute('aria-label'),'Garagentor anhalten');
+    if(gap==='hidden')await ui.setHidden(true);
+    if(gap==='read error'){fail=true;await ui.poll();fail=false;}
+    switchAfterStatus=true;
+    if(gap==='hidden')await ui.setHidden(false);
+    else await ui.fire('window:online');
+    assert.equal(typeof finishRead,'function',gap);
+    assert.equal(ui.element('doorArt').disabled,true,gap);
+    holdStatus=false;finishRead();await settle();
+    assert.equal(ui.element('doorArt').disabled,false,gap);
+    // The opening direction from the previous boot must not turn a stopped tap into Close.
+    assert.equal(ui.element('doorArt').getAttribute('aria-label'),'Garagentor öffnen',gap);
+    assert.equal(ui.posts().length,0,gap);
+  }
+});
+
+test('a second boot change defers status revalidation until the next poll', async () => {
+  const tokenC='c'.repeat(32);
+  const sessions=[tokenA,tokenA,tokenB,tokenC];
+  const ui=loadUi((path,options,fallback)=>path==='/session'?
+    ok({token:sessions.shift()??tokenC}):fallback(path));
+  await settle();
+  await ui.poll();
+  assert.equal(ui.paths().filter(path=>path==='/status').length,4);
+  assert.equal(ui.element('doorArt').disabled,true);
+  await ui.poll();
+  assert.equal(ui.paths().filter(path=>path==='/status').length,5);
+  assert.equal(ui.element('doorArt').disabled,false);
+  assert.equal(ui.posts().length,0);
+});
+
+test('the first boot token cannot authorize the closed-door sample from the previous boot', async () => {
+  let first=true, confirmMoving;
+  const moving=ok({...status,door:{...status.door,state:'opening',position_200:80}});
+  const ui=loadUi((path,options,fallback)=>{
+    if(path==='/session')return ok({token:tokenB});
+    if(path!=='/status')return fallback(path);
+    if(first){first=false;return ok({...status});} // Boot A reported a closed door.
+    if(!confirmMoving)return new Promise(resolve=>{confirmMoving=()=>resolve(moving);});
+    return moving;
+  });
+  await settle();
+  assert.deepEqual(pairingPaths(ui),['/status','/session','/status']);
+  assert.equal(ui.element('doorArt').disabled,true);
+  await ui.fire('doorArt:click',{detail:0});
+  assert.equal(ui.posts().length,0);
+  confirmMoving();await settle();
+  assert.equal(ui.element('doorArt').disabled,false);
+  assert.equal(ui.element('doorArt').getAttribute('aria-label'),'Garagentor anhalten');
+  await ui.poll();
+  assert.equal(ui.paths().filter(path=>path==='/status').length,3); // Just one read to renew.
+  await ui.fire('doorArt:click',{detail:0});
+  assert.equal(ui.posts().length,1);
+  assert.equal(ui.posts()[0].options.body.get('command'),'stop');
+  assert.equal(ui.posts()[0].options.body.get('token'),tokenB);
 });

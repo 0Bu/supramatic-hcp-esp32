@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 export const ok = data => ({ ok: true, status: 200, json: async () => data });
 export const rejected = (status, message) => ({ ok: false, status, json: async () => ({ message }) });
-export const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+export const settle = () => new Promise(resolve => setImmediate(resolve));
 
 export function readPage(name) {
   const html = fs.readFileSync(new URL(`../main/www/${name}`, import.meta.url), 'utf8');
@@ -85,6 +85,11 @@ export function loadPage(name, defaultResponse, handler, globals = {}) {
   vm.createContext(context);
   vm.runInContext(source, context, { filename: `main/www/${name}` });
   return { html, element, calls, timers,
+    async setHidden(hidden) {
+      document.hidden=hidden;
+      listeners.get('document:visibilitychange')();
+      await settle();
+    },
     async poll() { await intervals[0](); await settle(); },
     async fire(key, properties = {}) {
       listeners.get(key)({ preventDefault() {}, ...properties });

@@ -122,12 +122,14 @@ async function checkFirmwareDialog(browser,engine){
  const feed='/ota/stable', token='a'.repeat(32);
  const release={state:'available',version:'0.7.60',offer:'b'.repeat(64),elf:'c'.repeat(64),
   sha256:'d'.repeat(64),bytes:1250000};
- for(const [locale,{install,close,current,checkError,checkReason,preparing,downloading,installed,unknown}] of [
-  ['en-US',{install:'Install',close:'Close',current:'Firmware is up to date.',
+ for(const [locale,{install,recheck,expired,close,current,checkError,checkReason,preparing,downloading,installed,unknown}] of [
+  ['en-US',{install:'Install',recheck:'Check and install',expired:'The drive status has expired. Check again to install.',
+   close:'Close',current:'Firmware is up to date.',
    checkError:'The release service is unavailable.',checkReason:'release_unavailable',
    preparing:'Preparing firmware installation…',
    downloading:'Downloading and verifying firmware…',installed:'Version 0.7.60 installed.'}],
-  ['de-DE',{install:'Installieren',close:'Schließen',current:'Die Firmware ist aktuell.',
+  ['de-DE',{install:'Installieren',recheck:'Prüfen und installieren',expired:'Der Antriebsstatus ist abgelaufen. Prüfe ihn vor der Installation erneut.',
+   close:'Schließen',current:'Die Firmware ist aktuell.',
    checkError:'Zu wenig freier Speicher für das Firmware-Update.',checkReason:'insufficient_memory',
    preparing:'Firmware-Installation wird vorbereitet …',
    downloading:'Die Firmware wird geladen und geprüft …',installed:'Version 0.7.60 wurde installiert.',
@@ -138,9 +140,10 @@ async function checkFirmwareDialog(browser,engine){
   const pendingRecheck=Promise.withResolvers();
   const pendingInstall=Promise.withResolvers();
   const pendingReconciliation=Promise.withResolvers();
+  const pendingDrive=Promise.withResolvers();
   try{
    const page=await context.newPage(), writes=[],errors=[];
-   let nonce=0, installNonce=0, checks=0, reconciling=false;
+   let nonce=0, installNonce=0, checks=0, reconciling=false, holdDrive=false;
    let received=null;
    page.on('pageerror',error=>errors.push(error.message));
    await page.route('**/*',async route=>{
@@ -174,9 +177,12 @@ async function checkFirmwareDialog(browser,engine){
      return fulfill({},202);
     }
     if(path==='/')return route.fulfill({contentType:'text/html',body:html});
-    if(path==='/status')return fulfill({connected:true,pending:false,storage_error:false,hap_ready:true,
-     paired_controllers:1,stable_ota:true,version,bus_seen:true,ip:'192.0.2.7',
-     door:{state:'closed',position_200:0,light:false,error:false,age_ms:50}});
+    if(path==='/status'){
+     if(holdDrive)await pendingDrive.promise;
+     return fulfill({connected:true,pending:false,storage_error:false,hap_ready:true,
+      paired_controllers:1,stable_ota:true,version,bus_seen:true,ip:'192.0.2.7',
+      door:{state:'closed',position_200:0,light:false,error:false,age_ms:50}});
+    }
     if(path==='/session')return fulfill({token});
     if(path==='/ota/status')return fulfill({version,elf_sha256:confirmed?release.elf:'f'.repeat(64),
      slot,boot_slot:slot,busy:received!==null,pending_verify:false,
@@ -225,10 +231,16 @@ async function checkFirmwareDialog(browser,engine){
     await dialog.waitFor();
     const version='Version '+release.version;
     assert.equal(await dialog.getByRole('heading',{name:version,exact:true}).count(),1);
-    assert.deepEqual((await dialog.innerText()).trim().split(/\n+/).map(line=>line.trim()).sort(),
-     [version,close,install].sort());
+    const lines=(await dialog.innerText()).trim().split(/\n+/).map(line=>line.trim()).sort();
+    assert.deepEqual(lines,(lines.includes(recheck)?[version,close,recheck,expired]:[version,close,install]).sort());
    }
    await verifyOffer();
+   holdDrive=true;
+   await page.waitForFunction(([label,warning])=>
+    document.getElementById('firmwareInstall').textContent===label&&
+    document.getElementById('statusToast').textContent===warning,[recheck,expired]);
+   holdDrive=false;
+   pendingDrive.resolve();
    const offersBeforeClose=Array(3).fill(feed+'/check');
    assert.deepEqual(writes,offersBeforeClose);
    await dialog.getByRole('button',{name:close,exact:true}).click();
@@ -239,7 +251,7 @@ async function checkFirmwareDialog(browser,engine){
    assert.deepEqual(writes,Array(4).fill(feed+'/check'));
    await Promise.all([
     page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname===feed+'/check'),
-    dialog.getByRole('button',{name:install,exact:true}).click()
+    dialog.locator('#firmwareInstall').click()
    ]);
    assert.equal(await dialog.getAttribute('open'),null);
    await checkBottomFeedback(page,preparing);
@@ -289,10 +301,11 @@ async function checkFirmwareDialog(browser,engine){
    pendingRecheck.resolve();
    pendingInstall.resolve();
    pendingReconciliation.resolve();
+   pendingDrive.resolve();
    await context.close();
   }
  }
- console.log(`${engine}: minimal bilingual firmware offer, immediate dismissal, bottom-only OTA and read-only reconciliation passed`);
+ console.log(`${engine}: bilingual firmware offer, drive recheck, OTA progress and read-only reconciliation passed`);
 }
 
 async function checkCardLayout(page,versionControl,version,{ip='192.0.2.7',wrap=false}={}){
@@ -493,7 +506,8 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
    let door={state:'closed',position_200:0,light:false,error:false,age_ms:30,light_revision:'4',light_pending:false};
    let doorName='';
    const checkStablePolls=width===390&&scheme==='light';
-   let offline=false,holdSession=false,releaseSession=null,delaySession=false;
+   let offline=false,holdSession=false,delaySession=false,holdRecovery=false;
+   const sessionStarted=Promise.withResolvers(),pendingSession=Promise.withResolvers(),nextStatus=Promise.withResolvers();
    let statusReads=0;
    await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -512,6 +526,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
      return route.fulfill({json:{ok:true,light_revision:'5'}});
     }
     if(url.pathname==='/status'){
+     if(holdRecovery)await nextStatus.promise;
      if(offline)return route.abort();
      return route.fulfill({json:{connected:true,pending:false,storage_error:false,hap_ready:true,
       paired_controllers:checkStablePolls?0:2,ip:'192.0.2.7',version:'0.7.57-dev',uptime_ms:3723000+3000*statusReads++,
@@ -520,7 +535,7 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
       operation:'idle',board:'atoms3_lite_a131',door_name:doorName,door}});
     }
     if(url.pathname==='/session'){
-     if(holdSession)await new Promise(resolve=>{releaseSession=resolve;});
+     if(holdSession){sessionStarted.resolve();await pendingSession.promise;}
      if(delaySession)await new Promise(resolve=>setTimeout(resolve,350));
      return route.fulfill({json:{token:'a'.repeat(32)}});
     }
@@ -655,17 +670,22 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
     document.getElementById('doorSlats').style.getPropertyValue('--lift')==='-120px');
    // A stalled management response cannot keep stale feedback on the door controls.
    holdSession=true;
+   await sessionStarted.promise;
+   const heldSince=await page.evaluate(()=>performance.now());
+   // Expire the in-flight status sample as well as the previously displayed one.
+   await page.waitForFunction(start=>performance.now()-start>2000,heldSince);
    await page.waitForFunction(()=>document.getElementById('doorSlats').style.visibility==='hidden');
    assert.equal(await page.locator('#lightState').textContent(),'Nicht verfügbar');
    assert.equal(await art.isDisabled(),true);
    assert.equal(await page.locator('#doorLight').getAttribute('aria-pressed'),'mixed');
    await page.screenshot({path:new URL(`${engine}-${width}-${scheme}-unavailable.png`,output).pathname,fullPage:true});
-   assert.ok(releaseSession,'one session request must be waiting');
+   holdRecovery=true;
    const lateResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/session');
-   holdSession=false;releaseSession();const delivered=await lateResponse;await delivered.finished();
+   holdSession=false;pendingSession.resolve();const delivered=await lateResponse;await delivered.finished();
    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-   // Observe the ignored late completion before the next periodic status cycle.
+   // Only a subsequent fresh status may re-enable these controls.
    assert.equal(await art.isDisabled(),true);
+   holdRecovery=false;nextStatus.resolve();
    await page.waitForFunction(()=>!document.getElementById('doorArt').disabled);
    offline=true;
    await page.waitForFunction(()=>document.getElementById('wifi').textContent==='Nicht erreichbar');
