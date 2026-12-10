@@ -15,10 +15,12 @@ esp_app_desc_t                     app{"0.7.25-dev", {}};
 esp_partition_t                    partition{};
 esp_ota_img_states_t               native_state = ESP_OTA_IMG_VALID;
 GarageObservation                  observation;
-bool     management_ok = true, source_inhibit = true, authorized_ok = true;
-unsigned acquired{}, released{}, cleared{};
-bool     keeper_simulation{}, inject_driver_error{}, echo_tx{}, echo_corrupt{};
-uint64_t fake_clock = 1000000;
+bool management_ok = true, source_inhibit = true, authorized_ok = true, crc_ready_ok = true,
+     bump_crc_on_inhibit             = false;
+esp_reset_reason_t fake_reset_reason = ESP_RST_SW;
+unsigned           acquired{}, released{}, cleared{};
+bool               keeper_simulation{}, inject_driver_error{}, echo_tx{}, echo_corrupt{};
+uint64_t           fake_clock = 1000000;
 std::deque<std::vector<uint8_t>>  incoming;
 std::vector<uint8_t>              active_frame;
 std::vector<std::vector<uint8_t>> transmitted;
@@ -103,6 +105,7 @@ namespace supramatic {
 GarageObservation read_hcp_observation() { return observation; }
 bool              acquire_update_inhibit() {
     ++acquired;
+    if (bump_crc_on_inhibit) ++observation.counters.crc_errors;
     return source_inhibit;
 }
 void release_update_inhibit() { ++released; }
@@ -113,6 +116,9 @@ void end_management() {}
 void retire_kernel_restart_proof() {}
 } // namespace ota
 namespace ulp_update {
+bool crc_ready(const GarageObservation& o, uint64_t) {
+    return !o.counters.crc_errors || crc_ready_ok;
+}
 void reset_after_migration() { ++cleared; }
 } // namespace ulp_update
 namespace syslog {
@@ -129,7 +135,7 @@ unsigned        active_resident() { return 0; }
 const Contract& active_contract() { return source; }
 } // namespace ulp
 } // namespace supramatic
-esp_reset_reason_t esp_reset_reason() { return ESP_RST_SW; }
+esp_reset_reason_t esp_reset_reason() { return fake_reset_reason; }
 bool               authorize(const char*) { return authorized_ok; }
 int                main() {
     httpd_req_t request{};
@@ -140,14 +146,19 @@ int                main() {
         body.clear();
         work = {};
         used = false;
+        initialized.store(false);
         requested.store(0);
+        requested_crc.store(0);
+        requested_cookie.store(0);
         acquired = released = cleared = 0;
         native_state                  = ESP_OTA_IMG_VALID;
-        management_ok = source_inhibit = authorized_ok = true;
-        observation                                    = {};
-        auto& o                                        = observation;
-        o.responder_ready                              = true;
-        o.published_us                                 = 1000000;
+        fake_reset_reason             = ESP_RST_SW;
+        management_ok = source_inhibit = authorized_ok = crc_ready_ok = true;
+        bump_crc_on_inhibit                                           = false;
+        observation                                                   = {};
+        auto& o           = observation;
+        o.responder_ready = true;
+        o.published_us    = 1000000;
         o.garage.bus_seen = o.garage.state_valid = o.garage.actuator_error_valid = true;
         o.garage.state = DoorState::Closed;
         o.garage.last_bus_us = o.garage.last_state_us = o.garage.last_error_us = 1000000;
@@ -165,6 +176,48 @@ int                main() {
     hcp_ulp_migration_receipt.phase = m::Keeper; // Torn warm record, including a zero magic.
     initialize();
     assert(!motion_allowed() && snapshot().error == 20);
+    // Pending OTA entry clears uninitialized non-magic RTC memory from non-bridge firmware.
+    reset();
+    native_state                    = ESP_OTA_IMG_PENDING_VERIFY;
+    hcp_ulp_migration_receipt       = {};
+    hcp_ulp_migration_receipt.magic = 0xdeadbeefU;
+    hcp_ulp_migration_receipt.phase = m::Keeper;
+    initialize();
+    assert(motion_allowed() && snapshot().magic == 0 && snapshot().error == 0);
+    const m::Receipt empty_receipt{};
+    assert(std::memcmp(&hcp_ulp_migration_receipt, &empty_receipt, offsetof(m::Receipt, check)) ==
+                          0);
+    // A torn record carrying the migration magic still fails closed even on pending OTA entry.
+    reset();
+    native_state                    = ESP_OTA_IMG_PENDING_VERIFY;
+    hcp_ulp_migration_receipt       = {};
+    hcp_ulp_migration_receipt.magic = 0x554d4731U;
+    hcp_ulp_migration_receipt.phase = m::Keeper;
+    initialize();
+    assert(!motion_allowed() && snapshot().error == 20);
+    // A valid sealed migration receipt survives a pending OTA reboot.
+    reset();
+    native_state                              = ESP_OTA_IMG_PENDING_VERIFY;
+    hcp_ulp_migration_receipt                 = {};
+    hcp_ulp_migration_receipt.magic           = 0x554d4731U;
+    hcp_ulp_migration_receipt.nonce           = 0x0ea33fb0U;
+    hcp_ulp_migration_receipt.phase           = m::Passed;
+    hcp_ulp_migration_receipt.source_index    = 0;
+    hcp_ulp_migration_receipt.target_index    = 1;
+    hcp_ulp_migration_receipt.source_cookie   = 10;
+    hcp_ulp_migration_receipt.target_cookie   = 20;
+    hcp_ulp_migration_receipt.owner_confirmed = 1;
+    hcp_ulp_migration_receipt.check = m::checksum(hcp_ulp_migration_receipt);
+    initialize();
+    assert(snapshot().magic == 0x554d4731U && snapshot().phase == m::Passed &&
+                          snapshot().nonce == 0x0ea33fb0U);
+    // Cold boot clears any uninitialized RTC memory.
+    reset();
+    fake_reset_reason               = ESP_RST_POWERON;
+    hcp_ulp_migration_receipt.magic = 0xdeadbeefU;
+    hcp_ulp_migration_receipt.phase = m::Keeper;
+    initialize();
+    assert(motion_allowed() && snapshot().magic == 0 && snapshot().error == 0);
     reset();
     request.content_len = 1;
     assert(probe(&request, "session", authorize) == ESP_FAIL);
@@ -255,6 +308,64 @@ int                main() {
     headers["X-ULP-Nonce"]  = "1234abcf";
     probe(&request, "session", authorize);
     assert(status == "409 Conflict" && requested.load() == 0);
+    // Steady historical ULP CRC counts require crc_ready() and must not increment during inhibit.
+    reset();
+    observation.counters.crc_errors = 1;
+    crc_ready_ok                    = false;
+    probe(&request, "session", authorize);
+    assert(status == "409 Conflict" && requested.load() == 0);
+    reset();
+    observation.counters.crc_errors = 1;
+    crc_ready_ok                    = true;
+    bump_crc_on_inhibit             = true;
+    probe(&request, "session", authorize);
+    assert(status == "409 Conflict" && released == 1 && requested.load() == 0);
+    reset();
+    observation.counters.crc_errors = 1;
+    crc_ready_ok                    = true;
+    probe(&request, "session", authorize);
+    assert(status == "202 Accepted" && requested_crc.load() == 1 && requested_cookie.load() == 7);
+    work.magic         = 0x554d4731;
+    work.nonce         = 0x1234abcd;
+    work.phase         = m::Passed;
+    work.source_cookie = 7;
+    work.target_cookie = 8;
+    work.bit_cycles    = 323;
+    work.tick_hz       = 136000;
+    work.keeper_status = work.keeper_replies = work.target_status = 3;
+    work.source_gap_ticks = work.maximum_gap_ticks = 30000;
+    work.takeover_us                               = 60;
+    work.release_us                                = 150;
+    work.check                                     = m::checksum(work);
+    hcp_ulp_retained.owner.cookie                  = 8;
+    observation.transport.ulp.cookie               = 8;
+    headers["X-ULP-Action"]                        = "confirm";
+    headers["X-Confirm-Drive"]                     = "NORMAL_NO_07";
+    crc_ready_ok                                   = false;
+    probe(&request, "session", authorize);
+    assert(status == "409 Conflict" && work.owner_confirmed == 0);
+    crc_ready_ok = true;
+    probe(&request, "session", authorize);
+    assert(status == "200 OK" && work.owner_confirmed == 1 && motion_allowed());
+    headers["X-ULP-Action"] = "candidate";
+    headers["X-ULP-Nonce"]  = "1234abce";
+    probe(&request, "session", authorize);
+    assert(status == "202 Accepted" && requested_target.load() == 1 && requested_crc.load() == 1 &&
+                          requested_cookie.load() == 8);
+    work.phase              = m::Failed;
+    work.error              = 12;
+    work.owner_confirmed    = 0;
+    work.target_sha[0]      = 1;
+    work.check              = m::checksum(work);
+    headers["X-ULP-Action"] = "recover";
+    headers["X-ULP-Nonce"]  = "1234abcd";
+    requested.store(0);
+    crc_ready_ok = false;
+    probe(&request, "session", authorize);
+    assert(status == "409 Conflict" && !motion_allowed());
+    crc_ready_ok = true;
+    probe(&request, "session", authorize);
+    assert(status == "200 OK" && m::recovered(work) && motion_allowed());
     // Execute the actual neutral keeper against UART events. Hardware timing
     // and the other core's loader remain explicit failure adapters.
     auto frame = [] {
