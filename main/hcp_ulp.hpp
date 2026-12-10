@@ -11,7 +11,10 @@ public:
     bool                  drained() const;
     bool                  update_inhibit_confirmed(uint64_t now_us) const;
     bool                  reset_inhibit_confirmed(uint64_t now_us) const;
-    bool                  submit(DoorCommand command, uint64_t now_us, uint64_t expires = 0);
+    static uint64_t       motion_clock_ticks();
+    uint64_t              motion_feedback_ticks() const;
+    bool                  submit(DoorCommand command, uint64_t now_us, uint64_t expires,
+                                 uint64_t admission_ticks = 0, uint64_t position_window_us = 0);
     void                  cancel_commands();
     void                  cancel_motion();
     void                  cancel_light();

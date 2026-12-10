@@ -12,6 +12,22 @@ struct FeedbackDropEvent {
     uint32_t packed{};
 };
 
+inline const char* trace_register(char (&hex)[5], bool present, uint16_t value) noexcept {
+    if (!present) return "na";
+    std::snprintf(hex, sizeof(hex), "%04x", static_cast<unsigned>(value));
+    return hex;
+}
+
+template <class Sink> void print_feedback_drop(uint16_t reg2, uint32_t packed, Sink sink) {
+    const unsigned count = packed & 0xffU;
+    const unsigned flags = static_cast<unsigned>(packed >> 8U);
+    char           reg1_hex[5], reg2_hex[5];
+    sink("HCP_FEEDBACK_DROP reg1=%s reg2=%s count=%u valid=%u%u%u%u bus=%u healthy=%u\n",
+         trace_register(reg1_hex, count > 1, static_cast<uint16_t>(packed >> 16U)),
+         trace_register(reg2_hex, count > 2, reg2), count, flags & 1U, (flags >> 1U) & 1U,
+         (flags >> 2U) & 1U, (flags >> 3U) & 1U, (flags >> 4U) & 1U, (flags >> 5U) & 1U);
+}
+
 // Edge-triggered tracker for feedback validity drops on the 10 ms bus worker.
 // Stays quiet until live healthy 9-register feedback is observed (bench mode).
 class FeedbackDropTracker {
@@ -29,15 +45,15 @@ public:
             return false;
         }
         if (!armed_) return false;
-        const uint32_t count  = s.raw_register_count < 15 ? s.raw_register_count : 15;
-        const uint32_t packed = (count & 0xfU) | (valid_mask << 4U) | (s.bus_seen ? 0x100U : 0U) |
-                                (healthy ? 0x200U : 0U) |
+        const uint16_t reg2   = s.raw_registers[2];
+        const uint32_t packed = s.raw_register_count | (valid_mask << 8U) |
+                                (s.bus_seen ? 0x1000U : 0U) | (healthy ? 0x2000U : 0U) |
                                 (static_cast<uint32_t>(s.raw_registers[1]) << 16U);
-        if (in_drop_ && packed == last_packed_ && s.raw_state == last_raw_state_) return false;
+        if (in_drop_ && packed == last_packed_ && reg2 == last_raw_state_) return false;
         in_drop_        = true;
         last_packed_    = packed;
-        last_raw_state_ = s.raw_state;
-        out             = {s.raw_state, packed};
+        last_raw_state_ = reg2;
+        out             = {reg2, packed};
         return true;
     }
 
@@ -197,12 +213,12 @@ public:
                  static_cast<unsigned>(g.raw_registers[7]),
                  static_cast<unsigned>(g.raw_registers[8]));
         }
-        const bool anomaly_short = g.raw_register_count > 0 && g.raw_register_count != 9;
+        const bool unexpected_count = g.raw_register_count > 0 && g.raw_register_count != 9;
         const bool anomaly_invalid =
             g.bus_seen && g.raw_register_count == 9 &&
             (!g.state_valid || g.state == DoorState::Unknown || !g.position_valid ||
              !g.light_valid || !g.actuator_error_valid);
-        if ((anomaly_short || anomaly_invalid) &&
+        if ((unexpected_count || anomaly_invalid) &&
             observation_fresh(g.raw_feedback_valid, g.last_broadcast_us, now_us, bus_max_age_us)) {
             const uint8_t valid_mask = static_cast<uint8_t>(
                 (g.state_valid ? 1U : 0U) | (g.position_valid ? 2U : 0U) |
@@ -219,13 +235,17 @@ public:
                 last_anomaly_valid_  = valid_mask;
                 last_anomaly_reg1_   = g.raw_registers[1];
                 last_anomaly_reg2_   = g.raw_registers[2];
+                char reg2_hex[5];
                 emit(sink,
-                     "HCP_FEEDBACK_ANOMALY cookie=%u count=%u valid=%u%u%u%u raw_state=%04x "
+                     "HCP_FEEDBACK_ANOMALY cookie=%u count=%u valid=%u%u%u%u raw_state=%s "
                      "pos=%u regs=%04x,%04x,%04x,%04x,%04x,%04x,%04x,%04x,%04x",
                      u.cookie, static_cast<unsigned>(g.raw_register_count), g.state_valid ? 1U : 0U,
                      g.position_valid ? 1U : 0U, g.light_valid ? 1U : 0U,
-                     g.actuator_error_valid ? 1U : 0U, static_cast<unsigned>(g.raw_state),
-                     g.position_valid ? static_cast<unsigned>(g.position_200) : 255U,
+                     g.actuator_error_valid ? 1U : 0U,
+                     trace_register(reg2_hex, g.raw_register_count > 2, g.raw_registers[2]),
+                     g.raw_register_count > 1 && g.position_valid
+                         ? static_cast<unsigned>(g.position_200)
+                         : 255U,
                      static_cast<unsigned>(g.raw_registers[0]),
                      static_cast<unsigned>(g.raw_registers[1]),
                      static_cast<unsigned>(g.raw_registers[2]),

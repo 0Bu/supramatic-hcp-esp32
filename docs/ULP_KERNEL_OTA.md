@@ -13,11 +13,14 @@ active. The build outputs `build/homekit_matter_ulp_bridge`.
 
 For an authorized development trial, use `/debug/ulp/migration` (via
 `scripts/ulp-migration.py`) to qualify the same-kernel handoff before trying the
-candidate. The sole worker switches during an RTU idle interval with neutral
+candidate. Repeat the same-kernel trial and its confirmation after changing the
+bridge application, resident kernel, or resident lifetime. The maximum source
+reply gap at takeover must still fit the confirmed baseline for a candidate.
+The sole worker switches during an RTU idle interval with neutral
 UART coverage. Confirmation requires fresh matching replies and operator
 confirmation of the normal drive display (`confirm` after a passing `same` or
-`candidate` trial; `recover` after a failed trial). An invalid retained journal
-inhibits motion. First-boot OTA entry into a bridge clears uninitialized legacy
+`candidate` trial; `recover` after a failed trial). A recognizable migration journal with an invalid checksum or
+damaged identifier inhibits motion. First-boot OTA entry into a bridge clears uninitialized legacy
 RTC memory when no migration journal was ever written, and migration admission
 accepts a steady historical ULP CRC count once 10 seconds of CRC-free bus
 traffic are observed.

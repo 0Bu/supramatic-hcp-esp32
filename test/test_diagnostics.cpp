@@ -3,6 +3,7 @@
 #include "logic/homekit_mapping.hpp"
 #include "logic/status_led.hpp"
 #include "logic/hcp_trace_log.hpp"
+#include "logic/hcp_uap1.hpp"
 #include <algorithm>
 #include <cassert>
 #include <string>
@@ -363,39 +364,72 @@ int main() {
                lines.back().find("count=3 valid=1100 raw_state=0160") != std::string::npos);
     }
     {
-        // FeedbackDropTracker stays silent until live healthy feedback is observed,
-        // edge-triggers on drops, deduplicates identical frames, and re-arms on recovery.
-        FeedbackDropTracker tracker;
-        FeedbackDropEvent   ev{};
-        GarageSnapshot      snap{};
-        snap.state_valid = false;
-        assert(!tracker.observe(snap, false, ev)); // Unarmed before live bus traffic.
-        snap.bus_seen             = true;
-        snap.state_valid          = true;
-        snap.position_valid       = true;
-        snap.light_valid          = true;
-        snap.actuator_error_valid = true;
-        snap.state                = DoorState::Closed;
-        snap.raw_register_count   = 9;
-        snap.raw_state            = 0x4060;
-        snap.raw_registers[1]     = 0x0000;
-        assert(!tracker.observe(snap, true, ev)); // Armed, normal -> no event.
-        snap.state_valid      = false;
-        snap.state            = DoorState::Unknown;
-        snap.raw_state        = 0x7760;
-        snap.raw_registers[1] = 0x0002;
-        assert(tracker.observe(snap, true, ev));
-        assert(ev.raw_state == 0x7760 && (ev.packed & 0xfU) == 9 &&
-               ((ev.packed >> 4U) & 0xfU) == 0xeU && ((ev.packed >> 16U) & 0xffffU) == 0x0002U);
-        assert(!tracker.observe(snap, true, ev)); // Deduplicates identical consecutive state.
-        snap.raw_state = 0x7761;
-        assert(tracker.observe(snap, true, ev)); // Distinct raw_state emits again.
-        snap.state_valid = true;
-        snap.state       = DoorState::Closed;
-        snap.raw_state   = 0x4060;
-        assert(!tracker.observe(snap, true, ev)); // Re-armed on recovery.
-        snap.light_valid = false;
-        assert(tracker.observe(snap, true, ev)); // New drop emits again.
+        // Feed CRC-checked broadcasts through both diagnostic paths, including the Modbus limit.
+        hcp::ContinuousResponder decoder;
+        GarageObservation        o{};
+        HcpTraceLog              trace;
+        FeedbackDropTracker      tracker;
+        std::vector<std::string> feedback;
+        uint64_t                 now_ms{};
+        auto                     broadcast = [&](uint8_t quantity, uint16_t state = 0x4000) {
+            uint8_t frame[hcp::RTU_MAX_ADU]{0, hcp::WRITE_MULTIPLE_REGISTERS};
+            hcp::put_u16(frame + 2, hcp::BROADCAST_REGISTER);
+            hcp::put_u16(frame + 4, quantity);
+            frame[6] = 2 * quantity;
+            for (unsigned i = 0; i < quantity; ++i)
+                hcp::put_u16(frame + 7 + 2 * i, i == 2 ? state : i);
+            const auto size = hcp::append_crc(frame, 7 + frame[6], sizeof(frame));
+            const auto broadcasts = decoder.counters().broadcasts;
+            now_ms += 500;
+            decoder.process(frame, size, nullptr, 0, now_ms * 1000);
+            assert(decoder.counters().broadcasts == broadcasts + 1);
+            o.garage = decoder.snapshot();
+            feedback.clear();
+            trace.poll(true, o, now_ms, "test", nullptr, [&](const char* line) {
+                if (std::strncmp(line, "HCP_FEEDBACK_", 13) == 0) feedback.emplace_back(line);
+            });
+        };
+        auto drop = [&]() {
+            FeedbackDropEvent event{};
+            char              line[128]{};
+            if (tracker.observe(o.garage, true, event))
+                print_feedback_drop(event.raw_state, event.packed,
+                                    [&](const char* format, auto... args) {
+                                        std::snprintf(line, sizeof(line), format, args...);
+                                    });
+            return std::string(line);
+        };
+        assert(drop().empty()); // Unarmed until the first normal broadcast.
+        broadcast(9);
+        assert(drop().empty() && feedback.size() == 1 && feedback[0].find("HCP_FEEDBACK_RAW") == 0);
+        broadcast(2);
+        assert(o.garage.raw_state == 0x4000 && o.garage.raw_registers[2] == 0);
+        assert(drop() ==
+               "HCP_FEEDBACK_DROP reg1=0001 reg2=na count=2 valid=1100 bus=1 healthy=1\n");
+        assert(feedback.size() == 1 && feedback[0].find("HCP_FEEDBACK_ANOMALY") == 0 &&
+               feedback[0].find("count=2 valid=1100 raw_state=na pos=1") != std::string::npos);
+        assert(drop().empty()); // A second observation of the same drop stays quiet.
+        broadcast(1);
+        assert(drop().find("reg1=na reg2=na count=1") != std::string::npos);
+        assert(feedback.size() == 1 &&
+               feedback[0].find("raw_state=na pos=255") != std::string::npos);
+        broadcast(9);
+        assert(drop().empty()); // Recovery re-arms the tracker.
+        broadcast(9, 0x7760);
+        assert(drop().find("reg1=0001 reg2=7760 count=9 valid=0111") != std::string::npos);
+        broadcast(9, 0x7761);
+        assert(drop().find("reg1=0001 reg2=7761 count=9 valid=0111") != std::string::npos);
+        for (const uint8_t quantity : {10, 27, 123}) {
+            broadcast(quantity);
+            const auto count = "count=" + std::to_string(quantity) + " valid=1111";
+            assert(drop().find("reg1=0001 reg2=4000 " + count) != std::string::npos);
+            assert(feedback.size() == 1 && feedback[0].find("HCP_FEEDBACK_ANOMALY") == 0 &&
+                   feedback[0].find(count + " raw_state=4000 pos=1") != std::string::npos);
+        }
+        json.clear();
+        assert(write_report(writer, system, o, crash, escaped));
+        assert(json.find("\"register_count\":123,\"registers\":[0,1,16384,3,4,5,6,7,8]") !=
+               std::string::npos);
     }
     std::puts("Diagnostics: bounded/redacted concurrent log, JSON escaping, stale bus and stream "
               "failure passed");

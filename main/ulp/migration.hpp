@@ -24,12 +24,15 @@ inline uint32_t checksum(const Receipt& r) {
     for (size_t i = 0; i < offsetof(Receipt, check); ++i) h = (h ^ p[i]) * 16777619U;
     return h;
 }
-inline bool valid(const Receipt& r) {
-    return r.magic == 0x554d4731 && r.nonce && r.source_cookie && r.target_cookie &&
+inline constexpr uint32_t journal_magic = 0x554d4731;
+inline bool               has_trial_fields(const Receipt& r) {
+    return r.nonce && r.source_cookie && r.target_cookie &&
            (r.source_cookie != r.target_cookie || (r.phase == Failed && r.restored == 1)) &&
            r.phase >= Preparing && r.phase <= Failed && r.source_index <= 1 &&
-           r.target_index <= 1 && r.owner_confirmed <= 1 && r.restored <= 1 &&
-           r.check == checksum(r);
+           r.target_index <= 1 && r.owner_confirmed <= 1 && r.restored <= 1;
+}
+inline bool valid(const Receipt& r) {
+    return r.magic == journal_magic && has_trial_fields(r) && r.check == checksum(r);
 }
 inline bool installed(const Receipt& r, const Contract& c, uint32_t cookie) {
     return valid(r) && r.phase >= Installed && r.target_cookie == cookie &&

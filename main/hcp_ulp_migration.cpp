@@ -266,6 +266,15 @@ void select_uart_pads() {
     (void)rtc_gpio_deinit(static_cast<gpio_num_t>(board::rx_gpio));
     (void)rtc_gpio_deinit(static_cast<gpio_num_t>(board::tx_gpio));
 }
+bool observe_source_gap(m::Receipt& r, uint32_t gap) {
+    if (gap <= r.source_gap_ticks) return true;
+    if (r.source_index != r.target_index) {
+        r.error = 15;
+        return false;
+    }
+    r.source_gap_ticks = gap;
+    return true;
+}
 bool take_over(m::Receipt& r, uint32_t expected_crc) {
     if (!prepare_uart_pins()) return false;
     const auto&         image   = ulp::resident_image(r.source_index);
@@ -303,6 +312,7 @@ bool take_over(m::Receipt& r, uint32_t expected_crc) {
             const uint32_t age =
                 static_cast<uint32_t>(rtc_time_get()) - report.state.last_status_ticks;
             if (age <= ulp::us_to_ticks(300, r.tick_hz)) {
+                if (!observe_source_gap(r, report.state.max_status_gap_ticks)) return false;
                 portENTER_CRITICAL(&wire_mux);
                 // Recheck immediately before retiring the source. No takeover
                 // is attempted at an arbitrary gap or during an LP response.
@@ -498,22 +508,22 @@ int      response(httpd_req_t* req, int status, const char* message) {
     const auto sent = httpd_resp_send(req, message, HTTPD_RESP_USE_STRLEN);
     return status >= 400 ? ESP_FAIL : sent;
 }
+bool current_same_proof(const m::Receipt& prior, uint32_t cookie, const uint8_t active_sha[32]) {
+    return m::passed(prior) && prior.owner_confirmed && prior.target_cookie == cookie &&
+           !std::memcmp(prior.source_sha, prior.target_sha, 32) &&
+           !std::memcmp(prior.target_sha, active_sha, 32) &&
+           !std::memcmp(prior.authorizing_elf, esp_app_get_description()->app_elf_sha256, 32);
+}
 bool apply_same_baseline(m::Receipt& r, const m::Receipt& prior,
                          const uint8_t active_sha[32]) noexcept {
-    // Enforce the same-kernel baseline only when transitioning to the candidate
-    // slot after a confirmed same-kernel proof, never across a fresh same-kernel trial.
-    if (r.target_index != r.source_index && m::passed(prior) && prior.owner_confirmed &&
-        prior.target_cookie == r.source_cookie &&
-        !std::memcmp(prior.source_sha, prior.target_sha, 32) &&
-        !std::memcmp(prior.target_sha, active_sha, 32)) {
-        const bool regressed = r.source_gap_ticks > prior.source_gap_ticks;
-        r.source_gap_ticks   = prior.source_gap_ticks;
-        if (regressed) {
-            r.error = 15;
-            return false;
-        }
+    if (r.target_index == r.source_index) return true;
+    if (!current_same_proof(prior, r.source_cookie, active_sha)) {
+        r.error = 16;
+        return false;
     }
-    return true;
+    const auto observed = r.source_gap_ticks;
+    r.source_gap_ticks  = prior.source_gap_ticks;
+    return observe_source_gap(r, observed);
 }
 bool pending_ota_boot() {
     const auto*          running = esp_ota_get_running_partition();
@@ -531,11 +541,11 @@ void initialize() {
         std::memcmp(&r, &empty, offsetof(m::Receipt, check)) == 0) {
         r = {};
     } else if (!m::valid(r)) {
-        if (pending_ota_boot() && r.magic != 0x554d4731) {
-            // Non-bridge firmware never initialized +744..+964; clear legacy SRAM noise on entry.
+        if (pending_ota_boot() && r.magic != m::journal_magic && !m::has_trial_fields(r)) {
+            // Legacy firmware left these bytes uninitialized. A recognizable trial stays inhibited.
             r = {};
         } else {
-            r.magic           = 0x554d4731;
+            r.magic           = m::journal_magic;
             r.phase           = m::Failed;
             r.error           = 20;
             r.owner_confirmed = 0;
@@ -562,7 +572,7 @@ void run_pending(UlpHcpBus& bus) {
     first_target_ticks.store(0);
     abort_candidate.store(false);
     m::Receipt r{};
-    r.magic         = 0x554d4731;
+    r.magic         = m::journal_magic;
     r.nonce         = nonce;
     r.phase         = m::Preparing;
     r.source_index  = ulp::active_resident();
@@ -607,7 +617,7 @@ void run_pending(UlpHcpBus& bus) {
         spi_flash_op_lock();
         locked = true;
         if (!take_over(r, expected_crc))
-            r.error = 3;
+            r.error = r.error ? r.error : 3;
         else {
             (void)uart_flush_input(port);
             (void)xQueueReset(events);
@@ -776,8 +786,8 @@ int probe(httpd_req_t* req, const char* session, bool (*authorized)(const char*)
         nonce = (nonce << 4U) | static_cast<uint32_t>(v);
     }
     if (!nonce) return response(req, 400, "Nonzero nonce required");
-    const auto prior = snapshot();
     if (!std::strcmp(action, "recover")) {
+        const auto prior   = snapshot();
         const auto current = read_hcp_observation();
         const auto ts      = now();
         const auto count   = current.counters.crc_errors;
@@ -810,6 +820,7 @@ int probe(httpd_req_t* req, const char* session, bool (*authorized)(const char*)
             "Original kernel recovered; failed trial retained and fresh OTA proofs required");
     }
     if (!std::strcmp(action, "confirm")) {
+        const auto prior = snapshot();
         if (!m::passed(prior) || prior.nonce != nonce ||
             prior.target_cookie != hcp_ulp_retained.owner.cookie ||
             httpd_req_get_hdr_value_str(req, "X-Confirm-Drive", confirmation,
@@ -839,13 +850,20 @@ int probe(httpd_req_t* req, const char* session, bool (*authorized)(const char*)
     const bool same = !std::strcmp(action, "same");
     if (!same && std::strcmp(action, "candidate"))
         return response(req, 400, "Unknown kernel action");
-    if (used || prior.nonce == nonce ||
-        (!same && (!m::passed(prior) || !prior.owner_confirmed ||
-                   std::memcmp(prior.source_sha, prior.target_sha, 32))))
-        return response(req, 409, "Single trial or prior same-kernel keeper proof required");
     if (ota::busy() || !ota::try_management())
         return response(req, 409, "Update or management busy");
-    const auto before   = read_hcp_observation();
+    const auto prior = snapshot();
+    if (used || prior.nonce == nonce) {
+        ota::end_management();
+        return response(req, 409, "Single trial with a new nonce required");
+    }
+    const auto before = read_hcp_observation();
+    if (!same && !current_same_proof(prior, before.transport.ulp.cookie,
+                                     ulp::active_contract().binary_sha)) {
+        ota::end_management();
+        return response(req, 409,
+                        "Confirmed same-kernel trial required for this bridge and resident");
+    }
     const auto count    = before.counters.crc_errors;
     const auto started  = now();
     bool       admitted = authorized(session) && ulp_update::crc_ready(before, started) &&

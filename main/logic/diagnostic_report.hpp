@@ -169,8 +169,10 @@ inline bool write_report(JsonWriter& out, const SystemInfo& system,
                    ? "true"
                    : "false");
     out.age(bus.raw_register_count != 0, bus.last_broadcast_us, now_us);
-    out.text(",\"registers\":[");
-    for (unsigned i = 0; i < bus.raw_register_count && i < 9; ++i)
+    out.format(",\"register_count\":%u,\"registers\":[",
+               static_cast<unsigned>(bus.raw_register_count));
+    for (unsigned i = 0; i < bus.raw_register_count && i < GarageSnapshot::raw_register_capacity;
+         ++i)
         out.format("%s%u", i ? "," : "", static_cast<unsigned>(bus.raw_registers[i]));
     out.text("]}");
     out.format(
