@@ -58,29 +58,71 @@ struct Fixture {
     }
 };
 struct AdmissionProbe {
-    bool called{};
-    void cancel_commands() {}
-    void cancel_motion() {}
-    bool submit(DoorCommand, uint64_t, uint64_t) {
-        called = true;
+    uint64_t expires{};
+    bool     called{};
+    void     cancel_commands() {}
+    void     cancel_motion() {}
+    bool     submit(DoorCommand, uint64_t, uint64_t deadline) {
+        expires = deadline;
+        called  = true;
         return true;
     }
 };
 
-void fault_ordering(uint32_t rate) {
-    constexpr uint64_t fault_hp   = 4'000'000;
-    const uint64_t     fault_tick = 10ULL * rate + 123;
-    const uint32_t     ratio      = ulp::tick_ratio(rate);
-    const uint64_t     fault_lp   = ulp::fixed_ticks_to_us(fault_tick, ratio);
+void resident_deadline_compatibility() {
+    // At 150 kHz Q20 rounds upward. A legacy resident needs its one-tick HP
+    // adjustment; the new resident keeps that tick and corrects in microseconds.
+    constexpr uint32_t rate        = 150'000;
+    constexpr uint64_t start_ticks = 3ULL * rate, start_us = 3'000'000;
+    const auto         ratio = ulp::tick_ratio(rate);
+    for (const uint32_t capability : {2U, ulp::tick_ordered_motion}) {
+        for (const uint64_t window : {GarageCommands::lifetime_us, uint64_t{200'000}}) {
+            ulp::HpControlPublisher hp;
+            ulp::Control            control{};
+            ulp::State              report{};
+            control.inhibit = 0;
+            control.epoch = report.control_epoch = 1;
+            hp.publish(control, start_ticks, start_us, rate, 0);
+            assert(hp.stage_motion(control, DoorCommand::Stop, start_ticks, window,
+                                   start_us + window, rate, {}, capability));
+            const auto frame = start_ticks + 1500;
+            const auto now   = ulp::fixed_ticks_to_us(frame, ratio);
+            hp.publish(control, frame, start_us + 10'000, rate, 0);
+            const auto nominal = start_ticks + window * rate / 1'000'000;
+            const auto end     = control.intents[1].expires_ticks;
+            assert(end == nominal - (capability == 2 ? 1U : 0U));
+            AdmissionProbe probe;
+            assert(ulp::consume(control, report, probe, frame, now, rate, ratio));
+            assert(probe.called &&
+                   probe.expires == now + ulp::fixed_ticks_to_us(end - frame, ratio) - 1);
+            assert(probe.expires <= ulp::fixed_ticks_to_us(start_ticks, ratio) + window);
+            // The independently staged lamp keeps its original time window.
+            ulp::write_hp_intent(control.intents[2], DoorCommand::LightOn, end);
+            probe = {};
+            assert(ulp::consume(control, report, probe, frame, now, rate, ratio));
+            assert(probe.called &&
+                   probe.expires == now + ulp::fixed_ticks_to_us(end - frame, ratio));
+        }
+    }
+}
+
+void fault_ordering(uint32_t rate, uint64_t fault_tick) {
+    constexpr uint64_t fault_hp = 4'000'000;
+    const uint32_t     ratio    = ulp::tick_ratio(rate);
+    const uint64_t     fault_lp = ulp::fixed_ticks_to_us(fault_tick, ratio);
     for (const uint32_t physical : {rate * 99 / 100, rate, rate * 101 / 100}) {
         const auto rtc = [=](uint64_t t) {
             return t < fault_hp ? fault_tick - ulp::us_to_ticks(fault_hp - t, physical)
                                 : fault_tick + (t - fault_hp) * physical / 1'000'000;
         };
         for (const auto command : {DoorCommand::Stop, DoorCommand::OpenTarget}) {
-            const uint16_t state = command == DoorCommand::Stop ? 0x0100 : 0x4000;
-            const uint16_t word  = command == DoorCommand::Stop ? 0x0140 : 0x0110;
-            for (const int offset : {-1000, -100, 0, 1, 100, 1000, 4900}) {
+            const uint16_t state   = command == DoorCommand::Stop ? 0x0100 : 0x4000;
+            const uint16_t word    = command == DoorCommand::Stop ? 0x0140 : 0x0110;
+            const auto     tick_us = [physical](int ticks) {
+                return static_cast<int>((ticks * 1'000'000U + physical - 1) / physical);
+            };
+            for (const int offset :
+                 {-1000, -100, -1, 0, 1, tick_us(1), tick_us(2), 100, 1000, 4900}) {
                 const uint64_t admission = fault_hp + offset;
                 ulp::Control   control{};
                 ulp::State     report{};
@@ -91,9 +133,9 @@ void fault_ordering(uint32_t rate) {
                 feedback(drive, state, 0, fault_lp - 1);
                 feedback(drive, state, 0x1000, fault_lp);
                 hp.publish(control, rtc(fault_hp - 10'000), fault_hp - 10'000, rate, 0);
-                assert(hp.stage_motion(control, command, rtc(admission),
-                                       GarageCommands::lifetime_us,
-                                       admission + GarageCommands::lifetime_us, rate));
+                assert(hp.stage_motion(
+                    control, command, rtc(admission), GarageCommands::lifetime_us,
+                    admission + GarageCommands::lifetime_us, rate, {}, ulp::tick_ordered_motion));
                 unsigned pulses = 0;
                 // The worker is delayed by 20 ms while the two clocks run independently.
                 // Keep the lease live until the physical Stop/reverse lock has passed.
@@ -109,7 +151,7 @@ void fault_ordering(uint32_t rate) {
                         ++pulses;
                     }
                 }
-                assert(pulses == (offset >= 100 ? 1U : 0U));
+                assert(pulses == (rtc(admission) > fault_tick ? 1U : 0U));
             }
         }
     }
@@ -371,6 +413,7 @@ void lease_gap_without_lp_frame() {
 }
 } // namespace
 int main() {
+    resident_deadline_compatibility();
     motion_publication();
     position_feedback_origin();
     slow_clock_expiry();
@@ -812,8 +855,11 @@ int main() {
         feedback(f.responder, 0, 0x1000, 3300000);
         assert(poll(f.responder, 3300000).reg2 == (opening ? 0x0120 : 0x0110));
     }
-    for (const uint32_t rate : {100000U, 136000U, 136001U, 200000U}) {
-        fault_ordering(rate);
+    for (const uint32_t rate : {100000U, 136000U, 136001U, 150000U, 200000U}) {
+        // Vary the phase of the fault within the resident's rounded LP clock,
+        // including after a long resident lifetime across main-processor restarts.
+        for (const uint64_t phase : {0ULL, 1ULL, 2ULL, 123ULL, (1ULL << 42U) + 71})
+            fault_ordering(rate, 10ULL * rate + phase);
         const auto     ratio   = ulp::tick_ratio(rate);
         const uint64_t lp_now  = 1000000ULL;
         const uint64_t lp_tick = ulp::us_to_ticks(lp_now, rate);

@@ -5,6 +5,7 @@
 #include "monitoring.hpp"
 #include "matter_store.hpp"
 #include "network_health.hpp"
+#include "station_ipv6.hpp"
 #include "ota.hpp"
 #include "board_profile.hpp"
 #include "hcp_bus_esp32.hpp"
@@ -836,15 +837,7 @@ bool has_station_ip(esp_netif_t* netif) {
     if (!netif || !esp_netif_is_netif_up(netif)) return false;
     esp_netif_ip_info_t ip{};
     if (esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0) return true;
-#if CONFIG_LWIP_IPV6
-    auto non_zero_ip6 = [](const esp_ip6_addr_t& addr) {
-        return (addr.addr[0] | addr.addr[1] | addr.addr[2] | addr.addr[3]) != 0;
-    };
-    esp_ip6_addr_t ip6{};
-    if (esp_netif_get_ip6_global(netif, &ip6) == ESP_OK && non_zero_ip6(ip6)) return true;
-    if (esp_netif_get_ip6_linklocal(netif, &ip6) == ESP_OK && non_zero_ip6(ip6)) return true;
-#endif
-    return false;
+    return network::has_preferred_ipv6(netif, network::LinkLocal::Include);
 }
 void network_diagnostics() {
     static char     previous[80]{};

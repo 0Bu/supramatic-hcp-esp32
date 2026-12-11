@@ -11,17 +11,16 @@
 #include <vector>
 using namespace supramatic::network;
 namespace {
-esp_netif_t             interface;
-bool                    available{}, up{}, new_fail{}, start_fail{};
-bool                    delete_fail{};
-esp_netif_ip_info_t     ip{};
-bool                    ip6_global_ok{};
-esp_ip6_addr_t          ip6_global{};
-esp_netif_dhcp_status_t dhcp = ESP_NETIF_DHCP_STOPPED;
-unsigned                dhcp_calls{}, ap_calls{}, creates{}, ip6_global_calls{};
-size_t                  free_heap = 64000, largest = 32000;
-uint64_t                now{};
-Control                 control;
+esp_netif_t                 interface;
+bool                        available{}, up{}, new_fail{}, start_fail{};
+bool                        delete_fail{};
+esp_netif_ip_info_t         ip{};
+std::vector<esp_ip6_addr_t> preferred_ip6;
+esp_netif_dhcp_status_t     dhcp = ESP_NETIF_DHCP_STOPPED;
+unsigned                    dhcp_calls{}, ap_calls{}, creates{}, ip6_samples{};
+size_t                      free_heap = 64000, largest = 32000;
+uint64_t                    now{};
+Control                     control;
 struct Session {
     esp_ping_handle_t    handle;
     esp_ping_callbacks_t callbacks;
@@ -67,12 +66,12 @@ esp_err_t esp_netif_get_ip_info(esp_netif_t* n, esp_netif_ip_info_t* out) {
     *out = ip;
     return ESP_OK;
 }
-esp_err_t esp_netif_get_ip6_global(esp_netif_t* n, esp_ip6_addr_t* out) {
-    assert(n == &interface);
-    ++ip6_global_calls;
-    if (!ip6_global_ok) return ESP_FAIL;
-    *out = ip6_global;
-    return ESP_OK;
+int esp_netif_get_all_preferred_ip6(esp_netif_t* n, esp_ip6_addr_t out[]) {
+    assert(n == &interface && up);
+    ++ip6_samples;
+    assert(preferred_ip6.size() <= CONFIG_LWIP_IPV6_NUM_ADDRESSES);
+    for (size_t i = 0; i < preferred_ip6.size(); ++i) out[i] = preferred_ip6[i];
+    return static_cast<int>(preferred_ip6.size());
 }
 esp_err_t esp_netif_dhcpc_get_status(esp_netif_t*, esp_netif_dhcp_status_t* out) {
     *out = dhcp;
@@ -163,9 +162,9 @@ int main() {
     control.leases                      = 1;
     ip.ip.addr                          = 0x0200000a;
     ip.gw.addr                          = 0x0100000a;
-    const auto ip6_before_v4_lease      = ip6_global_calls;
+    const auto ip6_before_v4_lease      = ip6_samples;
     no_action(tick());
-    assert(ip6_global_calls == ip6_before_v4_lease);
+    assert(ip6_samples == ip6_before_v4_lease);
     next_probe();
     no_action(finish(false));
     next_probe();
@@ -253,22 +252,23 @@ int main() {
     stopped.callbacks.on_ping_end(stopped.handle, stopped.callbacks.cb_args);
     assert(!snapshot().gateway_verified);
 
-    // IPv6-only network (global/ULA IPv6 without DHCPv4): LeaseWatch must not tear down the
-    // station every 60 s, while removing global IPv6 restores normal DHCPv4 timeout recovery.
+    // A preferred GUA or ULA keeps an IPv6-only station associated without an IPv4
+    // gateway probe. Link-local alone must still allow DHCPv4 timeout recovery.
     control.lease               = false;
     ip                          = {};
     dhcp                        = ESP_NETIF_DHCP_STARTED;
     up                          = true;
     control.association         = 2;
-    ip6_global_ok               = true;
-    ip6_global.addr[0]          = 0x20010db8U;
     const auto probes_before_v6 = creates;
-    const auto ip6_before_v6    = ip6_global_calls;
-    advance(120);
-    assert(creates == probes_before_v6 && !snapshot().lease);
-    assert(ip6_global_calls > ip6_before_v6);
-    ip6_global_ok = false;
-    ip6_global    = {};
+    const auto ip6_before_v6    = ip6_samples;
+    const auto link_local       = test_ip6_address(0xfe, 0x80);
+    for (const auto& address : {test_ip6_address(0x20, 0x01), test_ip6_address(0xfd, 0x01)}) {
+        preferred_ip6 = {link_local, address};
+        advance(120);
+        assert(creates == probes_before_v6 && !snapshot().lease);
+    }
+    assert(ip6_samples > ip6_before_v6);
+    preferred_ip6 = {link_local};
     no_action(tick());
     advance(59);
     recovery = tick();

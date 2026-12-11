@@ -31,7 +31,10 @@ omit the fault register. If a poll arrives while that feedback is missing, it
 retires the pending request. If a full broadcast confirms the same fault
 before the poll, the Stop keeps its original deadline. The main processor records
 the RTC tick when the request is made so that queueing cannot move it across
-the fault. A Stop on the same RTC tick as the fault is discarded. Near expiry,
+the fault. With resident motion capability 3, a Stop on the fault tick is
+discarded. A fresh Stop on the next RTC tick is eligible after the normal stop
+lock. On an older resident, clock rounding can also discard that first
+post-fault tick. Near expiry,
 the main processor compares elapsed time on both clocks and retires a movement
 if the next lease would exceed its remaining budget. The lamp retains its
 independent deadline.

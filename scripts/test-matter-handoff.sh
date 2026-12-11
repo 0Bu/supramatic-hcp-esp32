@@ -55,7 +55,7 @@ fi
 "${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$root/test/fakes" -I"$work" \
     "$root/test/test_matter_runtime.cpp" -o "$work/handoff"
 "$work/handoff"
-"${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$work" "$root/test/test_matter_callbacks.cpp" \
+"${CXX:-c++}" "${flags[@]}" -I"$root/main" -I"$work" -I"$root/test/network_fakes" -I"$root/test/fakes" "$root/test/test_matter_callbacks.cpp" \
     -o "$work/callbacks"
 "$work/callbacks"
 # The irreversible fabric removal runs against a CHIP fabric-table fixture.

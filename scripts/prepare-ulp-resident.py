@@ -69,7 +69,7 @@ def imported(directory,role='source'):
     target_intents=0
     if feature_symbol in symbols:
         feature=checker.symbol_bytes(elf,*symbols[feature_symbol])
-        if len(feature) != 4 or (target_intents := int.from_bytes(feature, 'little')) > 2:
+        if len(feature) != 4 or (target_intents := int.from_bytes(feature, 'little')) > 3:
             raise ValueError('invalid signed resident intent capability')
     metadata=dict(metadata,target_intents=target_intents)
     return raw, layout, binary, info, metadata

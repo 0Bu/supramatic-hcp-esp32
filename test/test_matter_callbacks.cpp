@@ -1,25 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Exercise the delivered callbacks, including completion before BLE memory reclamation.
-#define CONFIG_LWIP_IPV6 1
+#include "station_ipv6.hpp"
 #include "logic/setup_config.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
-using esp_err_t        = int;
-constexpr int ESP_OK   = 0;
-constexpr int ESP_FAIL = -1;
-struct esp_netif_t {};
-struct esp_ip4_addr_t {
-    uint32_t addr{};
-};
-struct esp_netif_ip_info_t {
-    esp_ip4_addr_t ip{};
-};
-struct esp_ip6_addr_t {
-    uint32_t addr[4]{};
-};
+#include <vector>
 struct wifi_ap_record_t {
     uint8_t ssid[33]{};
 };
@@ -32,15 +20,14 @@ struct wifi_config_t {
 };
 enum wifi_interface_t { WIFI_IF_STA = 0 };
 namespace {
-esp_netif_t    fake_netif{};
-bool           netif_present = true, netif_up = true;
-uint32_t       fake_ipv4{};
-bool           fake_ip6_global_ok{}, fake_ip6_linklocal_ok{};
-esp_ip6_addr_t fake_ip6_global{}, fake_ip6_linklocal{};
-bool           fake_ap_ok = true, fake_cfg_ok = true;
-char           fake_ap_ssid[33]{"ExampleLab"};
-char           fake_cfg_ssid[32]{"ExampleLab"};
-char           fake_cfg_pass[64]{"test-wifi-pass"};
+esp_netif_t                 fake_netif{};
+bool                        netif_present = true, netif_up = true;
+uint32_t                    fake_ipv4{};
+std::vector<esp_ip6_addr_t> preferred_ip6;
+bool                        fake_ap_ok = true, fake_cfg_ok = true;
+char                        fake_ap_ssid[33]{"ExampleLab"};
+char                        fake_cfg_ssid[32]{"ExampleLab"};
+char                        fake_cfg_pass[64]{"test-wifi-pass"};
 } // namespace
 esp_netif_t* esp_netif_get_handle_from_ifkey(const char* key) {
     assert(std::strcmp(key, "WIFI_STA_DEF") == 0);
@@ -52,15 +39,11 @@ esp_err_t esp_netif_get_ip_info(esp_netif_t* n, esp_netif_ip_info_t* out) {
     out->ip.addr = fake_ipv4;
     return ESP_OK;
 }
-esp_err_t esp_netif_get_ip6_global(esp_netif_t* n, esp_ip6_addr_t* out) {
-    if (n != &fake_netif || !fake_ip6_global_ok) return ESP_FAIL;
-    *out = fake_ip6_global;
-    return ESP_OK;
-}
-esp_err_t esp_netif_get_ip6_linklocal(esp_netif_t* n, esp_ip6_addr_t* out) {
-    if (n != &fake_netif || !fake_ip6_linklocal_ok) return ESP_FAIL;
-    *out = fake_ip6_linklocal;
-    return ESP_OK;
+int esp_netif_get_all_preferred_ip6(esp_netif_t* n, esp_ip6_addr_t out[]) {
+    assert(n == &fake_netif && netif_up);
+    assert(preferred_ip6.size() <= CONFIG_LWIP_IPV6_NUM_ADDRESSES);
+    for (size_t i = 0; i < preferred_ip6.size(); ++i) out[i] = preferred_ip6[i];
+    return static_cast<int>(preferred_ip6.size());
 }
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t* ap) {
     if (!fake_ap_ok) return ESP_FAIL;
@@ -185,29 +168,23 @@ int main() {
     setup::Credentials creds{};
     // Neither IPv4 nor IPv6 -> refused.
     assert(!take_credentials(creds));
-    // All-zero IPv6 -> refused.
-    fake_ip6_global_ok = true;
-    fake_ip6_global    = {};
+    // None of the preferred addresses establishes a usable IPv6 unicast scope.
+    preferred_ip6 = {esp_ip6_addr_t{}, test_ip6_address(0xff, 0x02)};
     assert(!take_credentials(creds));
-    // Global IPv6 without IPv4 -> accepted.
-    fake_ip6_global.addr[0] = 0x20010db8U;
-    assert(take_credentials(creds));
-    assert(std::strcmp(creds.ssid, "ExampleLab") == 0 &&
-           std::strcmp(creds.password, "test-wifi-pass") == 0);
-    // Link-local IPv6 without IPv4 or global IPv6 -> accepted.
-    fake_ip6_global_ok         = false;
-    fake_ip6_linklocal_ok      = true;
-    fake_ip6_linklocal.addr[0] = 0xfe800000U;
-    creds                      = {};
-    assert(take_credentials(creds));
-    assert(std::strcmp(creds.ssid, "ExampleLab") == 0);
+    for (const auto& address : {test_ip6_address(0x20, 0x01), test_ip6_address(0xfd, 0x01),
+                                test_ip6_address(0xfe, 0x80)}) {
+        preferred_ip6 = {address};
+        assert(take_credentials(creds));
+        assert(std::strcmp(creds.ssid, "ExampleLab") == 0);
+        assert(std::strcmp(creds.password, "test-wifi-pass") == 0);
+    }
     // Netif down -> refused even with IPv6 present.
     netif_up = false;
     assert(!take_credentials(creds));
     netif_up = true;
     // IPv4-only (RFC 5737 TEST-NET-1 192.0.2.7) -> accepted.
-    fake_ip6_linklocal_ok = false;
-    fake_ipv4             = 0x070200c0U;
+    preferred_ip6.clear();
+    fake_ipv4 = 0x070200c0U;
     assert(take_credentials(creds));
     // Mismatched AP SSID -> refused.
     std::strcpy(fake_ap_ssid, "OtherAP");
