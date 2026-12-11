@@ -35,7 +35,13 @@ traces for startup, HCP and command diagnostics. `MEMORY_STAGE` shows boot
 and session milestones. `BOOT_HEAP` shows early OTA reserve crossings.
 `HCP_FEEDBACK_DROP` and `HCP_FEEDBACK_ANOMALY` record bounded raw register
 snapshots when live bus feedback loses validity, reports an unrecognized
-state/position, or uses an unexpected register count.
+state/position, or uses an unexpected register count. The count is the
+quantity in the validated broadcast. The raw snapshot keeps the first nine
+registers and zero-pads shorter frames. Missing register 1 or 2 is shown as
+`na` in the corresponding named log field. The MCP report includes
+`last_broadcast.register_count` alongside the available register prefix.
+Older retained ULP kernels capped the count at nine. With those kernels a
+reported nine means nine or more registers until a kernel migration.
 USB logs can carry pairing QR payloads and should stay local.
 
 The supervisor inhibits admission on faults. Controlled restart requires a

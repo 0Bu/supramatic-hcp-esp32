@@ -57,11 +57,28 @@ UlpHcpBus bus;
 #else
 HcpBus bus(port);
 #endif
+// The UART owner timestamps commands directly with esp_timer. The retained LP orders
+// motion against faults in RTC ticks, so take that stamp at the original decision.
+uint64_t motion_clock_ticks() {
+#ifdef SUPRAMATIC_HCP_ULP
+    return UlpHcpBus::motion_clock_ticks();
+#else
+    return 0;
+#endif
+}
+bool submit_motion(DoorCommand command, uint64_t now, uint64_t expires,
+                   [[maybe_unused]] uint64_t admission_ticks,
+                   [[maybe_unused]] uint64_t position_window_us = 0) {
+#ifdef SUPRAMATIC_HCP_ULP
+    return bus.submit(command, now, expires, admission_ticks, position_window_us);
+#else
+    return bus.submit(command, now, expires);
+#endif
+}
 struct Intent {
-    DoorCommand command;
-    uint64_t    expires;
-    uint64_t    generation{};
-    uint32_t    epoch{};
+    uint64_t    expires{}, admission_ticks{};
+    uint32_t    generation{}, epoch{}, fault_sequence{};
+    DoorCommand command{};
     bool        admission_fault{};
     uint8_t     target_200{};
 };
@@ -322,6 +339,8 @@ void bus_worker(void*) {
         ulp_migration::run_pending(bus);
 #endif
 #endif
+        door_target.observe_fault(bus.snapshot(), bus.counters().broadcasts,
+                                  bus.raw_broadcast_us());
         auto       command_now = static_cast<uint64_t>(esp_timer_get_time());
         const auto action_word = bus.take_last_action();
         const bool was_pending = door_target.status().pending;
@@ -382,14 +401,15 @@ void bus_worker(void*) {
             }
             command_now = static_cast<uint64_t>(esp_timer_get_time());
             if (have_intent) {
-                door_receipt.begin(static_cast<uint32_t>(intent.generation), intent.command,
-                                   command_now, intent.expires, bus.raw_broadcast_us());
+                door_receipt.begin(intent.generation, intent.command, command_now, intent.expires,
+                                   bus.raw_broadcast_us());
                 if (command_now >= intent.expires) door_receipt.finish(DoorReceiptState::Expired);
             }
             if (have_intent && stop && intent.epoch == admission_epoch.load()) {
-                door_target.interrupt(static_cast<uint32_t>(intent.generation), intent.expires);
+                door_target.interrupt(intent.generation, intent.expires);
                 if (command_now < intent.expires && intent.epoch == admission_epoch.load())
-                    door_receipt.stage(bus.submit(DoorCommand::Stop, command_now, intent.expires));
+                    door_receipt.stage(submit_motion(DoorCommand::Stop, command_now, intent.expires,
+                                                     intent.admission_ticks));
                 else {
                     bus.cancel_motion();
                     door_receipt.finish(DoorReceiptState::Unknown);
@@ -397,15 +417,15 @@ void bus_worker(void*) {
             } else if (have_intent && command_now < intent.expires &&
                        intent.epoch == admission_epoch.load()) {
                 if (intent.command == DoorCommand::Position) {
-                    door_target.request_position(
-                        intent.target_200, intent.admission_fault,
-                        intent.expires - GarageCommands::lifetime_us, intent.expires,
-                        static_cast<uint32_t>(intent.generation), intent.epoch);
+                    door_target.request_position(intent.target_200, intent.admission_fault,
+                                                 intent.expires - GarageCommands::lifetime_us,
+                                                 intent.expires, intent.generation, intent.epoch,
+                                                 intent.admission_ticks, intent.fault_sequence);
                 } else {
                     door_target.request(intent.command == DoorCommand::Open, intent.admission_fault,
                                         intent.expires - GarageCommands::lifetime_us,
-                                        intent.expires, static_cast<uint32_t>(intent.generation),
-                                        intent.epoch);
+                                        intent.expires, intent.generation, intent.epoch,
+                                        intent.admission_ticks);
                 }
                 door_receipt.limit(door_target.status().expires_us);
             } else if (have_intent) {
@@ -425,8 +445,21 @@ void bus_worker(void*) {
                                         ? DoorReceiptState::Expired
                                         : DoorReceiptState::Unknown);
             if (motion_action.kind == DoorTarget::Kind::Send) {
+                const bool original = motion_action.admission_ticks != 0;
+                uint64_t   ticks    = motion_action.admission_ticks;
+#ifdef SUPRAMATIC_HCP_ULP
+                if (!original) {
+                    // A later position step is authorized by the latest full frame the
+                    // planner actually saw. A fault after that frame can still veto it on
+                    // the LP, even if it arrives before the HP submits this step.
+                    ticks = bus.motion_feedback_ticks();
+                    if (ticks && ticks < door_target.admission_ticks())
+                        ticks = door_target.admission_ticks();
+                }
+#endif
                 const bool staged =
-                    bus.submit(motion_action.command, command_now, motion_action.expires);
+                    submit_motion(motion_action.command, command_now, motion_action.expires, ticks,
+                                  original ? 0 : motion_action.expires - command_now);
                 if (!staged) {
                     door_target.rejected();
                     door_receipt.finish(DoorReceiptState::Rejected);
@@ -521,7 +554,10 @@ void bus_worker(void*) {
         observation.transport.event_drops     = event_diagnostics.event_drops;
         observation.transport.expired_intents = bus.expired_intents();
         observation.stack_free_bytes          = stack_free_bytes;
-        observation.door_control              = door_target.status();
+        door_target.observe_fault(observation.garage, observation.counters.broadcasts,
+                                  bus.raw_broadcast_us());
+        observation.door_fault_sequence = door_target.fault_sequence();
+        observation.door_control        = door_target.status();
         door_receipt.observe(observation, now, bus.raw_broadcast_us());
         observation.door_receipt = door_receipt.status();
         (void)xQueueOverwrite(snapshots, &observation);
@@ -696,17 +732,7 @@ void poll_hcp_diagnostics() {
                                    static_cast<unsigned>(event.age_ms));
         } else if (event.kind == 7) {
             if (syslog::configured())
-                diagnostics::print(
-                    "HCP_FEEDBACK_DROP reg1=%04x reg2=%04x count=%u valid=%u%u%u%u bus=%u "
-                    "healthy=%u\n",
-                    static_cast<unsigned>((event.age_ms >> 16U) & 0xffffU),
-                    static_cast<unsigned>(event.value), static_cast<unsigned>(event.age_ms & 0xfU),
-                    static_cast<unsigned>((event.age_ms >> 4U) & 1U),
-                    static_cast<unsigned>((event.age_ms >> 5U) & 1U),
-                    static_cast<unsigned>((event.age_ms >> 6U) & 1U),
-                    static_cast<unsigned>((event.age_ms >> 7U) & 1U),
-                    static_cast<unsigned>((event.age_ms >> 8U) & 1U),
-                    static_cast<unsigned>((event.age_ms >> 9U) & 1U));
+                diagnostics::print_feedback_drop(event.value, event.age_ms, diagnostics::print);
         } else
             diagnostics::print("HCP_UART error=%u\n", event.value);
     }
@@ -720,9 +746,10 @@ void cancel_light_command() {
 }
 namespace {
 bool queue_door_request(DoorCommand command, uint32_t* revision, uint8_t target_200 = 0) {
-    const auto epoch       = admission_epoch.load();
-    const auto observation = read_hcp_observation();
-    const auto now         = static_cast<uint64_t>(esp_timer_get_time());
+    const auto epoch           = admission_epoch.load();
+    const auto observation     = read_hcp_observation();
+    const auto admission_ticks = motion_clock_ticks();
+    const auto now             = static_cast<uint64_t>(esp_timer_get_time());
     if (commands_inhibited()) {
         report_admission(command, observation.garage, now, false, "inhibited", target_200);
         return false;
@@ -777,8 +804,14 @@ bool queue_door_request(DoorCommand command, uint32_t* revision, uint8_t target_
         else {
             sequence = door_revision.fetch_add(1) + 1;
             if (!sequence) sequence = door_revision.fetch_add(1) + 1;
-            intent = {command, now + GarageCommands::lifetime_us, sequence,
-                      epoch,   observation.garage.actuator_error, target_200};
+            intent = {now + GarageCommands::lifetime_us,
+                      admission_ticks,
+                      sequence,
+                      epoch,
+                      observation.door_fault_sequence,
+                      command,
+                      observation.garage.actuator_error,
+                      target_200};
             queued =
                 xQueueOverwrite(command == DoorCommand::Stop ? stops : goals, &intent) == pdTRUE;
         }

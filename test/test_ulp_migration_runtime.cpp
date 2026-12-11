@@ -211,6 +211,13 @@ int                main() {
     initialize();
     assert(snapshot().magic == 0x554d4731U && snapshot().phase == m::Passed &&
                           snapshot().nonce == 0x0ea33fb0U);
+    // A recognizable trial with a damaged identifier retains its inhibit on pending OTA entry.
+    reset();
+    native_state = ESP_OTA_IMG_PENDING_VERIFY;
+    hcp_ulp_migration_receipt.magic ^= 1U;
+    initialize();
+    assert(!motion_allowed() && snapshot().phase == m::Failed && snapshot().error == 20 &&
+                          snapshot().nonce == 0x0ea33fb0U);
     // Cold boot clears any uninitialized RTC memory.
     reset();
     fake_reset_reason               = ESP_RST_POWERON;
@@ -285,6 +292,18 @@ int                main() {
     // same-kernel proof. It never inherits the previous OTA root receipt.
     headers["X-ULP-Action"] = "candidate";
     headers["X-ULP-Nonce"]  = "1234abce";
+    ++app.app_elf_sha256[0];
+    probe(&request, "session", authorize);
+    assert(status == "409 Conflict" && requested.load() == 0);
+    --app.app_elf_sha256[0];
+    ++observation.transport.ulp.cookie;
+    probe(&request, "session", authorize);
+    assert(status == "409 Conflict" && requested.load() == 0);
+    --observation.transport.ulp.cookie;
+    ++source.binary_sha[0];
+    probe(&request, "session", authorize);
+    assert(status == "409 Conflict" && requested.load() == 0);
+    --source.binary_sha[0];
     probe(&request, "session", authorize);
     assert(status == "202 Accepted" && requested_target.load() == 1 && cleared == 1);
     char      json[768];
@@ -502,6 +521,16 @@ int                main() {
             r.source_gap_ticks = 10600;
             assert(apply_same_baseline(r, prior, active_sha));
             assert(r.error == 0 && r.source_gap_ticks == 10808);
+            // The final source report can arrive later than the initial snapshot.
+            assert(observe_source_gap(r, 10808));
+            assert(!observe_source_gap(r, 10809) && r.error == 15 && r.source_gap_ticks == 10808);
+            r.error = 0;
+            ++r.source_cookie;
+            assert(!apply_same_baseline(r, prior, active_sha) && r.error == 16);
+            r.target_index = r.source_index;
+            r.error        = 0;
+            assert(apply_same_baseline(r, prior, active_sha) && r.error == 0);
+            assert(observe_source_gap(r, 10809) && r.source_gap_ticks == 10809);
         }
     }
     std::puts("ULP migration endpoint: auth, dev mode, confirmed boot, fresh rest, one-shot "

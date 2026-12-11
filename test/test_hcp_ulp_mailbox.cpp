@@ -68,22 +68,20 @@ struct AdmissionProbe {
 };
 
 void fault_ordering(uint32_t rate) {
-    constexpr int64_t fault_hp   = 4'000'000;
-    const uint64_t    fault_tick = 10ULL * rate + 123;
-    const uint32_t    ratio      = ulp::tick_ratio(rate);
-    const uint64_t    fault_lp   = ulp::fixed_ticks_to_us(fault_tick, ratio);
-    for (const auto command : {DoorCommand::Stop, DoorCommand::OpenTarget}) {
-        const uint16_t state = command == DoorCommand::Stop ? 0x0100 : 0x4000;
-        const uint16_t word  = command == DoorCommand::Stop ? 0x0140 : 0x0110;
-        for (const int offset : {-1000, 0, 1, 1000, 4900}) {
-            for (const bool delayed : {false, true}) {
-                // A suspended HP worker can first sample the RTC well after both admission
-                // and fault. Its later timestamp must not move the original command deadline.
+    constexpr uint64_t fault_hp   = 4'000'000;
+    const uint64_t     fault_tick = 10ULL * rate + 123;
+    const uint32_t     ratio      = ulp::tick_ratio(rate);
+    const uint64_t     fault_lp   = ulp::fixed_ticks_to_us(fault_tick, ratio);
+    for (const uint32_t physical : {rate * 99 / 100, rate, rate * 101 / 100}) {
+        const auto rtc = [=](uint64_t t) {
+            return t < fault_hp ? fault_tick - ulp::us_to_ticks(fault_hp - t, physical)
+                                : fault_tick + (t - fault_hp) * physical / 1'000'000;
+        };
+        for (const auto command : {DoorCommand::Stop, DoorCommand::OpenTarget}) {
+            const uint16_t state = command == DoorCommand::Stop ? 0x0100 : 0x4000;
+            const uint16_t word  = command == DoorCommand::Stop ? 0x0140 : 0x0110;
+            for (const int offset : {-1000, -100, 0, 1, 100, 1000, 4900}) {
                 const uint64_t admission = fault_hp + offset;
-                const uint64_t sampled   = delayed ? fault_hp + 20'000 : admission;
-                const int64_t  delta     = static_cast<int64_t>(sampled) - fault_hp;
-                const uint64_t rtc       = delta < 0 ? fault_tick - ulp::us_to_ticks(-delta, rate)
-                                                     : fault_tick + delta * rate / 1'000'000;
                 ulp::Control   control{};
                 ulp::State     report{};
                 control.inhibit = 0;
@@ -92,22 +90,160 @@ void fault_ordering(uint32_t rate) {
                 hcp::ContinuousResponder drive;
                 feedback(drive, state, 0, fault_lp - 1);
                 feedback(drive, state, 0x1000, fault_lp);
-                assert(hp.stage_motion(control, command, rtc, sampled,
+                hp.publish(control, rtc(fault_hp - 10'000), fault_hp - 10'000, rate, 0);
+                assert(hp.stage_motion(control, command, rtc(admission),
+                                       GarageCommands::lifetime_us,
                                        admission + GarageCommands::lifetime_us, rate));
-                const uint64_t publish_tick = fault_tick + ulp::us_to_ticks(30'000, rate);
-                hp.publish(control, publish_tick, rate, 0);
-                control.lease_until_ticks = ulp::hp_lease_until_ticks(publish_tick, rate);
-                // The LP frame started before HP publication. Use the actual fixed-point clock.
-                const uint64_t frame = publish_tick - ulp::us_to_ticks(4500, rate);
-                const uint64_t when  = ulp::fixed_ticks_to_us(frame, ratio);
-                assert(ulp::consume(control, report, drive, frame, when, rate, ratio));
-                const uint64_t action_time = fault_lp + GarageCommands::reverse_settle_us + 1;
-                feedback(drive, state, 0x1000, action_time);
-                assert(poll(drive, action_time).reg2 == (offset >= 1000 ? word : 0));
-                assert(poll(drive, action_time + 1).reg2 == 0);
+                unsigned pulses = 0;
+                // The worker is delayed by 20 ms while the two clocks run independently.
+                // Keep the lease live until the physical Stop/reverse lock has passed.
+                for (uint64_t t = fault_hp + 20'000; t < fault_hp + 1'100'000; t += 20'000) {
+                    assert(!hp.publish(control, rtc(t), t, rate, report.consumed[1]).lease_expired);
+                    // The frame can start before this control reaches the LP.
+                    const uint64_t frame = rtc(t - 4500);
+                    const uint64_t when  = ulp::fixed_ticks_to_us(frame, ratio);
+                    assert(ulp::consume(control, report, drive, frame, when, rate, ratio));
+                    feedback(drive, state, 0x1000, when);
+                    if (const auto emitted = poll(drive, when).reg2) {
+                        assert(emitted == word);
+                        ++pulses;
+                    }
+                }
+                assert(pulses == (offset >= 100 ? 1U : 0U));
             }
         }
     }
+}
+
+void position_feedback_origin() {
+    for (const uint32_t rate : {100'000U, 136'001U, 150'000U, 200'000U}) {
+        const auto         ratio  = ulp::tick_ratio(rate);
+        constexpr uint64_t origin = (1ULL << 32) + 369;
+        const uint64_t     anchor = origin + 2 * rate;
+        const auto lp = [&](uint64_t t) { return ulp::fixed_ticks_to_us(t - origin, ratio); };
+        ulp::State state{};
+        state.rtc_ticks = anchor;
+        state.now_us    = lp(anchor);
+        GarageSnapshot sample{};
+        sample.raw_feedback_valid = sample.actuator_error_valid = true;
+        for (const auto raw : {anchor - rate, anchor - 1, anchor, anchor + 1, anchor + rate / 10}) {
+            sample.last_error_us = sample.last_broadcast_us = lp(raw);
+            assert(ulp::hp_feedback_ticks(state, sample, rate) == raw);
+        }
+        // A fault between the supporting position broadcast and the eventual HP staging
+        // vetoes even a newly created position Stop on the LP.
+        const uint64_t evidence = anchor + 1;
+        sample.last_error_us = sample.last_broadcast_us = lp(evidence);
+        const uint64_t submitted                        = evidence + rate / 100;
+        ulp::Control   control{};
+        control.inhibit = 0;
+        control.epoch = state.control_epoch = 1;
+        ulp::HpControlPublisher  hp;
+        hcp::ContinuousResponder drive;
+        feedback(drive, 0x0100, 0, lp(evidence));
+        feedback(drive, 0x0100, 0x1000, lp(evidence + 1));
+        constexpr uint64_t start = 10'000'000;
+        assert(hp.stage_motion(control, DoorCommand::Stop,
+                               ulp::hp_feedback_ticks(state, sample, rate),
+                               GarageCommands::lifetime_us, start + GarageCommands::lifetime_us,
+                               rate, {submitted, start}));
+        hp.publish(control, submitted, start, rate, 0);
+        assert(ulp::consume(control, state, drive, submitted, lp(submitted), rate, ratio));
+        feedback(drive, 0x0100, 0x1000, lp(submitted) + GarageCommands::stop_lock_us);
+        assert(poll(drive, lp(submitted) + GarageCommands::stop_lock_us).reg2 == 0);
+        sample.actuator_error_valid = false;
+        assert(ulp::hp_feedback_ticks(state, sample, rate) == 0);
+    }
+}
+
+void slow_clock_expiry() {
+    constexpr uint32_t rate = 150'000, physical = 148'500;
+    constexpr uint64_t base = 5'000'000, end = base + GarageCommands::lifetime_us;
+    const auto         rtc = [](uint64_t t) { return t * physical / 1'000'000; };
+    const auto         lp  = [&](uint64_t t) {
+        return ulp::fixed_ticks_to_us(rtc(t), ulp::tick_ratio(rate));
+    };
+    // Late first dispatch and both possible states of an earlier dispatch: the LP has
+    // either consumed it into the arbiter or has not yet read its generation.
+    for (const uint64_t dispatch : {base + 6000, end - 20'000}) {
+        for (const bool read_before : {false, true}) {
+            for (const uint64_t at : {end - 1000, end + 100}) {
+                ulp::Control control{};
+                ulp::State   report{};
+                control.inhibit = 0;
+                control.epoch = report.control_epoch = 1;
+                ulp::HpControlPublisher  hp;
+                hcp::ContinuousResponder drive;
+                auto                     renew = [&](uint64_t t) {
+                    const auto r = hp.publish(control, rtc(t), t, rate, report.consumed[1]);
+                    assert(!r.lease_expired && control.cancel_all == 0);
+                    assert(control.lease_until_ticks == ulp::hp_lease_until_ticks(rtc(t), rate));
+                };
+                auto consume = [&](uint64_t t) {
+                    feedback(drive, 0x0100, 0, lp(t));
+                    assert(ulp::consume(control, report, drive, rtc(t), lp(t), rate,
+                                        ulp::tick_ratio(rate)));
+                };
+                for (uint64_t t = base; t < dispatch; t += 20'000) renew(t);
+                assert(hp.stage_motion(control, DoorCommand::Stop, rtc(base),
+                                       GarageCommands::lifetime_us, end, rate));
+                renew(dispatch);
+                if (read_before) consume(dispatch);
+                if (dispatch < end - 20'000)
+                    for (uint64_t t = dispatch + 20'000; t <= end - 20'000; t += 20'000) renew(t);
+                ulp::write_hp_intent(control.intents[2], DoorCommand::LightOn,
+                                     rtc(end + 1'000'000));
+                consume(at);
+                const uint16_t word = poll(drive, lp(at)).reg2;
+                if (dispatch == end - 20'000 && at < end)
+                    assert(word == 0x0140); // Last 20 ms still usable before the deadline.
+                else
+                    assert(word == 0); // No motion once withdrawn or past its native deadline.
+                for (uint64_t t = at + 20'000; t <= at + 600'000; t += 20'000) {
+                    renew(t);
+                    consume(t);
+                }
+                const uint64_t rest = lp(at + 600'000);
+                feedback(drive, 0x4000, 0, rest);
+                assert(poll(drive, rest).reg2 == 0x0800); // Independent lamp survives retirement.
+                assert(poll(drive, rest + 1).reg2 == 0);
+            }
+        }
+    }
+}
+
+void later_position_deadline() {
+    // At -1% an ordinary 90 ms lease physically spans 90.91 ms. The position
+    // broadcast authorizing the Stop is 13 ms older than the HP decision; it cannot
+    // be used as if it were the RTC half of the decision's paired clock reading.
+    constexpr uint32_t rate = 150'000, physical = 148'500;
+    constexpr uint64_t base = 5'000'000, end = base + GarageCommands::lifetime_us;
+    const auto         rtc = [](uint64_t t) { return t * physical / 1'000'000; };
+    const auto         lp  = [&](uint64_t t) {
+        return ulp::fixed_ticks_to_us(rtc(t), ulp::tick_ratio(rate));
+    };
+    ulp::Control control{};
+    ulp::State   report{};
+    control.inhibit = 0;
+    control.epoch = report.control_epoch = 1;
+    ulp::HpControlPublisher  hp;
+    hcp::ContinuousResponder drive;
+    assert(hp.stage_motion(control, DoorCommand::Stop, rtc(base - 13'000),
+                           GarageCommands::lifetime_us, end, rate, {rtc(base), base}));
+    auto renew = [&](uint64_t t) {
+        assert(!hp.publish(control, rtc(t), t, rate, report.consumed[1]).lease_expired);
+    };
+    auto consume = [&](uint64_t t) {
+        feedback(drive, 0x0100, 0, lp(t));
+        assert(ulp::consume(control, report, drive, rtc(t), lp(t), rate, ulp::tick_ratio(rate)));
+    };
+    renew(base);
+    consume(base);
+    assert(control.intents[1].command == static_cast<unsigned>(DoorCommand::Stop));
+    for (uint64_t t = base + 20'000; t < end - 90'430; t += 20'000) renew(t);
+    renew(end - 90'430);
+    consume(end + 100);
+    assert(poll(drive, lp(end + 100)).reg2 == 0);
 }
 
 void motion_publication() {
@@ -117,19 +253,22 @@ void motion_publication() {
     f.intent(0, DoorCommand::OpenTarget, 3'000'000);
     f.renew(now);
     assert(f.deliver(now) && f.report.consumed[0] == 1); // Queued on LP before its next poll.
-    assert(hp.stage_motion(f.control, DoorCommand::CloseTarget, stamp(now), now, expires, hz));
-    assert(hp.stage_motion(f.control, DoorCommand::Stop, stamp(now), now, expires, hz));
-    assert(!hp.stage_motion(f.control, DoorCommand::OpenTarget, stamp(now), now, expires, hz));
-    hp.publish(f.control, stamp(now), hz, f.report.consumed[1]);
+    assert(hp.stage_motion(f.control, DoorCommand::CloseTarget, stamp(now),
+                           GarageCommands::lifetime_us, expires, hz));
+    assert(hp.stage_motion(f.control, DoorCommand::Stop, stamp(now), GarageCommands::lifetime_us,
+                           expires, hz));
+    assert(!hp.stage_motion(f.control, DoorCommand::OpenTarget, stamp(now),
+                            GarageCommands::lifetime_us, expires, hz));
+    hp.publish(f.control, stamp(now), now, hz, f.report.consumed[1]);
     assert(f.deliver(now));
     assert(poll(f.responder, now + 1).reg2 == 0); // Pending LP and unpublished HP goals retired.
     assert(f.report.consumed[1] == f.control.intents[1].generation);
     feedback(f.responder, 0x0100, 0, now + 6000);
-    hp.publish(f.control, stamp(now + 6000), hz, f.report.consumed[1]);
+    hp.publish(f.control, stamp(now + 6000), now + 6000, hz, f.report.consumed[1]);
     assert(f.deliver(now + 6000));
     assert(poll(f.responder, now + 6000).reg2 == 0x0140);
     auto generation = f.control.intents[1].generation;
-    hp.publish(f.control, stamp(now + 7000), hz, f.report.consumed[1]);
+    hp.publish(f.control, stamp(now + 7000), now + 7000, hz, f.report.consumed[1]);
     assert(f.control.intents[1].generation == generation);
     assert(poll(f.responder, now + 7000).reg2 == 0);
 
@@ -139,26 +278,33 @@ void motion_publication() {
             ulp::Control control{};
             control.inhibit = 0;
             ulp::write_hp_intent(control.intents[2], DoorCommand::LightOn, stamp(expires));
-            assert(hp.stage_motion(control, command, stamp(now), now, expires, hz));
+            assert(hp.stage_motion(control, command, stamp(now), GarageCommands::lifetime_us,
+                                   expires, hz));
             if (retire == Retire::Cancel) hp.discard_staged_motion();
             if (retire == Retire::Inhibit) control.inhibit = 1;
-            hp.publish(control, stamp(retire == Retire::Expire ? expires : now), hz, 0);
+            hp.publish(control, stamp(retire == Retire::Expire ? expires : now),
+                       retire == Retire::Expire ? expires : now, hz, 0);
             control.inhibit = 0;
-            hp.publish(control, stamp(retire == Retire::Expire ? expires + 1 : now + 6000), hz, 0);
+            hp.publish(control, stamp(retire == Retire::Expire ? expires + 1 : now + 6000),
+                       retire == Retire::Expire ? expires + 1 : now + 6000, hz, 0);
             assert(!control.intents[0].command && !control.intents[1].command);
             assert(control.intents[2].command == static_cast<uint32_t>(DoorCommand::LightOn));
         }
     }
     Fixture stalled;
     stalled.renew(now);
-    assert(hp.stage_motion(stalled.control, DoorCommand::OpenTarget, stamp(now), now, expires, hz));
-    assert(hp.publish(stalled.control, stamp(now), hz, stalled.report.consumed[1]).wait_us > 0);
+    assert(hp.stage_motion(stalled.control, DoorCommand::OpenTarget, stamp(now),
+                           GarageCommands::lifetime_us, expires, hz));
+    assert(hp.publish(stalled.control, stamp(now), now, hz, stalled.report.consumed[1]).wait_us >
+           0);
     assert(!stalled.deliver(now + 110'000) && stalled.report.inhibited);
-    assert(hp.publish(stalled.control, stamp(now + 120'000), hz, stalled.report.consumed[1])
+    assert(hp.publish(stalled.control, stamp(now + 120'000), now + 120'000, hz,
+                      stalled.report.consumed[1])
                .lease_expired);
     assert(stalled.deliver(now + 120'000));
     assert(poll(stalled.responder, now + 120'000).reg2 == 0);
-    hp.publish(stalled.control, stamp(now + 125'000), hz, stalled.report.consumed[1]);
+    hp.publish(stalled.control, stamp(now + 125'000), now + 125'000, hz,
+               stalled.report.consumed[1]);
     assert(!stalled.control.intents[0].generation);
 }
 
@@ -175,9 +321,10 @@ void lease_gap_without_lp_frame() {
                     ulp::write_hp_intent(f.control.intents[2], command,
                                          ulp::hp_light_expires_ticks(stamp(at), remaining, hz));
                 } else {
-                    assert(hp.stage_motion(f.control, command, stamp(at), at, at + remaining, hz));
+                    assert(hp.stage_motion(f.control, command, stamp(at), remaining, at + remaining,
+                                           hz));
                 }
-                const auto renewal = hp.publish(f.control, stamp(at), hz, f.report.consumed[1]);
+                const auto renewal = hp.publish(f.control, stamp(at), at, hz, f.report.consumed[1]);
                 assert(!renewal.wait_us && !renewal.lease_expired);
             };
             f.renew(now);
@@ -185,7 +332,8 @@ void lease_gap_without_lp_frame() {
             if (delivered) assert(f.deliver(now)); // Already queued on LP, no matching poll yet.
             // No LP frame observes the expired lease. Both the old mailbox and the LP arbiter
             // must be retired on the first frame after the HP renews its lease.
-            assert(hp.publish(f.control, stamp(resumed), hz, f.report.consumed[1]).lease_expired);
+            assert(hp.publish(f.control, stamp(resumed), resumed, hz, f.report.consumed[1])
+                       .lease_expired);
             assert(f.control.cancel_all == 1);
             assert(f.deliver(resumed));
             assert(poll(f.responder, resumed).reg2 == 0);
@@ -205,15 +353,17 @@ void lease_gap_without_lp_frame() {
         Fixture                 f;
         ulp::HpControlPublisher hp;
         f.intent(1, DoorCommand::Stop, now + GarageCommands::lifetime_us);
-        hp.publish(f.control, stamp(now), hz, f.report.consumed[1]);
-        assert(hp.publish(f.control, stamp(resumed), hz, f.report.consumed[1]).lease_expired);
-        assert(hp.stage_motion(f.control, DoorCommand::OpenTarget, stamp(resumed), resumed,
+        hp.publish(f.control, stamp(now), now, hz, f.report.consumed[1]);
+        assert(
+            hp.publish(f.control, stamp(resumed), resumed, hz, f.report.consumed[1]).lease_expired);
+        assert(hp.stage_motion(f.control, DoorCommand::OpenTarget, stamp(resumed), 10'000,
                                resumed + 10'000, hz));
-        hp.publish(f.control, stamp(resumed), hz, f.report.consumed[1]);
+        hp.publish(f.control, stamp(resumed), resumed, hz, f.report.consumed[1]);
         assert(!f.control.intents[0].generation);
         assert(f.deliver(resumed + ack_delay));
         assert(poll(f.responder, resumed + ack_delay).reg2 == 0);
-        hp.publish(f.control, stamp(resumed + ack_delay), hz, f.report.consumed[1]);
+        hp.publish(f.control, stamp(resumed + ack_delay), resumed + ack_delay, hz,
+                   f.report.consumed[1]);
         assert(f.deliver(resumed + ack_delay));
         assert(poll(f.responder, resumed + ack_delay).reg2 == (ack_delay < 10'000 ? 0x0110 : 0));
         assert(poll(f.responder, resumed + ack_delay + 1).reg2 == 0);
@@ -222,6 +372,9 @@ void lease_gap_without_lp_frame() {
 } // namespace
 int main() {
     motion_publication();
+    position_feedback_origin();
+    slow_clock_expiry();
+    later_position_deadline();
     lease_gap_without_lp_frame();
     for (const auto external_state : {uint16_t{0x4000}, uint16_t{0x0200}}) {
         Fixture f;
@@ -727,10 +880,11 @@ int main() {
                                          ulp::hp_light_expires_ticks(hp_tick, life, rate));
                 } else {
                     ulp::HpControlPublisher publisher;
-                    assert(publisher.stage_motion(ctrl, cmd, hp_tick, lp_now, lp_now + life, rate));
-                    publisher.publish(ctrl, hp_tick, rate, rep.consumed[1]);
+                    assert(publisher.stage_motion(ctrl, cmd, hp_tick, life, lp_now + life, rate));
+                    publisher.publish(ctrl, hp_tick, lp_now, rate, rep.consumed[1]);
                     assert(!ctrl.intents[slot].command && !ctrl.intents[slot].expires_ticks);
-                    publisher.publish(ctrl, hp_tick + delay, rate, rep.consumed[1]);
+                    publisher.publish(ctrl, hp_tick + delay, lp_now + ulp::hp_intent_skew_margin_us,
+                                      rate, rep.consumed[1]);
                 }
                 const uint64_t stamp = lp_tick + (slot == 2 ? 0 : delay);
                 const uint64_t when  = ulp::fixed_ticks_to_us(stamp, ratio);

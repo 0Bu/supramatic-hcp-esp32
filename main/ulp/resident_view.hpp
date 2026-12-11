@@ -103,28 +103,53 @@ inline void write_hp_intent(Intent& slot, DoorCommand command, uint64_t expires_
     slot.expires_ticks = expires_ticks;
 }
 
+// The LP anchors both timestamps with the same Q20 clock. Their difference is
+// rounded by less than one microsecond, well below half a tick at 100–200 kHz.
+inline uint64_t hp_feedback_ticks(const State& state, const GarageSnapshot& sample, uint32_t hz) {
+    if (!sample.raw_feedback_valid || !sample.actuator_error_valid ||
+        sample.last_error_us != sample.last_broadcast_us || hz < 100'000 || hz > 200'000)
+        return 0;
+    const auto when  = sample.last_broadcast_us;
+    const bool later = when >= state.now_us;
+    const auto us    = later ? when - state.now_us : state.now_us - when;
+    if (us > bus_max_age_us + bus_worker_max_age_us) return 0;
+    const uint64_t ratio = tick_ratio(hz);
+    const uint64_t ticks = ((us << 20) + ratio / 2) / ratio;
+    if (!later && ticks > state.rtc_ticks) return 0;
+    return later ? state.rtc_ticks + ticks : state.rtc_ticks - ticks;
+}
+
 // The LP infers motion admission time from the expiry. Shortening that expiry moves the
 // command across a stop/fault barrier. Hold a new intent on the HP until its original
 // deadline fits the LP window, with room for a frame timestamp taken before publication.
 class HpControlPublisher {
 public:
-    bool stage_motion(Control& control, DoorCommand command, uint64_t now_ticks,
-                      uint64_t sampled_hp_us, uint64_t expires_us, uint32_t hz) {
+    struct ClockSample {
+        uint64_t rtc_ticks, hp_us;
+    };
+    bool stage_motion(Control& control, DoorCommand command, uint64_t admission_ticks,
+                      uint64_t window_us, uint64_t hp_expires, uint32_t hz,
+                      ClockSample sampled = {}) {
         if (command_ == DoorCommand::Stop && command != DoorCommand::Stop) return false;
-        if (expires_us <= sampled_hp_us) return false;
-        const uint64_t remaining_us = expires_us - sampled_hp_us;
-        if (remaining_us > GarageCommands::lifetime_us) return false;
-        // Round down in both clocks. A tick rounded up by either conversion could make a
-        // request at or before a fault appear newer than that fault to the LP.
-        const uint64_t rtc_ticks = remaining_us * hz / 1'000'000;
-        const uint64_t lp_ticks  = (remaining_us << 20) / tick_ratio(hz);
+        if (!admission_ticks || !window_us || hp_expires < window_us ||
+            window_us > GarageCommands::lifetime_us)
+            return false;
+        // The slow RTC can drift relative to esp_timer after calibration. Preserve the
+        // sampled origin in its own clock instead of reconstructing it when the owner runs.
+        // Round down in both conversions so the LP cannot order an equal-tick request
+        // after a fault. Shortened planner windows keep their original upper bound.
+        const uint64_t rtc_ticks = window_us * hz / 1'000'000;
+        const uint64_t lp_ticks  = (window_us << 20) / tick_ratio(hz);
         const uint64_t ticks     = rtc_ticks < lp_ticks ? rtc_ticks : lp_ticks;
         if (!ticks) return false;
-        command_       = command;
-        expires_ticks_ = now_ticks + ticks;
-        // Retire both unread directions and a direction already queued on the LP. This
-        // cancellation has its own generation, distinct from the eventual Stop pulse.
-        if (command == DoorCommand::Stop) retire_motion(control);
+        // The LP may still hold the previous command even after acknowledging its slot.
+        // Withdraw it before handing its deadline guard to a different motion.
+        if (command == DoorCommand::Stop || published_.ticks) cancel_motion(control);
+        command_ = command;
+        // Original admissions have their own clock pair. A subsequent position step
+        // uses the older drive frame for ordering and a real paired reading for expiry.
+        if (!sampled.rtc_ticks) sampled = {admission_ticks, hp_expires - window_us};
+        staged_ = {sampled.rtc_ticks, sampled.hp_us, admission_ticks + ticks, hp_expires};
         return true;
     }
 
@@ -132,14 +157,24 @@ public:
         uint64_t wait_us;
         bool     lease_expired;
     };
-    Publication publish(Control& control, uint64_t now_ticks, uint32_t hz, uint32_t consumed_stop) {
+    Publication publish(Control& control, uint64_t now_ticks, uint64_t hp_now, uint32_t hz,
+                        uint32_t consumed_stop) {
         Publication result{0, control.lease_until_ticks && now_ticks >= control.lease_until_ticks};
         // The LP may have received no frames during the gap. Retire both unread slots and
         // commands already in its arbiter in the same control that restores its lease.
         if (result.lease_expired) cancel_all(control);
         control.lease_until_ticks = hp_lease_until_ticks(now_ticks, hz);
+        // While the HP owns the bus it renews the lease frequently. A prior publication
+        // must never gain another lease beyond its HP budget just because the RTC slowed.
+        // Motion retirement leaves the ordinary control lease and the lamp slot intact.
+        if (published_.ticks &&
+            (hp_now >= published_.hp ||
+             published_.guarded_end(now_ticks, hp_now, hz, control.lease_until_ticks) <
+                 published_.ticks))
+            cancel_motion(control);
         if (command_ == DoorCommand::None) return result;
-        if (control.inhibit || now_ticks >= expires_ticks_) {
+        if (control.inhibit || now_ticks < staged_.origin_ticks || now_ticks >= staged_.ticks ||
+            hp_now < staged_.origin_hp || hp_now >= staged_.hp) {
             discard_staged_motion();
             return result;
         }
@@ -151,20 +186,36 @@ public:
             return result;
         constexpr auto safe_window_us = GarageCommands::lifetime_us - hp_intent_skew_margin_us;
         const uint64_t cap            = safe_window_us * hz / 1'000'000;
-        const uint64_t remaining      = expires_ticks_ - now_ticks;
+        // If even the next regular lease exceeds the remaining HP window, encode the
+        // shorter bound before the first delivery. A near-barrier late request can
+        // conservatively expire; an ordinary post-fault request keeps its exact RTC order.
+        const uint64_t until =
+            staged_.guarded_end(now_ticks, hp_now, hz, control.lease_until_ticks);
+        if (until <= now_ticks) {
+            discard_staged_motion();
+            return result;
+        }
+        const uint64_t remaining = until - now_ticks;
         if (remaining > cap) {
             result.wait_us = ticks_to_us(remaining - cap, hz) + 1;
             return result;
         }
-        write_hp_intent(control.intents[command_ == DoorCommand::Stop ? 1 : 0], command_,
-                        expires_ticks_);
+        write_hp_intent(control.intents[command_ == DoorCommand::Stop ? 1 : 0], command_, until);
+        published_       = staged_;
+        published_.ticks = until;
         discard_staged_motion();
         return result;
     }
 
     void discard_staged_motion() { command_ = DoorCommand::None; }
+    void cancel_motion(Control& control) {
+        discard_staged_motion();
+        published_ = {};
+        retire_motion(control);
+    }
     void cancel_all(Control& control) {
         discard_staged_motion();
+        published_ = {};
         ++control.cancel_all;
         for (auto& slot : control.intents) {
             slot.command       = 0;
@@ -173,8 +224,26 @@ public:
     }
 
 private:
+    struct Deadline {
+        uint64_t origin_ticks{}, origin_hp{}, ticks{}, hp{};
+
+        uint64_t guarded_end(uint64_t rtc, uint64_t now, uint32_t hz, uint64_t lease) const {
+            if (now < origin_hp || rtc < origin_ticks || now >= hp) return rtc;
+            const uint64_t left   = hp - now;
+            uint64_t       budget = left * hz / 1'000'000;
+            const uint64_t age    = now - origin_hp;
+            // A long wait gives us a second HP/RTC clock pair. If it shows a slow RTC,
+            // use that measured rate for the remaining short budget. Allow one tick
+            // for clock quantization when comparing the two readings.
+            const uint64_t elapsed = rtc - origin_ticks;
+            if (age >= hp_lease_us && elapsed + 1 < age * hz / 1'000'000)
+                budget = left * (elapsed ? elapsed - 1 : 0) / age;
+            const uint64_t limit = rtc + budget;
+            return ticks > limit && lease > limit ? limit : ticks;
+        }
+    };
     DoorCommand command_{};
-    uint64_t    expires_ticks_{};
+    Deadline    staged_{}, published_{};
 };
 
 // Broadcasts update snapshot timestamps in place without publishing a new

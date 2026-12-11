@@ -23,6 +23,8 @@ enum class DoorState : uint8_t {
 };
 
 struct GarageSnapshot {
+    static constexpr unsigned raw_register_capacity = 9;
+
     bool      bus_seen             = false;
     bool      enumeration_seen     = false;
     bool      state_valid          = false;
@@ -36,9 +38,9 @@ struct GarageSnapshot {
     DoorState state                = DoorState::Unknown;
     uint8_t   position_200         = 0; // meaningful only when position_valid, 0=closed, 200=open
     uint16_t  raw_state            = 0xFFFF;
-    // Retain the complete known nine-register broadcast for protocol investigation. Unknown
-    // registers remain raw evidence; they never become inferred obstruction/position values.
-    uint16_t raw_registers[9]{};
+    // Keep the first nine words separately from the reported broadcast quantity.
+    // Older resident kernels capped that quantity at the size of the retained prefix.
+    uint16_t raw_registers[raw_register_capacity]{};
     uint8_t  raw_register_count{};
     bool     raw_feedback_valid{};
     uint64_t last_broadcast_us{};
@@ -84,6 +86,7 @@ struct GarageObservation {
     hcp::Counters      counters{};
     BusDiagnostics     transport{};
     uint32_t           stack_free_bytes{};
+    uint32_t           door_fault_sequence{}; // HP observation of fault edges and broadcast gaps.
     DoorControlStatus  door_control{};
     DoorCommandReceipt door_receipt{};
 };

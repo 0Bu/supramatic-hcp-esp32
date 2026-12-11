@@ -14,6 +14,7 @@ for scenario in success stop_preserves_light delayed create_failure uart_failure
     -I"$root/test/fakes" -I"$root/main" \
     "$root/test/test_hcp_startup_runtime.cpp" "$root/main/hcp_bus_esp32.cpp" -o "$build_dir/ulp"
 "$build_dir/ulp" stop_epoch
+"$build_dir/ulp" position_gap
 
 "${CXX:-c++}" "${flags[@]}" -DSUPRAMATIC_PROFILE_HOMEKIT=1 \
     -I"$root/test/fakes" -I"$root/main" \

@@ -36,6 +36,15 @@ unsigned       ready_writes{}, driver_installs{}, idle_sets{};
 unsigned ulp_ticks{}, submissions{};
 bool     submit_after_lease_loss{};
 uint32_t obsolete_stop{}, next_goal{}, current_stop{};
+uint64_t rtc_ticks = 1ULL << 36, goal_admission_ticks{}, stop_admission_ticks{}, reverse_ticks{};
+bool     position_gap{};
+uint32_t active_position{}, queued_position{}, fresh_position{};
+uint64_t fresh_position_ticks{}, last_feedback_ticks{};
+
+void advance_clocks(uint64_t elapsed_us) {
+    clock_us += elapsed_us;
+    rtc_ticks += elapsed_us * 151'500ULL / 1'000'000;
+}
 #endif
 struct WorkerStopped {};
 void execute_worker() {
@@ -47,7 +56,7 @@ void execute_worker() {
 } // namespace
 QueueHandle_t xQueueCreateStatic(UBaseType_t length, UBaseType_t item_size, uint8_t*,
                                  StaticQueue_t*) {
-    assert(length == 1);
+    assert(length == 1 && item_size <= sizeof(FakeQueue::bytes));
     if (item_size != sizeof(uint32_t) && item_size != sizeof(supramatic::GarageObservation)) {
         auto* q      = command_queue_creations++ % 2 == 0 ? &goal_queue : &stop_queue;
         q->item_size = item_size;
@@ -139,11 +148,41 @@ UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t handle) {
 }
 #ifdef SUPRAMATIC_HCP_ULP
 namespace supramatic {
-bool UlpHcpBus::start() { return true; }
-bool UlpHcpBus::poll(uint64_t now) {
+namespace {
+hcp::ContinuousResponder drive;
+void                     position_broadcast(uint8_t position, bool fault, uint64_t now) {
+    uint8_t frame[23] = {0, 0x10, 0x9d, 0x31, 0, 7, 14};
+    hcp::put_u16(frame + 9, position);
+    hcp::put_u16(frame + 11, 0x0100); // Opening.
+    hcp::put_u16(frame + 19, fault ? 0x1000 : 0);
+    hcp::append_crc(frame, sizeof(frame) - 2, sizeof(frame));
+    assert(drive.process(frame, sizeof(frame), nullptr, 0, now) == 0);
+    assert(drive.snapshot().actuator_error == fault);
+}
+} // namespace
+uint64_t UlpHcpBus::motion_clock_ticks() { return rtc_ticks; }
+uint64_t UlpHcpBus::motion_feedback_ticks() const { return last_feedback_ticks; }
+bool     UlpHcpBus::start() { return true; }
+bool     UlpHcpBus::poll(uint64_t now) {
+    last_feedback_ticks = rtc_ticks;
+    if (position_gap) {
+        healthy_                      = true;
+        constexpr uint8_t positions[] = {0, 72, 73, 75, 77, 78, 79};
+        const auto        pos         = positions[ulp_ticks];
+        if (ulp_ticks == 3 || ulp_ticks == 4) position_broadcast(pos - 1, true, now - 20'000);
+        position_broadcast(pos, false, now);
+        garage_                          = drive.snapshot();
+        counters_                        = drive.counters();
+        report_.garage.last_broadcast_us = ulp::ticks_to_us(last_feedback_ticks, 150'000);
+        return false; // The HP observed only the latest full frame and retained its lease.
+    }
     healthy_         = true;
     garage_.bus_seen = garage_.state_valid = garage_.actuator_error_valid = true;
     garage_.last_bus_us = garage_.last_state_us = garage_.last_error_us = now;
+    garage_.raw_feedback_valid                                          = true;
+    garage_.last_broadcast_us                                           = now;
+    report_.garage.last_broadcast_us = ulp::ticks_to_us(rtc_ticks, 150'000);
+    ++counters_.broadcasts;
     garage_.state           = ulp_ticks < 4 ? DoorState::Closed : DoorState::Opening;
     submit_after_lease_loss = ulp_ticks == 2;
     return submit_after_lease_loss;
@@ -156,18 +195,68 @@ void     UlpHcpBus::cancel_commands() {}
 void     UlpHcpBus::cancel_motion() {}
 void     UlpHcpBus::cancel_light() {}
 uint16_t UlpHcpBus::take_last_action() { return 0; }
-bool     UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires) {
+bool     UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires,
+                           uint64_t admission_ticks, uint64_t window_us) {
     assert(now < expires);
-    assert((ulp_ticks == 3 && command == DoorCommand::OpenTarget) ||
-               (ulp_ticks == 4 && command == DoorCommand::Stop));
+    assert(window_us == (position_gap ? GarageCommands::lifetime_us : 0));
+    assert(admission_ticks < rtc_ticks); // Neither queue delay nor planner debounce can redate it.
+    if (position_gap) {
+        assert(ulp_ticks == 5 && command == DoorCommand::Stop);
+        assert(admission_ticks == last_feedback_ticks && admission_ticks > fresh_position_ticks);
+        assert(expires == now + window_us);
+    } else if (ulp_ticks == 3) {
+        assert(command == DoorCommand::OpenTarget && admission_ticks == goal_admission_ticks);
+        assert(expires - now <= GarageCommands::lifetime_us - DoorTarget::debounce_us);
+    } else {
+        assert(command == DoorCommand::Stop);
+        assert((ulp_ticks == 4 && admission_ticks == stop_admission_ticks) ||
+                   (ulp_ticks == 5 && admission_ticks == reverse_ticks));
+        assert(expires - now <= GarageCommands::lifetime_us - 20'000);
+    }
     ++submissions;
     return true;
 }
 } // namespace supramatic
+void position_step() {
+    using namespace supramatic;
+    advance_clocks(40'000);
+    const auto obs = read_hcp_observation();
+    switch (ulp_ticks) {
+    case 1:
+        break;
+    case 2:
+        assert(submit_door_position(80, &active_position));
+        break;
+    case 3:
+        assert(obs.door_control.revision == active_position && obs.door_control.pending);
+        break;
+    case 4:
+        assert(obs.door_receipt.revision == active_position && !obs.door_control.pending);
+        assert(obs.door_receipt.state == DoorReceiptState::Unknown && submissions == 0);
+        assert(submit_door_position(80, &queued_position)); // Next gap occurs before dequeue.
+        break;
+    case 5:
+        assert(obs.door_receipt.revision == queued_position && !obs.door_control.pending);
+        assert(obs.door_receipt.state == DoorReceiptState::Unknown && submissions == 0);
+        fresh_position_ticks = rtc_ticks;
+        assert(submit_door_position(80, &fresh_position));
+        break;
+    case 6:
+        assert(obs.door_control.revision == fresh_position && submissions == 1);
+        break;
+    case 7:
+        assert(submissions == 1);
+        throw WorkerStopped();
+    default:
+        assert(false);
+    }
+}
 void vTaskDelay(TickType_t ticks) {
     using namespace supramatic;
     assert(ticks == 1);
-    switch (++ulp_ticks) {
+    ++ulp_ticks;
+    if (position_gap) return position_step();
+    switch (ulp_ticks) {
     case 1:
         break; // Let the worker publish its first valid observation.
     case 2:
@@ -178,18 +267,27 @@ void vTaskDelay(TickType_t ticks) {
         assert(snapshot.door_receipt.revision == 0); // No receipt yet for the new goal.
         assert(snapshot.door_control.revision != obsolete_stop);
         assert(!stop_queue.full && goal_queue.full && submissions == 0);
-        clock_us += DoorTarget::debounce_us;
+        advance_clocks(DoorTarget::debounce_us);
         break;
     }
     case 4:
         assert(submissions == 1 && read_hcp_observation().door_control.revision == next_goal);
         assert(submit_door_target(false));
+        stop_admission_ticks = rtc_ticks;
         assert(submit_door_command(DoorCommand::Stop, &current_stop));
         assert(!submit_door_target(true)); // The Stop in this epoch still takes priority.
+        advance_clocks(20'000);
         break;
     case 5:
         assert(!stop_queue.full && !goal_queue.full && submissions == 2);
         assert(read_hcp_observation().door_control.revision == current_stop);
+        // A new Close target while the drive reports Opening also submits a Stop.
+        reverse_ticks = rtc_ticks;
+        assert(submit_door_target(false));
+        advance_clocks(20'000);
+        break;
+    case 6:
+        assert(submissions == 3 && !stop_queue.full && !goal_queue.full);
         throw WorkerStopped();
     default:
         assert(false);
@@ -203,10 +301,14 @@ int64_t esp_timer_get_time() {
     if (submit_after_lease_loss) {
         // Run the producer after the worker advances its epoch and before it dequeues the Stop.
         submit_after_lease_loss = false;
+        goal_admission_ticks    = rtc_ticks;
         assert(stop_queue.full && supramatic::submit_door_target(true, &next_goal));
     }
-#endif
+    advance_clocks(2000);
+    return clock_us;
+#else
     return clock_us += 2000;
+#endif
 }
 esp_err_t gpio_set_level(gpio_num_t gpio, int level) {
     assert(gpio == 6 && level == 1);
@@ -292,12 +394,21 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     assert(!supramatic::read_hcp_observation().responder_ready);
 #ifdef SUPRAMATIC_HCP_ULP
-    assert(std::strcmp(argv[1], "stop_epoch") == 0);
+    position_gap = std::strcmp(argv[1], "position_gap") == 0;
+    assert(position_gap || std::strcmp(argv[1], "stop_epoch") == 0);
     delayed = true;
     assert(!supramatic::start_hcp_responder());
     execute_worker();
-    assert(ulp_ticks == 5 && obsolete_stop < next_goal && next_goal < current_stop);
-    std::puts("Production ULP worker: only a current-epoch Stop takes priority");
+    if (position_gap) {
+        assert(ulp_ticks == 7 && active_position < queued_position &&
+               queued_position < fresh_position);
+        std::puts("Production ULP worker: missed fault feedback retires active and queued position "
+                  "goals");
+    } else {
+        assert(ulp_ticks == 6 && obsolete_stop < next_goal && next_goal < current_stop);
+        std::puts(
+            "Production ULP worker: Stop priority and original RTC admission survive queueing");
+    }
     return 0;
 #endif
     snapshot_failure                          = std::strcmp(argv[1], "snapshot_failure") == 0;

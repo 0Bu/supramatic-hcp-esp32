@@ -46,6 +46,7 @@ public:
         Kind        kind{};
         DoorCommand command{};
         uint64_t    expires{};
+        uint64_t    admission_ticks{}; // Original user window; later position steps have their own.
     };
 
     void interrupt(uint32_t revision, uint64_t uncertain_until = 0) {
@@ -60,7 +61,7 @@ public:
         reason_          = Reason::External;
     }
     void request(bool open, bool admission_fault, uint64_t now, uint64_t expires, uint32_t revision,
-                 uint32_t epoch) {
+                 uint32_t epoch, uint64_t admission_ticks = 0) {
         revision_            = revision;
         const bool new_fault = admission_fault && !fault_;
         if (pending_ && !has_position_ && open == open_ && epoch == epoch_ &&
@@ -78,30 +79,64 @@ public:
             phase_      = Phase::Choose;
             force_stop_ = false;
         }
-        pending_      = true;
-        has_position_ = false;
-        target_200_   = open ? 200 : 0;
-        reason_       = Reason::None;
-        open_         = open;
-        expires_      = expires;
-        ready_        = now + debounce_us;
-        epoch_        = epoch;
-        fault_        = admission_fault;
-        last_now_     = now;
+        pending_         = true;
+        has_position_    = false;
+        target_200_      = open ? 200 : 0;
+        reason_          = Reason::None;
+        open_            = open;
+        admission_ticks_ = admission_ticks;
+        expires_         = expires;
+        ready_           = now + debounce_us;
+        epoch_           = epoch;
+        fault_           = admission_fault;
+        last_now_        = now;
     }
+    // The LP's latest snapshot can span several broadcasts. Track possible rising fault
+    // edges even while a ticket is in the HP queue. The original RTC deadline protects
+    // endpoint commands. A position plan later starts new pulse windows of its own.
+    void observe_fault(const GarageSnapshot& s, uint32_t broadcasts, uint64_t raw_broadcast_us) {
+        if (!s.raw_feedback_valid && !s.actuator_error_valid)
+            fault_may_be_clear_ = true; // Transport loss re-arms the decoder's fault edge.
+        if (broadcasts == last_broadcasts_ && raw_broadcast_us == last_broadcast_us_) return;
+
+        // A saturated counter and a new raw timestamp cannot distinguish one frame from
+        // many. Count regressions also break continuity. Three frames suffice to hide a
+        // clear/set/clear cycle even when the previous known fault was set.
+        const uint32_t frames = broadcasts > last_broadcasts_ && broadcasts != UINT32_MAX
+                                    ? broadcasts - last_broadcasts_
+                                    : 3;
+        last_broadcasts_      = broadcasts;
+        last_broadcast_us_    = raw_broadcast_us;
+
+        // A known short broadcast cannot change the fault bit. Each unobserved full
+        // broadcast can change it once. From a known set bit, one intervening report
+        // followed by a confirmed clear still proves no new rising edge occurred.
+        const bool partial =
+            s.raw_feedback_valid && s.raw_register_count > 0 && s.raw_register_count <= 6;
+        const uint32_t unseen       = frames - 1 + (!s.actuator_error_valid && !partial);
+        const bool     may_be_clear = fault_may_be_clear_ || unseen != 0;
+        if (unseen >= 2 || (unseen && fault_may_be_clear_) ||
+            (s.actuator_error_valid && s.actuator_error && may_be_clear))
+            ++fault_sequence_;
+        fault_may_be_clear_ = s.actuator_error_valid ? !s.actuator_error : may_be_clear;
+    }
+    uint32_t fault_sequence() const { return fault_sequence_; }
+
     void request_position(uint8_t target_200, bool admission_fault, uint64_t now, uint64_t expires,
-                          uint32_t revision, uint32_t epoch) {
+                          uint32_t revision, uint32_t epoch, uint64_t admission_ticks = 0,
+                          uint32_t admission_fault_sequence = 0) {
         if (target_200 > 200) target_200 = 200;
         if (target_200 <= endpoint_snap_200) {
-            request(false, admission_fault, now, expires, revision, epoch);
+            request(false, admission_fault, now, expires, revision, epoch, admission_ticks);
             return;
         }
         if (target_200 >= 200 - endpoint_snap_200) {
-            request(true, admission_fault, now, expires, revision, epoch);
+            request(true, admission_fault, now, expires, revision, epoch, admission_ticks);
             return;
         }
         revision_            = revision;
-        const bool new_fault = admission_fault && !fault_;
+        const bool new_fault = (admission_fault && !fault_) ||
+                               (has_position_ && admission_fault_sequence != plan_fault_sequence_);
         if (pending_ && has_position_ && target_200 == target_200_ && epoch == epoch_ &&
             now < status().expires_us && !new_fault)
             return;
@@ -128,16 +163,19 @@ public:
         travel_deadline_ = now + position_travel_timeout_us;
         reason_          = Reason::None;
         if (phase_ == Phase::Choose && pos_sample_valid_) open_ = target_200 > last_pos_sample_;
-        expires_            = expires;
-        direction_deadline_ = expires;
-        ready_              = now + debounce_us;
-        epoch_              = epoch;
-        fault_              = admission_fault;
-        last_now_           = now;
+        plan_fault_sequence_ = admission_fault_sequence;
+        admission_ticks_     = admission_ticks;
+        expires_             = expires;
+        direction_deadline_  = expires;
+        ready_               = now + debounce_us;
+        epoch_               = epoch;
+        fault_               = admission_fault;
+        last_now_            = now;
     }
     DoorControlStatus status() const {
         return {pending_, open_, revision_, phase_deadline(), has_position_, target_200_};
     }
+    uint64_t           admission_ticks() const { return admission_ticks_; }
     Phase              phase() const { return phase_; }
     Reason             reason() const { return reason_; }
     static const char* phase_name(unsigned phase) {
@@ -201,6 +239,8 @@ public:
         if (has_position_ && !position_fresh(s, now, bus_max_age_us))
             return finish(Kind::Cancel, Reason::Feedback);
         if (s.actuator_error && !fault_) return finish(Kind::Cancel, Reason::DriveFault);
+        if (has_position_ && plan_fault_sequence_ != fault_sequence_)
+            return finish(Kind::Cancel, Reason::Feedback);
         if (!has_position_ && !open_ && s.obstruction_valid && s.obstruction_detected)
             return finish(Kind::Cancel, Reason::Sensor);
         last_now_ = now;
@@ -217,7 +257,7 @@ public:
                 stop_deadline_  = expires_;
                 stop_moving_    = moving;
                 phase_          = Phase::StopQueued;
-                return {Kind::Send, DoorCommand::Stop, expires_};
+                return {Kind::Send, DoorCommand::Stop, expires_, admission_ticks_};
             }
             if (matching) return finish(Kind::Settled);
             if (start_word_) return {}; // A direction is already in flight.
@@ -362,7 +402,7 @@ private:
             stop_deadline_  = expires_;
             stop_moving_    = moving;
             phase_          = Phase::StopQueued;
-            return {Kind::Send, DoorCommand::Stop, expires_};
+            return {Kind::Send, DoorCommand::Stop, expires_, admission_ticks_};
         }
         if (phase_ == Phase::StopQueued || phase_ == Phase::WaitRest) {
             if (now >= stop_deadline_) return finish(Kind::Cancel, Reason::Expired);
@@ -447,7 +487,8 @@ private:
         const uint64_t limit    = phase_deadline();
         const uint64_t max_cmd  = now + GarageCommands::lifetime_us;
         const uint64_t send_lim = limit < max_cmd ? limit : max_cmd;
-        return {Kind::Send, open_ ? DoorCommand::OpenTarget : DoorCommand::CloseTarget, send_lim};
+        return {Kind::Send, open_ ? DoorCommand::OpenTarget : DoorCommand::CloseTarget, send_lim,
+                send_lim == expires_ ? admission_ticks_ : 0};
     }
     Action finish(Kind kind, Reason reason = Reason::None) {
         pending_       = false;
@@ -461,14 +502,17 @@ private:
     }
     bool     pending_{}, open_{}, has_position_{}, fault_{}, force_stop_{}, stop_moving_{};
     bool     pos_sample_valid_{}, observed_moving_{};
+    bool     fault_may_be_clear_{true};
+    uint32_t fault_sequence_{}, plan_fault_sequence_{}, last_broadcasts_{};
+    uint64_t last_broadcast_us_{};
     uint8_t  target_200_{}, last_pos_sample_{};
     uint32_t revision_{}, epoch_{}, vel_200_per_s_{};
     Phase    phase_{};
     uint16_t start_word_{};
     uint64_t start_at_{};
     Reason   reason_{};
-    uint64_t expires_{}, travel_deadline_{}, direction_deadline_{}, ready_{}, last_now_{},
-        stop_requested_{}, stop_seen_{}, rest_seen_{}, stop_deadline_{}, direction_requested_{},
-        uncertain_until_{}, last_pos_sample_us_{};
+    uint64_t admission_ticks_{}, expires_{}, travel_deadline_{}, direction_deadline_{}, ready_{},
+        last_now_{}, stop_requested_{}, stop_seen_{}, rest_seen_{}, stop_deadline_{},
+        direction_requested_{}, uncertain_until_{}, last_pos_sample_us_{};
 };
 } // namespace supramatic

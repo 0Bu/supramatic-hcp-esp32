@@ -284,9 +284,9 @@ private:
         // Commit one completely validated broadcast. A generic motor error is
         // retained as such; it is not a proven obstruction sensor.
         GarageSnapshot next     = snapshot_;
-        next.raw_register_count = static_cast<uint8_t>(quantity < 9 ? quantity : 9);
-        for (unsigned i = 0; i < 9; ++i)
-            next.raw_registers[i] = i < next.raw_register_count ? get_u16(frame + 7 + 2 * i) : 0;
+        next.raw_register_count = static_cast<uint8_t>(quantity);
+        for (unsigned i = 0; i < GarageSnapshot::raw_register_capacity; ++i)
+            next.raw_registers[i] = i < quantity ? get_u16(frame + 7 + 2 * i) : 0;
         next.raw_feedback_valid = true;
         next.last_broadcast_us  = now_us;
         next.bus_seen           = true;

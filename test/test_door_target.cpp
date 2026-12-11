@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "logic/door_target.hpp"
 #include "logic/door_receipt.hpp"
+#include "logic/hcp_uap1.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -140,26 +141,28 @@ void command_receipt() {
 void reversal(bool opening, bool finish_original) {
     DoorTarget p;
     auto       s = snapshot(opening ? DoorState::Opening : DoorState::Closing, base);
-    p.request(!opening, s.actuator_error, base, base + 2'000'000, 1, 7);
+    p.request(!opening, s.actuator_error, base, base + 2'000'000, 1, 7, 101);
     auto a = p.poll(s, base, 7, true);
     assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
     for (unsigned i = 1; i <= 50; ++i) {
         const auto now = base + i * 1000;
-        p.request(!opening, s.actuator_error, now, now + 2'000'000, i + 1, 7);
+        p.request(!opening, s.actuator_error, now, now + 2'000'000, i + 1, 7, 101 + i);
+        assert(p.admission_ticks() == 101);
         assert(p.status().expires_us == base + 2'000'000);
         assert(p.poll(s, now, 7, true).kind == DoorTarget::Kind::None);
     }
     p.pulse(0x0140, base + 50'000);
     s = snapshot(DoorState::Stopped, base + 100'000);
     assert(p.poll(s, base + 100'000, 7, true).kind == DoorTarget::Kind::None);
-    p.request(opening, s.actuator_error, base + 900'000, base + 2'900'000, 60, 7);
+    p.request(opening, s.actuator_error, base + 900'000, base + 2'900'000, 60, 7, 1000);
     if (!finish_original)
-        p.request(!opening, s.actuator_error, base + 1'050'000, base + 3'050'000, 61, 7);
+        p.request(!opening, s.actuator_error, base + 1'050'000, base + 3'050'000, 61, 7, 2000);
     assert(p.poll(s, base + 1'099'999, 7, true).kind == DoorTarget::Kind::None);
     const auto due = base + (finish_original ? 1'200'000 : 1'350'000);
     assert(p.poll(s, due - 1, 7, true).kind == DoorTarget::Kind::None);
     a                 = p.poll(s, due, 7, true);
     const bool target = finish_original ? opening : !opening;
+    assert(a.admission_ticks == (finish_original ? 1000U : 2000U));
     assert(a.kind == DoorTarget::Kind::Send);
     assert(a.command == (target ? DoorCommand::OpenTarget : DoorCommand::CloseTarget));
     assert(p.poll(s, due + 1, 7, true).kind == DoorTarget::Kind::None); // Never resend.
@@ -534,6 +537,92 @@ void position_faults_and_receipt() {
     GarageCommands c;
     assert(!c.submit(DoorCommand::Position, pos_snapshot(DoorState::Closed, 0, base), base,
                      base + GarageCommands::lifetime_us));
+}
+void position_fault_history() {
+    // At 65% and opening, a 75% target would later emit a Stop. Let the HP miss a
+    // complete fault broadcast, followed by a clear before the lease ever expires.
+    for (const bool seen_fault : {false, true})
+        for (const bool still_in_queue : {false, true}) {
+            DoorTarget               plan;
+            hcp::ContinuousResponder drive;
+            uint64_t                 now   = base;
+            auto                     frame = [&](uint8_t position, bool fault, bool seen) {
+                uint8_t bytes[23] = {0, 0x10, 0x9d, 0x31, 0, 7, 14};
+                hcp::put_u16(bytes + 9, position);
+                hcp::put_u16(bytes + 11, 0x0100);
+                hcp::put_u16(bytes + 19, fault ? 0x1000 : 0);
+                const auto length = hcp::append_crc(bytes, 21, sizeof(bytes));
+                now += 20'000;
+                assert(drive.process(bytes, length, nullptr, 0, now) == 0);
+                const auto& s = drive.snapshot();
+                if (seen) plan.observe_fault(s, drive.counters().broadcasts, s.last_broadcast_us);
+            };
+            auto request = [&](uint32_t revision, uint32_t sequence) {
+                plan.request_position(150, false, now, now + GarageCommands::lifetime_us, revision,
+                                      7, 0, sequence);
+            };
+            auto action = [&] { return plan.poll(drive.snapshot(), now, 7, true); };
+
+            frame(130, false, true);
+            const uint32_t admitted = plan.fault_sequence();
+            if (!still_in_queue) {
+                request(1, admitted);
+                assert(action().kind == DoorTarget::Kind::None);
+                assert(plan.phase() == DoorTarget::Phase::TrackPosition);
+            }
+            frame(131, true, seen_fault);
+            frame(131, false, true);
+            if (still_in_queue) request(1, admitted);
+            assert(action().kind == DoorTarget::Kind::Cancel);
+            assert(plan.reason() == DoorTarget::Reason::Feedback);
+            frame(146, false, true);
+            assert(action().kind == DoorTarget::Kind::None);
+
+            // A new operator request with complete intervening observations can still
+            // reach its braking point, including while its ticket waits in the HP queue.
+            const uint32_t fresh = plan.fault_sequence();
+            frame(147, false, true);
+            frame(148, false, true);
+            request(2, fresh);
+            const auto stop = action();
+            assert(stop.kind == DoorTarget::Kind::Send && stop.command == DoorCommand::Stop);
+        }
+
+    DoorTarget p;
+    auto       s         = pos_snapshot(DoorState::Opening, 130, base, true);
+    s.raw_feedback_valid = true;
+    s.raw_register_count = 7;
+    p.observe_fault(s, 1, base);
+    const auto set         = p.fault_sequence();
+    s.actuator_error_valid = false;
+    s.raw_register_count   = 3;
+    p.observe_fault(s, 2, base + 20'000); // A known partial report cannot clear the bit.
+    s.actuator_error_valid = true;
+    s.raw_register_count   = 7;
+    p.observe_fault(s, 3, base + 40'000);
+    assert(p.fault_sequence() == set);
+    s.actuator_error = false;
+    p.observe_fault(s, 5, base + 80'000); // Set -> one skipped -> clear cannot hide a new rise.
+    assert(p.fault_sequence() == set);
+
+    // Replacing an old identical plan after an observation gap must use the new
+    // operator's history. A delayed duplicate from before that gap stays withdrawn.
+    p.request_position(150, false, base, base + GarageCommands::lifetime_us, 3, 7, 0, set);
+    assert(p.poll(s, base + 80'000, 7, true).kind == DoorTarget::Kind::None);
+    p.observe_fault(s, 7, base + 120'000);
+    const auto after_gap = p.fault_sequence();
+    assert(after_gap != set);
+    p.request_position(150, false, base + 120'000, base + 2'120'000, 4, 7, 0, after_gap);
+    assert(p.poll(s, base + 120'000, 7, true).kind == DoorTarget::Kind::None);
+    p.request_position(150, false, base + 100'000, base + 2'100'000, 5, 7, 0, set);
+    assert(p.poll(s, base + 120'000, 7, true).kind == DoorTarget::Kind::Cancel);
+
+    p.observe_fault(s, UINT32_MAX, base + 200'000);
+    const auto saturated = p.fault_sequence();
+    p.observe_fault(s, UINT32_MAX, base + 200'000); // Cached, despite HP timestamp remapping.
+    assert(p.fault_sequence() == saturated);
+    p.observe_fault(s, UINT32_MAX, base + 220'000);
+    assert(p.fault_sequence() != saturated); // New raw time, unknown number of reports.
 }
 void position_fsm_edge_cases() {
     // 1. Obstruction rejects in Choose (at rest & while Closing), Settle, DirectionQueued,
@@ -912,6 +1001,7 @@ int main() {
     position_snap_and_deadband();
     position_retarget_while_moving();
     position_faults_and_receipt();
+    position_fault_history();
     position_fsm_edge_cases();
     position_zero_coast_settles();
     std::puts("Door target: confirmed stop, latest goal, fixed settling, bounded expiry, no retry "

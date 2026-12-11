@@ -92,6 +92,7 @@ else
     exit 2
 fi
 
+head_sha="$(git rev-parse --verify HEAD)"
 suites=()
 
 echo "==> [Tier 1: 1/5] Whitespace & diff markers"
@@ -212,7 +213,10 @@ else
     echo "==> [Tier 3 Full] ULP bridge & UART homekit_matter builds skipped (pass --full to force)"
 fi
 
-head_sha="$(git rev-parse HEAD)"
+if [ "$(git rev-parse --verify HEAD)" != "$head_sha" ]; then
+    echo "check-local: HEAD changed during verification; rerun checks on the new commit" >&2
+    exit 1
+fi
 suites_csv="$(IFS=,; echo "${suites[*]:-}")"
 
 if [ "$write_receipt" = true ]; then

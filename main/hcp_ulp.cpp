@@ -309,7 +309,7 @@ bool UlpHcpBus::start() {
 }
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
 bool UlpHcpBus::reattach() {
-    publisher_.discard_staged_motion();
+    publisher_ = {};
     started_ = healthy_ = report_recent_ = inhibit_published_ = false;
     control_                                                  = {};
     report_                                                   = {};
@@ -327,7 +327,9 @@ bool UlpHcpBus::publish_control(uint64_t now_us) {
     control_.sequence += 2U;
     const uint64_t ticks = rtc_time_get();
     if (!healthy_) publisher_.discard_staged_motion();
-    const auto renewal = publisher_.publish(control_, ticks, hz_, report_.state.consumed[1]);
+    const auto renewal =
+        publisher_.publish(control_, ticks, static_cast<uint64_t>(esp_timer_get_time()), hz_,
+                           report_.state.consumed[1]);
     next_control_us_ =
         now_us + (renewal.wait_us && renewal.wait_us < 10'000 ? renewal.wait_us : 10'000);
     auto& target    = channel().control;
@@ -493,8 +495,7 @@ void UlpHcpBus::cancel_commands() {
     next_control_us_ = 0;
 }
 void UlpHcpBus::cancel_motion() {
-    publisher_.discard_staged_motion();
-    ulp::retire_motion(control_);
+    publisher_.cancel_motion(control_);
     next_control_us_ = 0;
 }
 void UlpHcpBus::cancel_light() {
@@ -502,7 +503,12 @@ void UlpHcpBus::cancel_light() {
     control_.intents[2].command = 0;
     next_control_us_            = 0;
 }
-bool UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires) {
+uint64_t UlpHcpBus::motion_clock_ticks() { return rtc_time_get(); }
+uint64_t UlpHcpBus::motion_feedback_ticks() const {
+    return ulp::hp_feedback_ticks(report_.state, report_.garage, hz_);
+}
+bool UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires,
+                       uint64_t admission_ticks, uint64_t position_window_us) {
     if (!started_ || !healthy_ || control_.inhibit || command == DoorCommand::None ||
         command == DoorCommand::Position)
         return false;
@@ -519,8 +525,15 @@ bool UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires) {
     if (light) {
         ulp::write_hp_intent(control_.intents[2], command,
                              ulp::hp_light_expires_ticks(ticks, expires - sampled_us, hz_));
-    } else if (!publisher_.stage_motion(control_, command, ticks, sampled_us, expires, hz_)) {
-        return false;
+    } else {
+        const auto clock = position_window_us
+                               ? ulp::HpControlPublisher::ClockSample{ticks, sampled_us}
+                               : ulp::HpControlPublisher::ClockSample{};
+        if (admission_ticks > ticks ||
+            !publisher_.stage_motion(control_, command, admission_ticks,
+                                     position_window_us ? position_window_us : life, expires, hz_,
+                                     clock))
+            return false;
     }
     next_control_us_ = 0;
     return true;

@@ -29,15 +29,22 @@ return, an explicit Stop requested after the fault can use the next eligible
 status poll once the 500 ms stop lock has elapsed. A shorter broadcast can
 omit the fault register. If a poll arrives while that feedback is missing, it
 retires the pending request. If a full broadcast confirms the same fault
-before the poll, the Stop keeps its original deadline.
+before the poll, the Stop keeps its original deadline. The main processor records
+the RTC tick when the request is made so that queueing cannot move it across
+the fault. A Stop on the same RTC tick as the fault is discarded. Near expiry,
+the main processor compares elapsed time on both clocks and retires a movement
+if the next lease would exceed its remaining budget. The lamp retains its
+independent deadline.
 
 Intermediate percentage targets
 (via the Web UI drag gesture or Matter 1.5 `ClosureDimension` on EP 3) drive
 closed-loop against fresh `position_200` broadcasts and issue a single `0x0140`
 Stop with a small velocity-bounded braking lead without automatic reversal. The
-low-level owner retains the start window for a direction already sent. A confirmed
-end of travel retires a waiting Stop. Inhibition retires queued and unread
-intents before the owner acknowledges drain. OTA uses neutral replies through
+low-level owner retains the start window for a direction already sent. If the
+main processor misses broadcasts that could have contained a new drive fault,
+it cancels the intermediate target. Continuing then requires a new request.
+A confirmed end of travel retires a waiting Stop. Inhibition retires queued
+and unread intents before the owner acknowledges drain. OTA uses neutral replies through
 probation.
 
 HomeKit writes only open or closed targets. An opposite HomeKit write during
