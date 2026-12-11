@@ -119,7 +119,11 @@ inline bool consume(Control const& control, State& report, Core& responder, uint
             (light && (intent.command < 4 || intent.command > 5)) ||
             intent.expires_ticks <= ticks || intent.expires_ticks - ticks > maximum_ticks)
             return;
-        const uint64_t expires = now + fixed_ticks_to_us(intent.expires_ticks - ticks, ratio);
+        // Over a two-second motion window the rounded Q20 rate can add less than
+        // one microsecond. Remove that uncertainty before comparing the inferred
+        // admission time to the last stop or fault. Every admitted tick lasts >= 5 us.
+        const uint64_t expires =
+            now + fixed_ticks_to_us(intent.expires_ticks - ticks, ratio) - (light ? 0U : 1U);
         (void)responder.submit(static_cast<DoorCommand>(intent.command), now, expires);
     };
     if (control.intents[1].generation != report.consumed[1]) {

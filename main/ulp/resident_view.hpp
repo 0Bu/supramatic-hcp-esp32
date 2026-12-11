@@ -4,6 +4,8 @@
 #include "owner.hpp"
 #include <cstring>
 namespace supramatic::ulp {
+// Signed resident capability 3 accounts for Q20 rounding when reconstructing motion expiry.
+inline constexpr uint32_t tick_ordered_motion = 3;
 // HP-only view. A retained responder is an opaque LP object, never an instance
 // of the HP application's current C++ responder class. Offsets are signed.
 struct ResidentLayout {
@@ -129,18 +131,20 @@ public:
     };
     bool stage_motion(Control& control, DoorCommand command, uint64_t admission_ticks,
                       uint64_t window_us, uint64_t hp_expires, uint32_t hz,
-                      ClockSample sampled = {}) {
+                      ClockSample sampled = {}, uint32_t target_intents = 2) {
         if (command_ == DoorCommand::Stop && command != DoorCommand::Stop) return false;
         if (!admission_ticks || !window_us || hp_expires < window_us ||
             window_us > GarageCommands::lifetime_us)
             return false;
         // The slow RTC can drift relative to esp_timer after calibration. Preserve the
         // sampled origin in its own clock instead of reconstructing it when the owner runs.
-        // Round down in both conversions so the LP cannot order an equal-tick request
-        // after a fault. Shortened planner windows keep their original upper bound.
-        const uint64_t rtc_ticks = window_us * hz / 1'000'000;
-        const uint64_t lp_ticks  = (window_us << 20) / tick_ratio(hz);
-        const uint64_t ticks     = rtc_ticks < lp_ticks ? rtc_ticks : lp_ticks;
+        // Older residents have no sub-tick correction. Keep their conservative
+        // upper bound even when it shortens the request by one complete RTC tick.
+        uint64_t ticks = window_us * hz / 1'000'000;
+        if (target_intents < tick_ordered_motion) {
+            const uint64_t lp_ticks = (window_us << 20) / tick_ratio(hz);
+            if (lp_ticks < ticks) ticks = lp_ticks;
+        }
         if (!ticks) return false;
         // The LP may still hold the previous command even after acknowledging its slot.
         // Withdraw it before handing its deadline guard to a different motion.

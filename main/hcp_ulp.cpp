@@ -36,11 +36,11 @@ extern const uint8_t resident_binary_end[] asm("_binary_ulp_resident_bin_end");
 #endif
 extern "C" const supramatic::ulp::Contract hcp_ulp_contract = HCP_ULP_CONTRACT;
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
-extern "C" const uint32_t                  hcp_ulp_target_intents = HCP_ULP_RESIDENT_TARGET_INTENTS;
-extern "C" const uint32_t                  hcp_ulp_candidate_target_intents = 2;
+extern "C" const uint32_t hcp_ulp_target_intents           = HCP_ULP_RESIDENT_TARGET_INTENTS;
+extern "C" const uint32_t hcp_ulp_candidate_target_intents = supramatic::ulp::tick_ordered_motion;
 extern "C" const supramatic::ulp::Contract hcp_ulp_candidate_contract = HCP_ULP_CANDIDATE_CONTRACT;
 #else
-extern "C" const uint32_t hcp_ulp_target_intents = 2;
+extern "C" const uint32_t hcp_ulp_target_intents = supramatic::ulp::tick_ordered_motion;
 #endif
 extern "C" {
 struct RuntimeRetention {
@@ -167,7 +167,13 @@ const ResidentImage& resident_image(unsigned index) {
 }
 const Contract& active_contract() { return resident_image(active_index.load()).contract; }
 unsigned        active_resident() { return active_index.load(); }
-bool motion_kernel_ready() { return active_resident() == 1 || hcp_ulp_target_intents >= 2; }
+uint32_t        active_target_intents() {
+#ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
+    if (active_resident() == 1) return hcp_ulp_candidate_target_intents;
+#endif
+    return hcp_ulp_target_intents;
+}
+bool motion_kernel_ready() { return active_target_intents() >= 2; }
 void bind_resident(unsigned index, uint32_t cookie) {
     ulp_owner          = {};
     ulp_owner.magic    = 0x554f5731;
@@ -516,7 +522,8 @@ bool UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires,
     const uint64_t life  = light ? GarageCommands::light_lifetime_us : GarageCommands::lifetime_us;
     if (!expires) expires = now + life;
     if (expires <= now || expires - now > life) return false;
-    if (!ulp::motion_kernel_ready()) return false;
+    const uint32_t target_intents = ulp::active_target_intents();
+    if (target_intents < 2) return false;
     // Sample the RTC first, then the HP clock. Time spent since the worker polled the bus,
     // including preemption, must not extend an existing intent past its absolute deadline.
     const uint64_t ticks      = rtc_time_get();
@@ -532,7 +539,7 @@ bool UlpHcpBus::submit(DoorCommand command, uint64_t now, uint64_t expires,
         if (admission_ticks > ticks ||
             !publisher_.stage_motion(control_, command, admission_ticks,
                                      position_window_us ? position_window_us : life, expires, hz_,
-                                     clock))
+                                     clock, target_intents))
             return false;
     }
     next_control_us_ = 0;

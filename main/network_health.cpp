@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Nonblocking owner adaptation of the Daikin/Tesla LAN watchdog; see docs/REUSE.md.
 #include "network_health.hpp"
+#include "station_ipv6.hpp"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_heap_caps.h"
@@ -134,23 +135,15 @@ Recovery poll(uint64_t now, const Control& control) {
         link_watch             = {};
         next_probe             = now + 30000;
     }
-    bool has_global_ip6 = false;
-#if CONFIG_LWIP_IPV6
-    if (state.associated && !state.lease) {
-        esp_ip6_addr_t ip6{};
-        if (esp_netif_get_ip6_global(netif, &ip6) == ESP_OK &&
-            (ip6.addr[0] | ip6.addr[1] | ip6.addr[2] | ip6.addr[3]) != 0)
-            has_global_ip6 = true;
-    }
-#endif
+    const bool ip_ready =
+        state.lease || (state.associated && has_preferred_ipv6(netif, LinkLocal::Exclude));
     esp_netif_dhcp_status_t dhcp{};
     const bool dhcp_known = netif && esp_netif_dhcpc_get_status(netif, &dhcp) == ESP_OK;
     // A routable IPv6 address (SLAAC/ULA) satisfies station IP connectivity on IPv6-only networks
     // without breaking DHCPv4 recovery on IPv4-only routers where CHIP only creates link-local.
-    const auto recovery =
-        lease_watch.observe(now, state.associated, state.lease || has_global_ip6,
-                            !dhcp_known || dhcp == ESP_NETIF_DHCP_STARTED, control.attempting,
-                            control.association, control.blocked);
+    const auto recovery = lease_watch.observe(
+        now, state.associated, ip_ready, !dhcp_known || dhcp == ESP_NETIF_DHCP_STARTED,
+        control.attempting, control.association, control.blocked);
     if (recovery.action != Action::None) return recovery;
     if (control.blocked || !control.allow_probe || !state.lease) return {};
     if (ping) {

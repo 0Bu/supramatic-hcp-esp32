@@ -10,6 +10,11 @@
 3. Scan the native HomeKit QR to add the Apple Home door fallback. The code
    remains available while unpaired. Matter stays commissioned.
 
+Matter can save Wi-Fi credentials with IPv4 or a preferred global, unique-local
+or link-local IPv6 address. On an IPv6-only LAN, a preferred global or
+unique-local address keeps DHCPv4 recovery from disconnecting the station.
+Link-local alone still permits recovery after a DHCPv4 timeout.
+
 Open `http://supramatic-hcp-esp32.local/` or the station IP. Settings manages
 HomeKit pairing, code rotation, Matter pairing or unpairing, and Syslog. After
 the last Matter fabric is removed, Settings can reopen Matter setup with saved

@@ -2,6 +2,10 @@
 
 Build a bridge from the signed bundle containing the active resident. It keeps
 that resident during app probation and carries the replacement candidate.
+The 0.7.91 resident adds motion capability 3 for single-tick Stop ordering.
+When upgrading a device running the 0.7.90 resident, that behavior becomes
+available after the new resident is activated. The bridge uses the timing
+rules of the active resident at each stage.
 
 ```sh
 scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp \
