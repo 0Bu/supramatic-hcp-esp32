@@ -222,13 +222,22 @@ class RenovateMaintenanceScope(unittest.TestCase):
             with self.subTest(version=version):
                 self.run_gate(path, self.bump_node_version(version))
 
+    def current_playwright_version(self):
+        match = re.search(
+            r"playwright@([0-9]+\.[0-9]+\.[0-9]+)",
+            (ROOT / "scripts/test-home-browser.sh").read_text(),
+        )
+        self.assertIsNotNone(match)
+        return match[1]
+
+    def next_playwright_versions(self):
+        current = self.current_playwright_version()
+        major, minor, _patch = (int(part) for part in current.split("."))
+        return current, f"{major}.{minor + 1}.0", f"{major + 1}.0.0"
+
     def test_playwright_aligned_and_digest_only_bumps_are_allowed(self):
         path = b"scripts/test-home-browser.sh"
-        current_version = re.search(
-            r'playwright@([0-9]+\.[0-9]+\.[0-9]+)',
-            (ROOT / path.decode()).read_text(),
-        )[1]
-        for version in (current_version, "1.66.0", "2.0.0"):
+        for version in self.next_playwright_versions():
             with self.subTest(version=version):
                 self.run_gate(path, self.bump_playwright(version))
 
@@ -263,9 +272,10 @@ class RenovateMaintenanceScope(unittest.TestCase):
         self.run_gate(renovate_path, executable, "preserve the file mode")
 
         browser_path = b"scripts/test-home-browser.sh"
+        _, next_minor, _ = self.next_playwright_versions()
 
         def drop_executable(repo, workflow):
-            self.bump_playwright("1.66.0")(repo, workflow)
+            self.bump_playwright(next_minor)(repo, workflow)
             workflow.chmod(0o644)
 
         self.run_gate(browser_path, drop_executable, "preserve the file mode")
@@ -274,7 +284,7 @@ class RenovateMaintenanceScope(unittest.TestCase):
             text = workflow.read_text()
             text = re.sub(
                 r"(mcr\.microsoft\.com/playwright:v)[0-9]+\.[0-9]+\.[0-9]+(-noble@sha256:)[0-9a-f]{64}",
-                r"\g<1>1.66.0\g<2>" + "1" * 64,
+                r"\g<1>" + next_minor + r"\g<2>" + "1" * 64,
                 text,
             )
             workflow.write_text(text)
@@ -282,7 +292,7 @@ class RenovateMaintenanceScope(unittest.TestCase):
         self.run_gate(browser_path, mismatched_playwright, "versions aligned")
 
         def alter_docker_flags(repo, workflow):
-            self.bump_playwright("1.66.0")(repo, workflow)
+            self.bump_playwright(next_minor)(repo, workflow)
             workflow.write_text(workflow.read_text().replace("--network none ", ""))
 
         self.run_gate(browser_path, alter_docker_flags, "allowed dependency pins")
