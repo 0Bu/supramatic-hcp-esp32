@@ -986,6 +986,68 @@ void position_zero_coast_settles() {
     assert(a.kind == DoorTarget::Kind::Settled && !p.status().pending &&
            p.reason() == DoorTarget::Reason::None);
 }
+
+void closing_transient_endstop() {
+    // Reversal while closing sees 0x4260 (decoded as Closing) before 0x4060 (Closed):
+    // must keep WaitRest without cancelling on Feedback or starting Settle early.
+    {
+        DoorTarget plan;
+        auto       s = pos_snapshot(DoorState::Closing, 2, base);
+        plan.request(true, false, base, base + GarageCommands::lifetime_us, 1, 7);
+        auto a = plan.poll(s, base, 7, true);
+        assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::Stop);
+        const auto stop_t = base + 20'000;
+        plan.pulse(0x0140, stop_t);
+        assert(plan.phase() == DoorTarget::Phase::WaitRest);
+
+        s = pos_snapshot(decode_door_state(0x4260), 0, stop_t + 100'000);
+        assert(s.state == DoorState::Closing);
+        a = plan.poll(s, stop_t + 100'000, 7, true);
+        assert(a.kind == DoorTarget::Kind::None && plan.phase() == DoorTarget::Phase::WaitRest);
+
+        const auto rest_t = stop_t + 300'000;
+        s                 = pos_snapshot(decode_door_state(0x4060), 0, rest_t);
+        assert(s.state == DoorState::Closed);
+        a = plan.poll(s, rest_t, 7, true);
+        assert(a.kind == DoorTarget::Kind::None && plan.phase() == DoorTarget::Phase::Settle);
+        // Settle timer runs from rest_t (0x4060), not stop_t + 100 ms (0x4260).
+        assert(plan.poll(s, rest_t + DoorTarget::settle_us - 1, 7, true).kind ==
+               DoorTarget::Kind::None);
+        a = plan.poll(s, rest_t + DoorTarget::settle_us, 7, true);
+        assert(a.kind == DoorTarget::Kind::Send && a.command == DoorCommand::OpenTarget);
+    }
+
+    // Closing plan + DoorReceipt keep tracking smoothly through 0x4260 until 0x4060 settles.
+    {
+        DoorTarget  plan;
+        DoorReceipt receipt;
+        auto        s = pos_snapshot(DoorState::Open, 200, base);
+        receipt.begin(2, DoorCommand::Close, base, base + GarageCommands::lifetime_us, 1);
+        plan.request(false, false, base, base + GarageCommands::lifetime_us, 2, 7);
+        assert(plan.poll(s, base + 300'000, 7, true).command == DoorCommand::CloseTarget);
+        receipt.stage(true);
+        plan.pulse(0x0120, base + 310'000);
+
+        GarageObservation obs{pos_snapshot(decode_door_state(0x0260), 100, base + 1'000'000), true};
+        obs.garage.raw_feedback_valid = true;
+        obs.garage.last_broadcast_us  = obs.garage.last_state_us;
+        assert(plan.poll(obs.garage, base + 1'000'000, 7, true).kind == DoorTarget::Kind::Settled);
+        receipt.observe(obs, base + 1'000'000, 2);
+        assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+
+        obs.garage = pos_snapshot(decode_door_state(0x4260), 0, base + 20'000'000);
+        obs.garage.raw_feedback_valid = true;
+        obs.garage.last_broadcast_us  = obs.garage.last_state_us;
+        receipt.observe(obs, base + 20'000'000, 3);
+        assert(receipt.status().state == DoorReceiptState::DirectionObserved);
+
+        obs.garage = pos_snapshot(decode_door_state(0x4060), 0, base + 20'200'000);
+        obs.garage.raw_feedback_valid = true;
+        obs.garage.last_broadcast_us  = obs.garage.last_state_us;
+        receipt.observe(obs, base + 20'200'000, 4);
+        assert(receipt.status().state == DoorReceiptState::TargetObserved);
+    }
+}
 } // namespace
 int main() {
     command_receipt();
@@ -1004,6 +1066,7 @@ int main() {
     position_fault_history();
     position_fsm_edge_cases();
     position_zero_coast_settles();
+    closing_transient_endstop();
     std::puts("Door target: confirmed stop, latest goal, fixed settling, bounded expiry, no retry "
               "and fault barriers passed");
 }

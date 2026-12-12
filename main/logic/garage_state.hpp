@@ -126,6 +126,18 @@ inline bool position_fresh(const GarageSnapshot& snapshot, uint64_t now_us,
                              maximum_age_us);
 }
 
+// Decode hardware-observed transient wire states that an already-deployed ULP resident still
+// reports as DoorState::Unknown. Kept separate from SUPRAMATIC_ULP_CORE's decode_door_state()
+// so ordinary LAN OTA needs no kernel handoff while UART/host builds and HP resident-view
+// normalization share one implementation.
+inline DoorState decode_transient_door_state(uint16_t value) noexcept {
+    // SupraMatic E4 can broadcast 0x42xx (e.g. 0x4260 = Closed bit 0x40 | Closing bit 0x02,
+    // with motor drive still active in reg5) for ~1-3 frames while braking into the closed
+    // end-stop before settling to 0x40xx. Keep it as Closing until motor rest so reverse,
+    // settle, and OTA motion guards remain active without dropping state_valid.
+    return static_cast<uint8_t>(value >> 8U) == 0x42 ? DoorState::Closing : DoorState::Unknown;
+}
+
 inline DoorState decode_door_state(uint16_t value) noexcept {
     switch (static_cast<uint8_t>(value >> 8U)) {
     case 0x00:
@@ -147,7 +159,13 @@ inline DoorState decode_door_state(uint16_t value) noexcept {
     case 0x80:
         return DoorState::HalfOpen;
     default:
+#ifndef SUPRAMATIC_ULP_CORE
+        return decode_transient_door_state(value);
+#else
+        // Keep the resident ULP kernel binary unchanged so ordinary LAN OTA needs no kernel
+        // handoff; HP normalizes retained snapshots via ulp::normalize_resident_state().
         return DoorState::Unknown;
+#endif
     }
 }
 

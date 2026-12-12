@@ -379,9 +379,23 @@ void test_observations_and_freshness() {
         {0x0100, DoorState::Opening},      {0x0200, DoorState::Closing},
         {0x0500, DoorState::MovingToHalf}, {0x0900, DoorState::MovingToVent},
         {0x0A00, DoorState::Vent},         {0x2000, DoorState::Open},
-        {0x4000, DoorState::Closed},       {0x8000, DoorState::HalfOpen},
+        {0x4000, DoorState::Closed},       {0x4200, DoorState::Closing},
+        {0x4220, DoorState::Closing},      {0x4260, DoorState::Closing},
+        {0x8000, DoorState::HalfOpen},     {0x2160, DoorState::Unknown},
+        {0x4160, DoorState::Unknown},      {0x4360, DoorState::Unknown},
         {0xFF00, DoorState::Unknown}};
     for (const auto& value : cases) CHECK(decode_door_state(value.raw) == value.expected);
+    {
+        Responder transient_responder;
+        size = broadcast(frame, 9, 0x0000, 0x4260, 0x0014);
+        CHECK(transient_responder.process(frame.data(), size, output.data(), output.size(), 1000) ==
+              0);
+        CHECK(transient_responder.snapshot().state == DoorState::Closing);
+        CHECK(transient_responder.snapshot().state_valid);
+        CHECK(transient_responder.snapshot().raw_state == 0x4260);
+        CHECK(transient_responder.snapshot().position_200 == 0);
+        CHECK(state_fresh(transient_responder.snapshot(), 1000, 0));
+    }
     size = broadcast(frame, 3, 200, 0x2000);
     CHECK(responder.process(frame.data(), size, output.data(), output.size(), 13000) == 0);
     CHECK(responder.snapshot().state == DoorState::Open &&
