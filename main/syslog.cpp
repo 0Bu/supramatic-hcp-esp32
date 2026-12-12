@@ -42,7 +42,15 @@ void write_desired(const Config& config, bool error) {
     desired_error.store(error);
     desired_generation.fetch_add(1, std::memory_order_release);
 }
-uint32_t applied_generation{};
+uint32_t applied_generation{}, published_generation{};
+void     reset_destination(Snapshot& state, const Desired& next) {
+    state.config        = next.config;
+    state.storage_error = next.storage_error;
+    state.error         = 0;
+    state.state         = next.storage_error      ? "config_error"
+                              : next.config.server[0] ? "waiting_wifi"
+                                                      : "disabled";
+}
 // Configuration publication never performs socket work while holding this lock.
 
 std::atomic_flag         publication = ATOMIC_FLAG_INIT;
@@ -58,14 +66,9 @@ void                     publish() {
         publish_dirty = true;
         return;
     }
-    published = current;
-    Desired wanted;
-    if (read_desired(wanted)) {
-        published.config        = wanted.config;
-        published.storage_error = wanted.storage_error;
-        if (wanted.storage_error) published.state = "config_error";
-    }
-    publish_dirty = false;
+    published            = current;
+    published_generation = applied_generation;
+    publish_dirty        = false;
     publication.clear(std::memory_order_release);
 }
 void close_socket() {
@@ -77,9 +80,7 @@ bool apply_desired() {
     if (!read_desired(next)) return false;
     if (next.generation != applied_generation) {
         close_socket();
-        current.config        = next.config;
-        current.storage_error = next.storage_error;
-        current.error         = 0;
+        reset_destination(current, next);
         next_sequence = next_send = 0;
         hcp_trace                 = {};
         next_diagnostic_health    = 0;
@@ -93,11 +94,9 @@ bool snapshot(Snapshot& output) {
     if (publication.test_and_set(std::memory_order_acquire)) return false;
     output = published;
     Desired wanted;
-    if (read_desired(wanted)) {
-        output.config        = wanted.config;
-        output.storage_error = wanted.storage_error;
-        if (wanted.storage_error) output.state = "config_error";
-    }
+    // Never attribute the previous socket's delivery state to a newly saved target.
+    if (read_desired(wanted) && wanted.generation != published_generation)
+        reset_destination(output, wanted);
     publication.clear(std::memory_order_release);
     return true;
 }
@@ -108,9 +107,8 @@ void initialize() {
     // Startup precedes any IO-task access to this configuration.
     write_desired(config, failed);
     diagnostic_enabled.store(config.server[0] && !failed, std::memory_order_release);
-    published.config        = config;
-    published.storage_error = failed;
-    published.state = failed ? "config_error" : config.server[0] ? "waiting_wifi" : "disabled";
+    published_generation = desired_generation.load();
+    reset_destination(published, {config, failed, published_generation});
     diagnostic_configuration_loaded.store(true, std::memory_order_release);
 }
 bool configure(const Config& config) {

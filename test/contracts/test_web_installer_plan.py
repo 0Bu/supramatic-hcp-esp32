@@ -36,6 +36,7 @@ class WebInstallerPlanTests(unittest.TestCase):
         self.document = {
             "name": "supramatic-hcp-esp32",
             "version": "1.2.3",
+            "board": "atoms3_lite_a131",
             "provenance": {"app_sha256": self.digest(self.root / APP_NAME)},
             "new_install_prompt_erase": True,
             "builds": [{"chipFamily": "ESP32-S3", "parts": [
@@ -77,6 +78,14 @@ class WebInstallerPlanTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_requires_supported_board_even_with_matching_index(self) -> None:
+        del self.document["board"]
+        self.write_metadata()
+        self.assert_rejected("must target atoms3_lite_a131")
+        self.document["board"] = "other"
+        self.write_metadata()
+        self.assert_rejected("must target atoms3_lite_a131")
 
     def test_accepts_complete_canonical_plan_bound_to_application_hash(self) -> None:
         result = self.run_checker()

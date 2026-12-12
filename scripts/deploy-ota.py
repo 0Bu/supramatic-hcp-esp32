@@ -140,9 +140,12 @@ class Device:
                 not isinstance(content[0].get('text'), str)):
             raise DeploymentError(f'/mcp ({tool_name}): invalid diagnostics tool content')
         try:
-            return json.loads(content[0]['text'])
+            data = json.loads(content[0]['text'])
         except json.JSONDecodeError as exc:
             raise DeploymentError(f'/mcp ({tool_name}): invalid diagnostics JSON payload') from exc
+        if not isinstance(data, dict):
+            raise DeploymentError(f'/mcp ({tool_name}): expected a diagnostics object')
+        return data
 
     def diagnostics(self):
         return self.mcp_call('get_diagnostics')
@@ -388,9 +391,12 @@ def _print_ota_log_tail(device):
         diag = device.diagnostics()
     except (DeploymentError, OSError, ValueError, KeyError, http.client.HTTPException):
         return
-    entries = (diag.get('log') or {}).get('entries') or []
-    relevant = [e.get('text', '') for e in entries
-                if any(tag in e.get('text', '') for tag in ('OTA', 'memory_refused', 'heap'))]
+    log = diag.get('log')
+    if not isinstance(log, dict) or not isinstance(log.get('entries'), list):
+        return
+    relevant = [e['text'] for e in log['entries']
+                if isinstance(e, dict) and isinstance(e.get('text'), str)
+                and any(tag in e['text'] for tag in ('OTA', 'memory_refused', 'heap'))]
     for line in relevant[-8:]:
         print(f'  [device log] {line}', flush=True)
 
@@ -416,19 +422,18 @@ def run_roundtrip(device, candidate_bundle, baseline_bundle, source):
         hcp = diag_new.get('hcp') or {}
         ulp = ((hcp.get('transport') or {}).get('ulp') or {})
         ulp_intact = (
-            not (source.get('hcp') or {}).get('connected') and
+            (source.get('hcp') or {}).get('connected') is False and
+            door_new.get('connected') is False and
             ulp.get('verified_at_boot') is True and
-            bool(ulp.get('cookie')) and
-            ulp.get('entries') == 1 and
-            not ulp.get('pin_faults') and
-            not ulp.get('stack_faults') and
-            not ulp.get('rx_timing_errors') and
-            not ulp.get('tx_timing_errors')
+            type(ulp.get('cookie')) is int and ulp['cookie'] > 0 and
+            type(ulp.get('entries')) is int and ulp['entries'] == 1 and
+            all(type(ulp.get(key)) is int and ulp[key] == 0 for key in
+                ('pin_faults', 'stack_faults', 'rx_timing_errors', 'tx_timing_errors'))
         )
-        if not (door_new.get('connected') or hcp.get('responder_ready') or ulp_intact):
+        if door_new.get('connected') is not True and not ulp_intact:
             raise DeploymentError('Candidate HCP bus is not healthy')
         crash = diag_new.get('crash') or {}
-        if crash.get('build_match') == 'running':
+        if crash.get('build_match') in ('matching', 'running'):
             raise DeploymentError(f'Candidate recorded crash dump: {crash.get("status")}')
         heap = diag_new.get('heap') or {}
         print(f'  Candidate {candidate_ver} on {status_new["slot"]}: '
@@ -442,15 +447,24 @@ def run_roundtrip(device, candidate_bundle, baseline_bundle, source):
         probe_report = stable_check(device, stream_probe=True, timeout=60)
         print(f'  /ota/stable/check (stream probe): state={probe_report.get("state")} '
               f'reason={probe_report.get("reason")}', flush=True)
-    except (DeploymentError, OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+    except (DeploymentError, OSError, ValueError, KeyError, TypeError, AttributeError,
+            http.client.HTTPException) as exc:
         candidate_error = exc
         print(f'Candidate check failed on {candidate_ver}: {exc}', file=sys.stderr, flush=True)
         _print_ota_log_tail(device)
 
     print(f'Round-trip step 4/4: restoring baseline {baseline_ver} via previous-slot rollback', flush=True)
     candidate_status = device.get('/ota/status')
-    candidate_diag = device.diagnostics()
-    deploy(device, baseline_bundle, {**candidate_diag, 'slot': candidate_status['slot']},
+    # A broken candidate MCP endpoint must not prevent a verified rollback.
+    identity = candidate_status
+    if not identity.get('version') or not identity.get('elf_sha256'):
+        identity = device.diagnostics()
+    if (identity.get('version') != candidate_ver or
+            identity.get('elf_sha256') != candidate_bundle.manifest['elf_sha256'] or
+            candidate_status.get('slot') not in ('ota_0', 'ota_1') or
+            candidate_status['slot'] == source['slot']):
+        raise DeploymentError('Cannot verify the running candidate before rollback')
+    deploy(device, baseline_bundle, {**identity, 'slot': candidate_status['slot']},
            rollback_previous_slot=True)
     diag_back = device.diagnostics()
     status_back = device.get('/ota/status')

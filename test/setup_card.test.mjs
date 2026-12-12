@@ -159,6 +159,24 @@ test('last fabric removal sets matter closed while preserving saved WiFi and Hom
   assert.equal(elements.get('setup-matter-status').textContent, 'Closed');
 });
 
+test('removing the last fabric reopens the Matter step even with HomeKit connected', () => {
+  for (const pairing of [{ confirmed: 1 }, { restored: 1 }]) {
+    const { card, elements } = mountCard();
+    const device = { ...ready, matter: 'active', paired: 1, ...pairing };
+    card.line(stateLine(device));
+    assert.equal(elements.get('setup-stage').textContent, 'Complete');
+    for (const line of ['MATTER_EVENT last_fabric_removed; native_homekit_preserved',
+      stateLine({ ...device, matter: 'closed' })]) {
+      card.line(line);
+      assert.equal(elements.get('setup-stage').textContent, '1/3');
+      assert.equal(elements.get('setup-title').textContent, 'Setup Matter');
+      assert.equal(elements.get('setup-homekit-status').textContent, 'HomeKit connected');
+    }
+    card.line(stateLine(device));
+    assert.equal(elements.get('setup-stage').textContent, 'Complete');
+  }
+});
+
 test('clean flash boots to commissioning and active matter transitions cleanly to homekit', () => {
   // Clean flash initial state: matter=commissioning, wifi=0, saved=0
   let state = updateSetup(emptySetup(), stateLine({ matter: 'commissioning', wifi: 0, saved: 0 }));

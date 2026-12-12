@@ -81,44 +81,47 @@ int main() {
            snapshot().state == std::string("config_error"));
     storage_failure = false;
     syslog::initialize();
-    diagnostics::ram_log.append("I (1) startup: boot", 1);
     syslog::poll(true, 0);
     assert(opens == 0 && snapshot().state == std::string("disabled") && saves == 0);
     assert(syslog::configure(target) && saves == 1);
     assert(syslog::configured());
     assert(syslog::configure(target) && saves == 1); // no extra NVS wear
+    assert(snapshot().state == std::string("waiting_wifi"));
+    syslog::poll(true, 0);
+    assert(snapshot().state == std::string("ready") && opens == 0);
+    diagnostics::ram_log.append("I (1) startup: boot", 1);
     syslog::poll(false, 1);
     assert(syslog::configured()); // Capture follows configuration, not UDP availability.
     assert(opens == 0 && snapshot().state == std::string("waiting_wifi"));
-    syslog::poll(true, 2);
+    syslog::poll(true, 100);
     assert(opens == 1 && sends == 1 &&
            packets.back() == "<14>1 - supramatic-hcp-esp32 - - - - I (1) startup: boot");
     diagnostics::ram_log.append("E (2) homekit: failure\n", 2);
-    syslog::poll(true, 3);
+    syslog::poll(true, 101);
     assert(sends == 1); // bounded burst rate
-    syslog::poll(true, 102);
+    syslog::poll(true, 200);
     assert(opens == 1 && sends == 2 && packets.back().find("<11>1 ") == 0);
     diagnostics::ram_log.append("password=secret-value", 3);
-    syslog::poll(true, 202);
+    syslog::poll(true, 300);
     assert(packets.back().find("[redacted]") != std::string::npos);
     assert(packets.back().find("secret-value") == std::string::npos);
     for (unsigned i = 0; i < 40; ++i) diagnostics::ram_log.append("bounded burst", i);
-    syslog::poll(true, 302);
+    syslog::poll(true, 400);
     assert(snapshot().dropped == 8 && snapshot().sent == 4);
     send_failure = true;
-    syslog::poll(true, 402);
+    syslog::poll(true, 500);
     assert(snapshot().dropped == 9 && snapshot().error == ENOBUFS && closes == 1);
     const auto calls = sends;
-    for (unsigned i = 0; i < 100; ++i) syslog::poll(true, 403 + i);
+    for (unsigned i = 0; i < 100; ++i) syslog::poll(true, 501 + i);
     assert(sends == calls && opens == 1); // no per-line failure/reconnect storm
     open_failure = true;
-    syslog::poll(true, 5402);
+    syslog::poll(true, 5500);
     assert(opens == 2 && snapshot().error == ENOMEM && snapshot().dropped == 10);
     send_failure = open_failure = false;
-    syslog::poll(true, 10402);
+    syslog::poll(true, 10500);
     assert(opens == 3 && snapshot().error == 0 && snapshot().sent == 5);
-    syslog::poll(false, 10403);
-    syslog::poll(false, 10404);
+    syslog::poll(false, 10501);
+    syslog::poll(false, 10502);
     assert(closes == 2);
     storage_failure = true;
     auto next       = target;
@@ -143,6 +146,7 @@ int main() {
     syslog::Config disabled;
     assert(syslog::parse_config("", "", disabled) && syslog::configure(disabled));
     diagnostics::LogWindow before, after;
+    assert(snapshot().state == std::string("disabled"));
     assert(diagnostics::ram_log.window(before));
     GarageObservation observation{};
     observation.transport.ulp.cookie       = 7;
