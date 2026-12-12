@@ -287,6 +287,22 @@ inline uint64_t hp_mapped_time(uint64_t value, uint64_t lp_now, uint64_t hp_now,
     return hp_now - (lp_now - value);
 }
 
+// Recover hardware-observed transient wire states (for example 0x4260 while braking into the
+// closed end-stop) when an already-deployed ULP resident still reports DoorState::Unknown.
+// Only promotes snapshots whose current broadcast carried register 2 and failed solely on that
+// state, keeping transport loss, short broadcasts, stale state, and unknown codes fail-closed.
+inline void normalize_resident_state(GarageSnapshot& s) noexcept {
+    if (!s.bus_seen || s.state_valid || !s.raw_feedback_valid || s.raw_register_count <= 2 ||
+        s.raw_state != s.raw_registers[2])
+        return;
+    const DoorState decoded = decode_transient_door_state(s.raw_state);
+    if (decoded == DoorState::Unknown) return;
+    s.state         = decoded;
+    s.state_valid   = true;
+    s.last_state_us = s.last_broadcast_us;
+    if (s.last_broadcast_us > s.last_feedback_us) s.last_feedback_us = s.last_broadcast_us;
+}
+
 // Physical factory reset and recovery reboots must confirm ULP intent retirement without
 // deadlocking when the ULP already faulted (timing/pin/stack faults latch inhibited=1) or
 // stopped reporting past its control lease. Live-bus OTA requires healthy drained(), while

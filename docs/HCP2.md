@@ -22,7 +22,9 @@ arrived during the gap. A new request can then be admitted.
 
 The HP planner combines rapid absolute targets. Reversal waits for Stop,
 fresh rest feedback and a one-second pause, and any observed end of travel
-starts the same one-second pause before a new direction pulse.
+starts the same one-second pause before a new direction pulse. Transient
+end-of-close broadcasts carrying `0x42xx` (`Closed | Closing` while braking into
+the closed end-stop) remain `Closing` until the drive settles to `0x40xx`.
 
 A newly reported drive fault cancels earlier motion requests. During a fault
 return, an explicit Stop requested after the fault can use the next eligible

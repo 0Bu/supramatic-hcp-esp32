@@ -415,6 +415,14 @@ int main() {
                feedback[0].find("raw_state=na pos=255") != std::string::npos);
         broadcast(9);
         assert(drop().empty()); // Recovery re-arms the tracker.
+        for (const uint16_t closing_seq : {uint16_t{0x0260}, uint16_t{0x4260}, uint16_t{0x4060}}) {
+            broadcast(9, closing_seq);
+            assert(drop().empty());
+            assert(std::none_of(feedback.begin(), feedback.end(), [](const std::string& line) {
+                return line.find("HCP_FEEDBACK_DROP") != std::string::npos ||
+                       line.find("HCP_FEEDBACK_ANOMALY") != std::string::npos;
+            }));
+        }
         broadcast(9, 0x7760);
         assert(drop().find("reg1=0001 reg2=7760 count=9 valid=0111") != std::string::npos);
         broadcast(9, 0x7761);

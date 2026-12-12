@@ -1016,6 +1016,111 @@ int main() {
         }
         assert(saw_raw_skew > 0);
     }
+    // 4. Deployed ULP resident keeps 0x4260 as Unknown while HP normalize_resident_state()
+    // recovers Closing with matching broadcast timestamps and fail-closed boundaries.
+    {
+        hcp::ContinuousResponder rs;
+        const uint64_t           t1 = 1'000'000;
+        const uint64_t           t2 = 1'300'000;
+        feedback(rs, 0x0260, 0x0014, t1, 9);
+        assert(rs.snapshot().state == DoorState::Closing && rs.snapshot().state_valid);
+
+        feedback(rs, 0x4260, 0x0014, t2, 9);
+        const auto& lp = rs.snapshot();
+        assert(lp.state == DoorState::Unknown && !lp.state_valid);
+        assert(lp.raw_state == 0x4260 && lp.raw_registers[2] == 0x4260);
+        assert(lp.last_broadcast_us == t2 && lp.last_state_us == t1);
+
+        auto s = lp;
+        ulp::normalize_resident_state(s);
+        assert(s.state == DoorState::Closing && s.state_valid);
+        assert(s.last_state_us == t2 && s.last_feedback_us == t2);
+
+        const uint64_t lp_now       = t2 + 5'000;
+        const uint64_t hp_now       = 5'000'000;
+        bool           state_ok     = s.state_valid;
+        bool           broadcast_ok = s.raw_feedback_valid;
+        const uint64_t hp_state_us = ulp::hp_mapped_time(s.last_state_us, lp_now, hp_now, state_ok);
+        const uint64_t hp_bcast_us =
+            ulp::hp_mapped_time(s.last_broadcast_us, lp_now, hp_now, broadcast_ok);
+        assert(state_ok && broadcast_ok && hp_state_us == hp_bcast_us &&
+               hp_state_us == hp_now - 5'000);
+
+        bool future_ok = true;
+        assert(ulp::hp_mapped_time(lp_now + ulp::hp_report_skew_margin_us + 1, lp_now, hp_now,
+                                   future_ok) == 0 &&
+               !future_ok);
+        bool preboot_ok = true;
+        assert(ulp::hp_mapped_time(0, 2'000'000, 1'000'000, preboot_ok) == 0 && !preboot_ok);
+
+        // Fail-closed boundaries on normalize_resident_state():
+        for (const uint16_t unknown :
+             {uint16_t{0x1234}, uint16_t{0x2160}, uint16_t{0x4160}, uint16_t{0xFF00}}) {
+            hcp::ContinuousResponder u;
+            feedback(u, unknown, 0x0014, t2, 9);
+            auto snap = u.snapshot();
+            ulp::normalize_resident_state(snap);
+            assert(snap.state == DoorState::Unknown && !snap.state_valid);
+        }
+
+        // Short broadcast without register 2 stays invalid.
+        {
+            hcp::ContinuousResponder short_rx;
+            feedback(short_rx, 0x4260, 0x0014, t1, 9);
+            feedback(short_rx, 0x4260, 0x0014, t2, 2);
+            auto snap = short_rx.snapshot();
+            assert(!snap.state_valid && snap.raw_register_count == 2 && snap.raw_registers[2] == 0);
+            ulp::normalize_resident_state(snap);
+            assert(!snap.state_valid);
+        }
+
+        // Invalidated feedback (transport loss) and !bus_seen stay invalid.
+        {
+            auto snap = lp;
+            rs.invalidate_feedback();
+            auto inv = rs.snapshot();
+            ulp::normalize_resident_state(inv);
+            assert(!inv.state_valid && !inv.raw_feedback_valid);
+
+            snap.bus_seen = false;
+            ulp::normalize_resident_state(snap);
+            assert(!snap.state_valid);
+        }
+
+        // Mismatched raw_state != raw_registers[2] stays invalid.
+        {
+            auto snap      = lp;
+            snap.raw_state = 0x4060;
+            ulp::normalize_resident_state(snap);
+            assert(!snap.state_valid);
+        }
+
+        // Already-valid snapshot (0x4060) is left untouched.
+        {
+            hcp::ContinuousResponder closed;
+            feedback(closed, 0x4060, 0x0014, t1, 9);
+            auto snap = closed.snapshot();
+            ulp::normalize_resident_state(snap);
+            assert(snap.state == DoorState::Closed && snap.state_valid && snap.last_state_us == t1);
+        }
+
+        // 3-register broadcast with invalid position 0xFFFF still recovers 0x4260 state &
+        // timestamps.
+        {
+            hcp::ContinuousResponder three_reg;
+            uint8_t                  p[15] = {0, 0x10, 0x9d, 0x31, 0, 3, 6};
+            hcp::put_u16(p + 9, 0xFFFF);
+            hcp::put_u16(p + 11, 0x4260);
+            const auto n = hcp::append_crc(p, 13, sizeof(p));
+            assert(three_reg.process(p, n, nullptr, 0, t2) == 0);
+            auto snap = three_reg.snapshot();
+            assert(!snap.state_valid && !snap.position_valid);
+            ulp::normalize_resident_state(snap);
+            assert(snap.state == DoorState::Closing && snap.state_valid);
+            assert(!snap.position_valid);
+            assert(snap.last_state_us == t2 && snap.last_feedback_us == t2);
+        }
+    }
     std::puts("ULP IPC: lease expiry, epoch retirement, priority stop, one-shot pulses and LP "
               "feedback admission passed");
 }
