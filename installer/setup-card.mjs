@@ -77,9 +77,9 @@ export function setupPresentation(state) {
   const wifiConnected = Boolean(device?.wifi && device?.saved);
   const paired = Boolean(device?.paired);
   const homeDone = Boolean(paired && (device.confirmed || device.restored));
-  const complete = wifiDone && homeDone;
+  const complete = matterDone && wifiDone && homeDone;
   const commissioning = device?.matter === 'commissioning' && !state.matterFinished;
-  const stage = commissioning ? 1 : complete ? 4 : wifiDone || wifiConnected ? 3 : matterDone || device?.wifi ? 2 : 1;
+  const stage = commissioning || (matterClosed && homeDone) ? 1 : complete ? 4 : wifiDone || wifiConnected ? 3 : matterDone || device?.wifi ? 2 : 1;
   const title = ['Setup Matter', 'Setup WiFi', 'Setup HomeKit'][Math.min(stage, 3) - 1];
   return { visible: true, stage, title, complete,
     failed: state.failed, wifiDone, wifiConnected, paired, homeDone, matterDone, matterSkipped, matterClosed,

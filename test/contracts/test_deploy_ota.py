@@ -248,8 +248,8 @@ class ClientFlow(unittest.TestCase):
         token = 'b' * 32
         case = self
 
-        for probe_fails in (False, True):
-            with self.subTest(probe_fails=probe_fails):
+        for failure in (None, 'probe', 'mcp', 'crash', 'lost_contact', 'null', 'malformed'):
+            with self.subTest(failure=failure):
                 current = dict(baseline_meta)
                 guard = {}
                 stable_status = {'state': 'idle', 'reason': ''}
@@ -296,6 +296,9 @@ class ClientFlow(unittest.TestCase):
                             req = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
                             tool = req['params']['name']
                             events.append(('mcp', tool))
+                            if current == candidate_meta and failure == 'mcp':
+                                self.reply(503, {'message': 'unavailable'})
+                                return
                             data = ({
                                 **current,
                                 'board': 'atoms3_lite_a131',
@@ -306,6 +309,15 @@ class ClientFlow(unittest.TestCase):
                                 'crash': {'status': 'none', 'build_match': 'none'},
                                 'log': {'entries': [{'text': 'OTA stable=memory_refused stage=probe_stream'}]},
                             } if tool == 'get_diagnostics' else {'connected': True, 'door_state': 'closed'})
+                            if current == candidate_meta:
+                                if failure == 'null':
+                                    data = None
+                                if failure == 'malformed' and tool == 'get_diagnostics':
+                                    data.update(hcp=['invalid'], log={'entries': [None]})
+                                if failure == 'crash' and tool == 'get_diagnostics':
+                                    data['crash'] = {'status': 'valid', 'build_match': 'matching'}
+                                if failure == 'lost_contact' and tool == 'get_door_state':
+                                    data['connected'] = False
                             self.reply(200, {
                                 'jsonrpc': '2.0', 'id': req['id'],
                                 'result': {'content': [{'type': 'text', 'text': json.dumps(data)}], 'isError': False},
@@ -317,7 +329,7 @@ class ClientFlow(unittest.TestCase):
                             if probe == '1':
                                 stable_status = (
                                     {'state': 'error', 'reason': 'insufficient_memory'}
-                                    if probe_fails else
+                                    if failure == 'probe' else
                                     {'state': 'current', 'reason': 'stream_probe_ok'}
                                 )
                             else:
@@ -372,11 +384,11 @@ class ClientFlow(unittest.TestCase):
                         server.shutdown()
                         worker.join()
 
-                self.assertEqual(rc, 1 if probe_fails else 0)
+                self.assertEqual(rc, 1 if failure else 0)
                 self.assertEqual(current, baseline_meta)
                 self.assertEqual(ota_posts, [(None, candidate_bundle.payload), ('previous-slot', baseline_bundle.payload)])
-                self.assertIn(('stable_check', None), events)
-                self.assertIn(('stable_check', '1'), events)
+                for probe in (None, '1'):
+                    self.assertEqual(('stable_check', probe) in events, failure in (None, 'probe'))
                 self.assertIn(('restart', '0.7.79'), events)
                 self.assertIn(('flash', '0.7.79'), events)
 
@@ -584,14 +596,14 @@ class ClientFlow(unittest.TestCase):
                                'elf_sha256': '1' * 64, 'ulp_contract_sha256': 'a' * 64}, payload)
         candidate = ota.Bundle({'version': '0.7.80', 'board': 'atoms3_lite_a131',
                                 'elf_sha256': '2' * 64, 'ulp_contract_sha256': 'a' * 64}, payload)
-        for pin_faults in (0, 1):
+        for pin_faults in (0, 1, None):
             receiver = Mock()
             receiver.diagnostics.side_effect = [
                 {
                     'version': '0.7.80', 'elf_sha256': '2' * 64,
                     'heap': {'free_internal': 42000, 'largest_internal': 24000},
                     'hcp': {
-                        'responder_ready': False, 'bus_seen': False, 'connected': False,
+                        'responder_ready': True, 'bus_seen': False, 'connected': False,
                         'transport': {'ulp': {
                             'verified_at_boot': True, 'cookie': 7, 'entries': 1,
                             'pin_faults': pin_faults, 'stack_faults': 0,
@@ -600,7 +612,7 @@ class ClientFlow(unittest.TestCase):
                     },
                     'crash': {'status': 'none', 'build_match': 'none'},
                 },
-                *([{'log': {'entries': []}}] if pin_faults else []),
+                *([{'log': {'entries': []}}] if pin_faults != 0 else []),
                 {'version': '0.7.80', 'elf_sha256': '2' * 64},
                 {'version': '0.7.79', 'elf_sha256': '1' * 64},
             ]
@@ -620,13 +632,13 @@ class ClientFlow(unittest.TestCase):
                         {'state': 'current', 'reason': ''},
                         {'state': 'current', 'reason': 'stream_probe_ok'},
                     ]):
-                if pin_faults:
+                if pin_faults != 0:
                     with self.assertRaises(ota.DeploymentError):
                         ota.run_roundtrip(receiver, candidate, baseline, source)
                 else:
                     ota.run_roundtrip(receiver, candidate, baseline, source)
             self.assertEqual(mock_deploy.call_count, 2)
-            self.assertEqual(mock_qualify.call_count, 0 if pin_faults else 1)
+            self.assertEqual(mock_qualify.call_count, 0 if pin_faults != 0 else 1)
 
 
 if __name__ == '__main__':

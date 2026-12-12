@@ -100,6 +100,8 @@ def main() -> None:
     raw_manifest, manifest = read_document(manifest_path)
     if manifest.get("name") != "supramatic-hcp-esp32" or "artifacts" in manifest:
         fail("manifest must name supramatic-hcp-esp32 and use sibling artifacts.json")
+    if manifest.get("board") != "atoms3_lite_a131":
+        fail("manifest must target atoms3_lite_a131")
     if manifest.get("new_install_prompt_erase") is not True:
         fail("new_install_prompt_erase must be true so the user can decline a whole-chip erase")
     builds = manifest.get("builds")

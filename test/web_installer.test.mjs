@@ -116,6 +116,7 @@ function firmwareFixture(version = "1.2.3", byte = 0xa5) {
   const document = {
     name: "supramatic-hcp-esp32",
     version,
+    board: "atoms3_lite_a131",
     provenance: { app_sha256: digest(payloads.get(APP_NAME)) },
     new_install_prompt_erase: true,
     builds: [{ chipFamily: "ESP32-S3", parts: OFFICIAL_PARTS.map(({ path, offset }) => ({ path, offset })) }]
@@ -237,6 +238,8 @@ test("official offers reject invalid target, geometry and artifact bindings", as
       const parts = f.document.builds[0].parts;
       [parts[0], parts[1]] = [parts[1], parts[0]];
     }],
+    ["missing board", (f) => { delete f.document.board; }],
+    ["unsupported board", (f) => { f.document.board = "other"; }],
     ["NVS boundary", (f) => { f.index.artifacts[1].size = 0x1001; }],
     ["PHY data boundary", (f) => { f.index.artifacts[2].size = 0x2001; }],
     ["application slot boundary", (f) => { f.index.artifacts[3].size = 0x380001; }],
@@ -1646,6 +1649,31 @@ test("the live USB stream drives setup once; trimming cannot replay old QR or pr
   await controller.disconnect();
   assert.ok(resets > 0);
   assert.equal(setupPresentation(state).visible, true);
+});
+
+test("monitor startup and board warnings preserve fragmented serial records", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = lifecyclePort("A");
+  const lines = [];
+  const { controller, dom } = await attachedLifecycle(t, [a], { followLog: true, onSerialLine: line => lines.push(line) });
+  const start = controller.connect();
+  await until(() => a.signals.length === 1);
+  t.mock.timers.tick(100);
+  await until(() => a.signals.length === 2);
+  const send = async text => {
+    a.readController.enqueue(new TextEncoder().encode(text));
+    await drainNativeTasks();
+  };
+  await send("SETUP_HARDWARE board=xiao_");
+  t.mock.timers.tick(250);
+  await start;
+  await send("esp32s3_bench button=BOOT\nMATTER_EVENT commissioning_");
+  await send("complete\n");
+  assert.equal(dom.element("flash-button").disabled, true);
+  assert.equal(dom.element("clean-flash-button").disabled, true);
+  assert.equal(logLines(dom, "warning").length, 1);
+  assert.equal(lines.at(-1), "MATTER_EVENT commissioning_complete");
+  await controller.disconnect();
 });
 
 test("a board-profile mismatch is logged once per console line, only for the fixed line shape", async (t) => {

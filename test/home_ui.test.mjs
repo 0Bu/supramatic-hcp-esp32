@@ -472,6 +472,21 @@ const loadSyslogUi = (post = () => ok({ok:true})) => loadUi((path,options,fallba
   if(path==='/syslog')return options.method==='POST'?post(options):ok({...syslogStatus});
   return fallback(path);
 });
+test('Syslog waits for the current target before enabling Save',async()=>{
+  let release,reads=0;
+  const ui=loadUi((path,options,fallback)=>{
+    if(path!=='/syslog')return fallback(path);
+    if(++reads===1)return ok({...syslogStatus,port:1514});
+    return new Promise(resolve=>{release=()=>resolve(ok({...syslogStatus,port:1515}));});
+  });
+  await settle();
+  await ui.fire('settingSyslog:click');
+  assert.equal(ui.element('syslogSave').disabled,true);
+  assert.equal(ui.element('syslogTarget').value,'');
+  release();await settle();
+  assert.equal(ui.element('syslogTarget').value,'192.0.2.8:1515');
+  assert.equal(ui.element('syslogSave').disabled,false);
+});
 test('Syslog prefills its single target field and leaves it alone while the popup is open',async()=>{
   let port=1514;
   const ui=loadUi((path,options,fallback)=>path==='/syslog'?ok({...syslogStatus,port}):fallback(path));

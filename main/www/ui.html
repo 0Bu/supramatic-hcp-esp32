@@ -1090,7 +1090,7 @@ function controls(){
  update('doorNameSave','disabled',blocked||firmwareRunning||!cardNameAvailable());
  update('syslogTarget','disabled',busy||!syslogPrefilled);
  update('syslogCancel','disabled',busy);
- update('syslogSave','disabled',blocked||!syslogConfig||!state.hap_ready||state.pending||state.storage_error);
+ update('syslogSave','disabled',blocked||!syslogPrefilled||!syslogConfig||!state.hap_ready||state.pending||state.storage_error);
  update('newCode','disabled',blocked||!pair||state.storage_error);
  update('homekitQrClose','disabled',busy);
  update('homekitCopyCode','disabled',!pair?.code);
@@ -1577,7 +1577,6 @@ function openSettings(key){
   syslogPrefilled=false;
   update('syslogTarget','value','');
   clearSyslogError();
-  fillSyslog();
   controls();
  }
  el('setting'+key).focus();
