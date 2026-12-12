@@ -129,6 +129,8 @@
       "matchUpdateTypes": ["digest", "patch", "minor", "major"],
       "groupName": "Playwright browser test runtime",
       "minimumReleaseAge": "3 days",
+      "internalChecksFilter": "none",
+      "prCreation": "not-pending",
       "additionalBranchPrefix": "maintenance-",
       "automerge": true,
       "prBodyNotes": ["Docker image and npm runtime versions must stay aligned; enforced by the PR policy gate before auto-merge."]
@@ -139,6 +141,14 @@
       "matchFileNames": ["scripts/test-home-browser.sh"],
       "matchDepNames": ["mcr.microsoft.com/playwright"],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Require all three Playwright runtime pins (Docker image plus both npm pins) before creating a version-bump branch; digest-only bumps remain single-item.",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["scripts/test-home-browser.sh"],
+      "matchDepNames": ["playwright", "mcr.microsoft.com/playwright"],
+      "matchUpdateTypes": ["patch", "minor", "major"],
+      "minimumGroupSize": 3
     }
   ]
 }
