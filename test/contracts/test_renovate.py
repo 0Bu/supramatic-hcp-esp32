@@ -75,6 +75,47 @@ class RenovateConfiguration(unittest.TestCase):
         self.assertNotIn("automerge", rule)
         self.assertNotIn("minimumReleaseAge", rule)
 
+    def test_playwright_group_prevents_partial_release_age_splits(self):
+        rules = CONFIG["packageRules"]
+        playwright_idx = next(
+            idx
+            for idx, rule in enumerate(rules)
+            if rule.get("automerge") is True
+            and rule.get("matchFileNames") == ["scripts/test-home-browser.sh"]
+        )
+        playwright_rule = rules[playwright_idx]
+        self.assertEqual(playwright_rule["internalChecksFilter"], "none")
+        self.assertEqual(playwright_rule["prCreation"], "not-pending")
+        self.assertEqual(playwright_rule["minimumReleaseAge"], "3 days")
+        self.assertEqual(
+            [idx for idx, rule in enumerate(rules) if "internalChecksFilter" in rule],
+            [playwright_idx],
+        )
+        self.assertEqual(
+            [idx for idx, rule in enumerate(rules) if "prCreation" in rule],
+            [playwright_idx],
+        )
+
+        group_size_rules = [
+            (idx, rule)
+            for idx, rule in enumerate(rules)
+            if "minimumGroupSize" in rule
+        ]
+        self.assertEqual(len(group_size_rules), 1)
+        group_size_idx, group_size_rule = group_size_rules[0]
+        self.assertGreater(group_size_idx, playwright_idx)
+        self.assertEqual(group_size_rule["matchManagers"], ["custom.regex"])
+        self.assertEqual(group_size_rule["matchFileNames"], ["scripts/test-home-browser.sh"])
+        self.assertEqual(
+            group_size_rule["matchDepNames"],
+            ["playwright", "mcr.microsoft.com/playwright"],
+        )
+        self.assertEqual(set(group_size_rule["matchUpdateTypes"]), {"patch", "minor", "major"})
+        self.assertEqual(group_size_rule["minimumGroupSize"], 3)
+        self.assertNotIn("automerge", group_size_rule)
+        self.assertNotIn("minimumReleaseAge", group_size_rule)
+        self.assertNotIn("minimumReleaseAgeBehaviour", group_size_rule)
+
     def test_custom_managers_extract_the_actual_pins(self):
         expected = {
             "espressif/esp-matter": ("esp-matter-toolchain.txt", 1),
