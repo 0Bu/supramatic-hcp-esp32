@@ -15,7 +15,8 @@ or link-local IPv6 address. On an IPv6-only LAN, a preferred global or
 unique-local address keeps DHCPv4 recovery from disconnecting the station.
 Link-local alone still permits recovery after a DHCPv4 timeout.
 
-Open `http://supramatic-hcp-esp32.local/` or the station IP. Settings manages
+The LAN management interface and UDP Syslog require a station IPv4 address.
+Open `http://supramatic-hcp-esp32.local/` or the station IPv4 address. Settings manages
 HomeKit pairing, code rotation, Matter pairing or unpairing, and Syslog. After
 the last Matter fabric is removed, Settings can reopen Matter setup with saved
 Wi-Fi and HomeKit intact. Select the garage card name to rename it, or select the
