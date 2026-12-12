@@ -16,6 +16,9 @@ CONFIG = json.loads((ROOT / ".github/renovate.json").read_text())
 
 
 class RenovateConfiguration(unittest.TestCase):
+    def test_dependency_dashboard_is_disabled(self):
+        self.assertIs(CONFIG["dependencyDashboard"], False)
+
     def test_automatic_merges_have_only_narrow_maintenance_rules(self):
         self.assertIs(CONFIG["automerge"], False)
         self.assertIs(CONFIG["ignoreTests"], False)
