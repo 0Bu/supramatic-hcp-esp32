@@ -385,6 +385,7 @@ bool UlpHcpBus::poll(uint64_t now) {
                !s.stack_faults && !s.rx_timing_errors && !s.tx_timing_errors;
     garage_ = latest.garage;
     if (!stamp_ok) garage_ = {}; // An impossible future sample is never fresh.
+    ulp::normalize_resident_state(garage_);
     const uint64_t lp_now = s.now_us + (stamp_ok ? ulp::ticks_to_us(elapsed_ticks, hz_) : 0);
     garage_.last_bus_us   = hp_mapped_time(garage_.last_bus_us, lp_now, now, garage_.bus_seen);
     garage_.last_state_us = hp_mapped_time(garage_.last_state_us, lp_now, now, garage_.state_valid);
