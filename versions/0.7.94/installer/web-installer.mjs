@@ -536,7 +536,7 @@ export async function loadFirmwareOffer({ manifestUrl, fetchImpl = fetch, crypto
   const manifestSha256 = await sha256(rawManifest, cryptoImpl);
   const rawIndex = await downloadBytes(new URL("artifacts.json", url).href, fetchImpl, 65536);
   const index = parseMetadata(rawIndex, "artifacts.json");
-  if (!manifest || manifest.name !== "supramatic-hcp-esp32" ||
+  if (!manifest || manifest.name !== "supramatic-hcp-esp32" || manifest.board !== "atoms3_lite_a131" ||
       typeof manifest.version !== "string" ||
       !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/.test(manifest.version) ||
       manifest.new_install_prompt_erase !== true || "artifacts" in manifest ||
@@ -1008,18 +1008,18 @@ export function attachWebInstaller({
 
   // Everything the page reports goes to the log; installer lines carry a time stamp and are rendered
   // whole, so a device line that is still incomplete cannot absorb them.
-  function appendWholeLines(text, level) {
+  function appendWholeLines(text, level, { flushPending = true } = {}) {
     // An unfinished device or esptool line, such as "Connecting....", is shown as it stands first.
-    if (monitorPendingLine) {
+    if (flushPending && monitorPendingLine) {
       appendRenderedMonitorLine({ text: monitorPendingLine.replace(/\r$/, ""), terminated: true });
       monitorPendingLine = "";
     }
     for (const line of text.split("\n")) appendRenderedMonitorLine({ text: line, terminated: true }, level);
     settleMonitor();
   }
-  const appendStatusLine = (message, level = "status") => {
+  const appendStatusLine = (message, level = "status", options) => {
     const time = new Date().toLocaleTimeString([], { hour12: false });
-    appendWholeLines(`[${time}] ${message}`, level);
+    appendWholeLines(`[${time}] ${message}`, level, options);
   };
 
   const appendMonitor = (text, { flush = false } = {}) => {
@@ -1036,7 +1036,7 @@ export function attachWebInstaller({
       if (board && offered && board !== offered) {
         if (current) current.boardMismatch = true;
         syncControls();
-        appendStatusLine(`Board profile mismatch: device ${board}, image ${offered}`, "warning");
+        appendStatusLine(`Board profile mismatch: device ${board}, image ${offered}`, "warning", { flushPending: false });
       }
     }
     settleMonitor();
@@ -1283,7 +1283,7 @@ export function attachWebInstaller({
           serialPortLease(port) !== operation.lease || operation.lease.phase !== "monitor") return;
       monitorLive.textContent = "Live";
       monitorLive.dataset.state = "live";
-      appendStatusLine("Monitor 115200 baud");
+      appendStatusLine("Monitor 115200 baud", "status", { flushPending: false });
     } catch (error) {
       operation?.cancel(error);
       const reported = operation && !operation.bodyFinished
