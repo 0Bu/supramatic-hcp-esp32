@@ -20,6 +20,8 @@ std::string                        req_body, resp_status, resp_type, resp_body;
 std::map<std::string, std::string> resp_headers;
 size_t                             req_pos{};
 bool                               fail_recv{}, syslog_ok{true};
+std::string                        syslog_server = "192.0.2.10", syslog_state = "sending";
+int                                syslog_err{};
 int                                diag_calls{};
 supramatic::GarageObservation      obs{};
 esp_app_desc_t                     app_desc{"0.7.72"};
@@ -81,9 +83,10 @@ namespace syslog {
 bool snapshot(Snapshot& out) {
     if (!syslog_ok) return false;
     out = {};
-    std::snprintf(out.config.server, sizeof(out.config.server), "192.0.2.10");
-    out.state = "active";
+    std::snprintf(out.config.server, sizeof(out.config.server), "%s", syslog_server.c_str());
+    out.state = syslog_state.c_str();
     out.sent  = 3;
+    out.error = syslog_err;
     return true;
 }
 } // namespace syslog
@@ -193,6 +196,24 @@ int main() {
         assert(handle_post(&req) == ESP_OK);
         assert(resp_body.find("syslog status busy") != std::string::npos);
         assert(resp_body.find("\\\"error\\\"") != std::string::npos);
+    }
+
+    // 8. Max-length 127-char domain and DNS states fit cleanly without truncation.
+    {
+        syslog_ok     = true;
+        syslog_server = std::string(63, 'a') + "." + std::string(63, 'b');
+        for (const char* state : {"resolving", "dns_error"}) {
+            syslog_state = state;
+            syslog_err   = std::strcmp(state, "dns_error") == 0 ? 113 : 0;
+            reset_http("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{"
+                       "\"name\":\"get_syslog_status\"}}");
+            httpd_req_t req{};
+            req.content_len = req_body.size();
+            assert(handle_post(&req) == ESP_OK);
+            assert(resp_body.find(syslog_server) != std::string::npos);
+            assert(resp_body.find(state) != std::string::npos);
+            assert(resp_body.find("\"isError\":false") != std::string::npos);
+        }
     }
 
     std::puts("MCP HTTP runtime: GET 405, 413/recv ESP_FAIL, security headers, notifications and "

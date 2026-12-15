@@ -787,8 +787,8 @@ esp_err_t handle(httpd_req_t* req) {
             if (std::strcmp(req->uri, "/syslog") == 0) {
                 syslog::Snapshot report;
                 if (!syslog::snapshot(report)) return error(req, 503, "Syslog status busy");
-                char body[256]{};
-                std::snprintf(
+                char      body[384]{};
+                const int length = std::snprintf(
                     body, sizeof(body),
                     "{\"server\":\"%s\",\"port\":%u,\"state\":\"%s\",\"sent\":%u,"
                     "\"dropped\":%u,\"error\":%d,\"storage_error\":%s,\"hcp_diagnostics\":%s}",
@@ -796,6 +796,8 @@ esp_err_t handle(httpd_req_t* req) {
                     static_cast<unsigned>(report.sent), static_cast<unsigned>(report.dropped),
                     report.error, report.storage_error ? "true" : "false",
                     report.config.server[0] && !report.storage_error ? "true" : "false");
+                if (length < 0 || static_cast<size_t>(length) >= sizeof(body))
+                    return error(req, 503, "Syslog status unavailable");
                 return reply(req, 200, body);
             }
             if (view.fault)
@@ -1000,7 +1002,7 @@ esp_err_t handle(httpd_req_t* req) {
         std::memcpy(request.token, form.token, sizeof(request.token));
         request.door_name = form.name;
         if (logging && !syslog::parse_config(form.server, form.port, request.syslog_target))
-            return error(req, 400, "Expected IPv4 server and UDP port 1-65535");
+            return error(req, 400, "Expected IPv4 or hostname and UDP port 1-65535");
 
         if (xQueueSend(requests, &request, 0) != pdTRUE) return error(req, 503, "Management busy");
         const auto wait_started = now_ms();

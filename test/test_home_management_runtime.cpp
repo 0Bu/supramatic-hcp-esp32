@@ -212,6 +212,12 @@ int main() {
     denied.syslog_target.port    = 0;
     assert(execute(denied).status == 400 && supramatic::syslog::saves == 0);
     assert(execute(logging).status == 200 && supramatic::syslog::saves == 1);
+    Request domain_logging = lan(FormAction::Syslog);
+    assert(supramatic::syslog::parse_config("syslog.example.com", "1514",
+                                            domain_logging.syslog_target));
+    assert(execute(domain_logging).status == 200 && supramatic::syslog::saves == 2);
+    assert(std::strcmp(supramatic::syslog::target.server, "syslog.example.com") == 0 &&
+           supramatic::syslog::target.port == 1514);
     supramatic::syslog::fail_save = true;
     assert(execute(logging).status == 503 && !storage_fault);
     supramatic::syslog::fail_save = false;

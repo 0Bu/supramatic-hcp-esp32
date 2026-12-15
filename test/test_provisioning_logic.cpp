@@ -371,6 +371,17 @@ void test_form_actions() {
     CHECK(parse_form("token=abcdef&confirm=SYSLOG&server=198.51.100.5&port=514", form));
     CHECK(form_action_valid(FormAction::Syslog, form));
     CHECK(!form_action_valid(FormAction::Rotate, form));
+    CHECK(parse_form("token=abcdef&confirm=SYSLOG&server=syslog.example.com&port=1514", form));
+    CHECK(form_action_valid(FormAction::Syslog, form));
+    {
+        const std::string max_domain = std::string(63, 'a') + "." + std::string(63, 'b');
+        CHECK(parse_form("token=abcdef&confirm=SYSLOG&server=" + max_domain + "&port=514", form));
+        CHECK(form_action_valid(FormAction::Syslog, form));
+        supramatic::syslog::Config cfg{};
+        CHECK(supramatic::syslog::parse_config(form.server, form.port, cfg));
+        CHECK(supramatic::syslog::valid_config(cfg));
+        CHECK(!parse_form("token=abcdef&confirm=SYSLOG&server=" + max_domain + "c&port=514", form));
+    }
     CHECK(parse_form("token=abcdef&confirm=ROTATE&server=198.51.100.5", form));
     CHECK(!form_action_valid(FormAction::Rotate, form));
     CHECK(!form_action_valid(FormAction::Syslog, form));

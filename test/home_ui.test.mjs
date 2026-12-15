@@ -503,23 +503,44 @@ test('Syslog prefills its single target field and leaves it alone while the popu
   await ui.fire('syslogCancel:click');await ui.fire('settingSyslog:click');
   assert.equal(input.value,'192.0.2.8:1515');
 });
-test('Syslog saves IP:PORT with the current session and defaults to 514 for an IP alone',async()=>{
-  for(const [input,port] of [['192.0.2.9:5514','5514'],['192.0.2.9','514']]){
+test('Syslog saves IP:PORT or hostname:PORT with the current session and defaults to 514',async()=>{
+  const maxDomain=`${'a'.repeat(63)}.${'b'.repeat(63)}`;
+  for(const [input,expectedServer,port] of [
+    ['192.0.2.9:5514','192.0.2.9','5514'],
+    ['192.0.2.9','192.0.2.9','514'],
+    ['syslog.example.com:5514','syslog.example.com','5514'],
+    ['syslog.example.com','syslog.example.com','514'],
+    ['Syslog.Example.COM:1514','syslog.example.com','1514'],
+    [maxDomain,maxDomain,'514']
+  ]){
     const ui=loadSyslogUi();await settle();await ui.fire('settingSyslog:click');
     ui.element('syslogTarget').value=input;
     await ui.fire('syslogForm:submit');
     assert.equal(ui.posts().length,1);const post=ui.posts()[0];assert.equal(post.path,'/syslog');
     assert.equal(post.options.headers['Content-Type'],'application/x-www-form-urlencoded');
     const body=new URLSearchParams(String(post.options.body));
-    assert.deepEqual(Object.fromEntries(body),{server:'192.0.2.9',port,confirm:'SYSLOG',token:tokenA});
+    assert.deepEqual(Object.fromEntries(body),{server:expectedServer,port,confirm:'SYSLOG',token:tokenA});
     assert.equal(ui.element('statusToast').textContent,'');
+  }
+});
+test('Syslog prefills domain names and shows resolving and dns_error states',async()=>{
+  for(const [state,label] of [['resolving','DNS wird aufgelöst'],['dns_error','DNS-Fehler']]){
+    const ui=loadUi((path,options,fallback)=>path==='/syslog'?ok({server:'syslog.example.com',port:1514,state}):fallback(path));
+    await settle();
+    assert.equal(ui.element('syslogSummary').textContent,label);
+    assert.equal(ui.element('settingSyslog').getAttribute('data-active'),'false');
+    await ui.fire('settingSyslog:click');
+    assert.equal(ui.element('syslogTarget').value,'syslog.example.com:1514');
   }
 });
 test('Syslog accepts an empty field to disable forwarding and rejects invalid input without a POST',async()=>{
   const ui=loadSyslogUi();await settle();await ui.fire('settingSyslog:click');
   const input=ui.element('syslogTarget');
-  for(const value of ['host.local:514','192.0.2.256:514','224.0.0.1:514','192.0.2.9:0',
-    '192.0.2.9:65536','192.0.2.9:','192.0.2.9:514:9',':514']){
+  const tooLong=`${'a'.repeat(63)}.${'b'.repeat(63)}c:514`;
+  for(const value of ['-bad.example.com:514','bad-.example.com:514','bad..example.com:514',
+    '.example.com:514','example.com.:514','bad_host.example.com:514','12345:514',tooLong,
+    '192.0.2.256:514','224.0.0.1:514','192.0.2.9:0','192.0.2.9:65536','192.0.2.9:',
+    '192.0.2.9:514:9',':514']){
     input.value=value;await ui.fire('syslogForm:submit');
     assert.equal(input.getAttribute('aria-invalid'),'true');
     assert.equal(ui.posts().length,0);

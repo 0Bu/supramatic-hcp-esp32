@@ -12,10 +12,13 @@
 #include <vector>
 using namespace supramatic;
 namespace {
-unsigned                 opens{}, closes{}, sends{}, saves{};
-bool                     open_failure{}, send_failure{}, storage_failure{};
-syslog::Config           saved;
-std::vector<std::string> packets;
+unsigned                   opens{}, closes{}, sends{}, saves{}, resolves{}, cancel_resolves{};
+bool                       open_failure{}, send_failure{}, storage_failure{};
+syslog::Config             saved;
+std::vector<std::string>   packets;
+std::vector<uint32_t>      sent_ips;
+syslog::udp::ResolveResult next_resolve_result{syslog::udp::ResolveStatus::Resolved, 0xC0000208U,
+                                               0};
 } // namespace
 esp_err_t syslog::load_config(Config& config) {
     config = saved;
@@ -36,13 +39,20 @@ void syslog::udp::close(int fd) {
     assert(fd == 7);
     ++closes;
 }
-int syslog::udp::send(int fd, const Config& target, const char* data, size_t bytes) {
-    assert(fd == 7 && target.server[0] && target.port);
+syslog::udp::ResolveResult syslog::udp::resolve(const char* host, bool start) {
+    assert(host && host[0]);
+    if (start) ++resolves;
+    return next_resolve_result;
+}
+void syslog::udp::cancel_resolve() { ++cancel_resolves; }
+int  syslog::udp::send(int fd, const Endpoint& target, const char* data, size_t bytes) {
+    assert(fd == 7 && is_usable_ipv4_host(target.ipv4_host) && target.port);
     ++sends;
     if (send_failure) {
         errno = ENOBUFS;
         return -1;
     }
+    sent_ips.push_back(target.ipv4_host);
     packets.emplace_back(data, bytes);
     return static_cast<int>(bytes);
 }
@@ -56,10 +66,37 @@ int main() {
     syslog::Config target;
     assert(syslog::parse_config("192.0.2.8", "1514", target));
     for (auto ip : {"192.0.2", "192.0.2.1.1", "01.2.3.4", "256.1.1.1", "0.0.0.0", "224.0.0.1",
-                    "http://a", "192.0.2.1\n", "a.local", "1..2.3"}) {
+                    "http://a", "192.0.2.1\n", "1..2.3", "-bad.example.com", "bad-.example.com",
+                    "bad..example.com", ".example.com", "example.com.", "bad_host.example.com",
+                    "bad host.example.com", "12345"}) {
         auto before = target;
         assert(!syslog::parse_config(ip, "514", target));
         assert(std::memcmp(&before, &target, sizeof(target)) == 0);
+    }
+    {
+        syslog::Config domain;
+        assert(syslog::parse_config("Syslog-1.Sub.Example.DEV", "1514", domain));
+        assert(std::string(domain.server) == "syslog-1.sub.example.dev" && domain.port == 1514);
+        assert(syslog::valid_config(domain));
+        domain.server[0] = 'S';
+        assert(!syslog::valid_config(domain));
+        domain.server[0]                         = 's';
+        domain.server[sizeof(domain.server) - 2] = 'x';
+        assert(!syslog::valid_config(domain));
+
+        assert(syslog::parse_config("123.example.com", "", domain));
+        assert(std::string(domain.server) == "123.example.com" && domain.port == 514);
+        assert(syslog::parse_config("localhost", "", domain));
+        assert(std::string(domain.server) == "localhost");
+        assert(syslog::parse_config("a.b", "", domain));
+        assert(std::string(domain.server) == "a.b");
+
+        const std::string max_domain = std::string(63, 'a') + "." + std::string(63, 'b');
+        assert(max_domain.size() == syslog::MAX_SERVER_LENGTH);
+        assert(syslog::parse_config(max_domain, "514", domain));
+        assert(syslog::valid_config(domain));
+        assert(!syslog::parse_config(std::string(64, 'a') + ".com", "514", domain));
+        assert(!syslog::parse_config(max_domain + "c", "514", domain));
     }
     for (auto port : {"0", "65536", "-1", "514x", "123456"})
         assert(!syslog::parse_config("192.0.2.8", port, target));
@@ -193,6 +230,127 @@ int main() {
     syslog::poll(true, post_wrap);
     assert(snapshot().sent == sent_before_wrap + 2 &&
            packets.back().find("post-wrap line") != std::string::npos);
+
+    // Non-blocking domain resolution lifecycle: Pending -> Resolved -> periodic refresh -> errors.
+    {
+        syslog::Config domain;
+        assert(syslog::parse_config("syslog.example.com", "1514", domain));
+        assert(syslog::configure(domain));
+        uint64_t t = 0x100001000ULL;
+
+        // 1. Async DNS pending holds buffered logs without dropping, then drains them once
+        // resolved.
+        diagnostics::ram_log.append("domain buffered line", t);
+        diagnostics::LogWindow w;
+        assert(diagnostics::ram_log.window(w));
+        const auto queued_count  = static_cast<unsigned>(w.last - w.first + 1);
+        next_resolve_result      = {syslog::udp::ResolveStatus::Pending, 0, 0};
+        const auto resolves_base = resolves;
+        const auto sent_base     = sends;
+        syslog::poll(true, t);
+        assert(resolves == resolves_base + 1 && sends == sent_base);
+        assert(snapshot().state == std::string("resolving") && snapshot().error == 0);
+        syslog::poll(true, t + 100);
+        assert(resolves == resolves_base + 1 && sends == sent_base);
+        next_resolve_result = {syslog::udp::ResolveStatus::Resolved, 0xC0000208U, 0};
+        t += 200;
+        for (unsigned i = 0; i < queued_count; ++i) {
+            syslog::poll(true, t + i * 100);
+        }
+        t += (queued_count - 1) * 100;
+        assert(sends == sent_base + queued_count && sent_ips.back() == 0xC0000208U);
+        assert(packets.back().find("domain buffered line") != std::string::npos);
+        assert(snapshot().state == std::string("sending") && snapshot().error == 0);
+
+        // 2. Periodic 60s DNS refresh picks up a rotated IPv4 seamlessly.
+        t += 60000;
+        next_resolve_result = {syslog::udp::ResolveStatus::Resolved, 0xC0000209U, 0};
+        diagnostics::ram_log.append("domain rotated ip", t);
+        syslog::poll(true, t);
+        assert(resolves == resolves_base + 2 && sent_ips.back() == 0xC0000209U);
+        assert(packets.back().find("domain rotated ip") != std::string::npos);
+        assert(snapshot().state == std::string("sending"));
+
+        // 3. Refresh failure clears cached IP and sets dns_error with 5s retry backoff.
+        t += 60000;
+        next_resolve_result = {syslog::udp::ResolveStatus::Failed, 0, EHOSTUNREACH};
+        syslog::poll(true, t);
+        assert(snapshot().state == std::string("dns_error") && snapshot().error == EHOSTUNREACH);
+        const auto resolves_after_fail = resolves;
+        syslog::poll(true, t + 4999);
+        assert(resolves == resolves_after_fail); // 5s backoff respected
+        next_resolve_result = {syslog::udp::ResolveStatus::Resolved, 0xC000020AU, 0};
+        t += 5000;
+        syslog::poll(true, t);
+        assert(resolves == resolves_after_fail + 1 && snapshot().state == std::string("ready") &&
+               snapshot().error == 0);
+
+        // 4. Unusable resolved IPv4 (0.0.0.0, 224.0.0.1, 255.255.255.255) is rejected safely.
+        for (uint32_t bad_ip : {0x00000000U, 0xE0000001U, 0xFFFFFFFFU}) {
+            t += 60000;
+            next_resolve_result = {syslog::udp::ResolveStatus::Resolved, bad_ip, 0};
+            syslog::poll(true, t);
+            assert(snapshot().state == std::string("dns_error") && snapshot().error == EINVAL);
+            t += 5000;
+            next_resolve_result = {syslog::udp::ResolveStatus::Resolved, 0xC000020BU, 0};
+            syslog::poll(true, t);
+            assert(snapshot().state == std::string("ready"));
+        }
+
+        // 5. Async DNS timeout after 15s cancels resolution and reports ETIMEDOUT.
+        t += 60000;
+        next_resolve_result    = {syslog::udp::ResolveStatus::Pending, 0, 0};
+        const auto cancel_base = cancel_resolves;
+        syslog::poll(true, t);
+        assert(cancel_resolves == cancel_base);
+        syslog::poll(true, t + 14999);
+        assert(cancel_resolves == cancel_base);
+        t += 15000;
+        syslog::poll(true, t);
+        assert(cancel_resolves == cancel_base + 1 && snapshot().state == std::string("dns_error") &&
+               snapshot().error == ETIMEDOUT);
+
+        // 6. Send error on domain target keeps send_error for 5s, then re-resolves on retry.
+        t += 5000;
+        next_resolve_result = {syslog::udp::ResolveStatus::Resolved, 0xC000020CU, 0};
+        syslog::poll(true, t);
+        assert(snapshot().state == std::string("ready"));
+        send_failure = true;
+        t += 100;
+        diagnostics::ram_log.append("domain send fail", t);
+        syslog::poll(true, t);
+        assert(snapshot().state == std::string("send_error") && snapshot().error == ENOBUFS);
+        const auto resolves_at_send_err = resolves;
+        syslog::poll(true, t + 100);
+        assert(snapshot().state == std::string("send_error") && resolves == resolves_at_send_err);
+        send_failure        = false;
+        next_resolve_result = {syslog::udp::ResolveStatus::Resolved, 0xC000020DU, 0};
+        t += 5000;
+        diagnostics::ram_log.append("domain send recovered", t);
+        syslog::poll(true, t);
+        assert(resolves == resolves_at_send_err + 1 && sent_ips.back() == 0xC000020DU &&
+               snapshot().state == std::string("sending") && snapshot().error == 0);
+
+        // 7. Wi-Fi disconnect and re-configure cancel in-flight resolution cleanly.
+        t += 60000;
+        next_resolve_result    = {syslog::udp::ResolveStatus::Pending, 0, 0};
+        const auto cancel_wifi = cancel_resolves;
+        syslog::poll(true, t);
+        syslog::poll(false, t + 100);
+        assert(cancel_resolves >= cancel_wifi + 1 &&
+               snapshot().state == std::string("waiting_wifi"));
+        syslog::poll(true, t + 200);
+        assert(snapshot().state == std::string("resolving"));
+        syslog::Config other_domain;
+        assert(syslog::parse_config("other.example.com", "514", other_domain));
+        assert(syslog::configure(other_domain));
+        const auto cancel_reconfig = cancel_resolves;
+        next_resolve_result        = {syslog::udp::ResolveStatus::Resolved, 0xC000020EU, 0};
+        syslog::poll(true, t + 300);
+        assert(cancel_resolves == cancel_reconfig + 1 &&
+               snapshot().state == std::string("sending") && sent_ips.back() == 0xC000020EU);
+    }
+
     std::puts("Syslog runtime: framing/severity, redaction, disabled/WiFi gates, socket reuse, "
-              "bounded drops/backoff and checked configuration passed");
+              "bounded drops/backoff, DNS domain resolution and checked configuration passed");
 }
