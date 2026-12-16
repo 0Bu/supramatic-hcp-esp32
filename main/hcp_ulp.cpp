@@ -183,12 +183,15 @@ void bind_resident(unsigned index, uint32_t cookie) {
     active_index.store(index);
 }
 } // namespace ulp
-bool UlpHcpBus::read_report(ulp::ResidentReport& out) const {
+bool UlpHcpBus::read_report(ulp::ResidentReport& out, uint32_t* observed_sequence) const {
     const auto& image = ulp::resident_image(active_index.load());
+    const auto  base  = image.contract.shared_offset + image.contract.report_offset;
     return ulp::read_resident_report(
         image.contract, image.layout,
-        [](uint32_t offset) {
-            return *reinterpret_cast<volatile const uint32_t*>(0x50000000U + offset);
+        [base, observed_sequence](uint32_t offset) {
+            const uint32_t word = *reinterpret_cast<volatile const uint32_t*>(0x50000000U + offset);
+            if (observed_sequence && offset == base) *observed_sequence = word;
+            return word;
         },
         out);
 }
@@ -216,6 +219,7 @@ bool UlpHcpBus::start() {
         return false;
     };
     if (started_) return fail(1);
+    report_freshness_.reset();
     diagnostics_.ulp.verified_at_boot = false;
     diagnostics_.ulp.startup_error    = 0;
     diagnostics_.ulp.last_status_us   = 0;
@@ -289,9 +293,11 @@ bool UlpHcpBus::start() {
         diagnostics_.ulp.arm_published_uptime_us = esp_timer_get_time();
         channel().arm                            = cookie_ ^ ulp::magic;
     }
-    bool observed = false;
+    bool     observed = false;
+    uint32_t start_sequence{};
     for (unsigned attempt = 0; attempt < 200 && !observed; ++attempt) {
-        observed = read_report(report_) && report_.state.bit_cycles == channel().bit_cycles &&
+        observed = read_report(report_, &start_sequence) &&
+                   report_.state.bit_cycles == channel().bit_cycles &&
                    report_.state.bit_cycles >= 200 && report_.state.bit_cycles <= 500;
         if (!observed) vTaskDelay(pdMS_TO_TICKS(1));
     }
@@ -308,6 +314,11 @@ bool UlpHcpBus::start() {
     action_sequence_          = report_.state.action_sequence;
     started_                  = true;
     const uint64_t attach_now = static_cast<uint64_t>(esp_timer_get_time());
+    bool           seed_stamp_ok{};
+    uint64_t       seed_elapsed{}, seed_age{};
+    (void)report_freshness_.update(attach_now, true, start_sequence, report_.state, report_.garage,
+                                   rtc_time_get(), hz_, cookie_, seed_stamp_ok, seed_elapsed,
+                                   seed_age);
     publish_control(attach_now);
     drain_sequence_                         = control_.sequence;
     diagnostics_.ulp.attach_ready_uptime_us = attach_now;
@@ -316,6 +327,7 @@ bool UlpHcpBus::start() {
 #ifdef SUPRAMATIC_ULP_RESIDENT_BRIDGE
 bool UlpHcpBus::reattach() {
     publisher_ = {};
+    report_freshness_.reset();
     started_ = healthy_ = report_recent_ = inhibit_published_ = false;
     control_                                                  = {};
     report_                                                   = {};
@@ -362,8 +374,10 @@ bool UlpHcpBus::poll(uint64_t now) {
     // Bound HP traffic on the RTC memory bus. Cached receipts keep their age.
     if (now < next_report_us_) return lease_expired;
     ulp::ResidentReport latest{};
-    const bool          coherent = read_report(latest);
-    next_report_us_              = ulp::next_report_poll_us(now, coherent);
+    uint32_t            observed_sequence{};
+    const bool          coherent = read_report(latest, &observed_sequence);
+    // Avoid FreeRTOS 1 ms tick-boundary aliasing on busy seqlock retries.
+    next_report_us_ = coherent ? ulp::next_report_poll_us(now, true) : now + 500;
     if (!coherent) latest = report_; // A busy writer cannot freshen this cached receipt.
     const bool new_status =
         coherent && (latest.state.runtime_flags & 2U) &&
@@ -373,15 +387,16 @@ bool UlpHcpBus::poll(uint64_t now) {
     const auto& s     = latest.state;
     uint64_t    stamp = rtc_time_get();
     if (stamp < s.rtc_ticks) stamp = rtc_time_get();
+    bool       stamp_ok      = false;
     uint64_t   elapsed_ticks = 0;
-    const bool stamp_ok      = ulp::hp_rtc_elapsed_ticks(stamp, s.rtc_ticks, hz_, elapsed_ticks);
-    const bool recent   = stamp_ok && elapsed_ticks <= ulp::us_to_ticks(bus_worker_max_age_us, hz_);
-    auto&      sampling = diagnostics_.ulp.report_sampling;
-    if (sampling.enabled)
-        sampling.sample(coherent, stamp_ok ? ulp::ticks_to_us(elapsed_ticks, hz_) : UINT64_MAX);
-    report_recent_ = recent && s.magic == ulp::magic && s.schema == ulp::schema &&
-                     s.cookie == cookie_ && s.entries == 1;
-    healthy_ = report_recent_ && s.control_epoch == control_.epoch && !s.pin_faults &&
+    uint64_t   report_age_us = UINT64_MAX;
+    const bool recent =
+        report_freshness_.update(now, coherent, observed_sequence, s, latest.garage, stamp, hz_,
+                                 cookie_, stamp_ok, elapsed_ticks, report_age_us);
+    auto& sampling = diagnostics_.ulp.report_sampling;
+    if (sampling.enabled) sampling.sample(coherent, stamp_ok ? report_age_us : UINT64_MAX);
+    report_recent_ = recent;
+    healthy_       = report_recent_ && s.control_epoch == control_.epoch && !s.pin_faults &&
                !s.stack_faults && !s.rx_timing_errors && !s.tx_timing_errors;
     garage_ = latest.garage;
     if (!stamp_ok) garage_ = {}; // An impossible future sample is never fresh.

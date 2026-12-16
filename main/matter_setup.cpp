@@ -271,12 +271,15 @@ void report_light_reachable(bool reachable) {
                            light_reachable ? 1U : 0U);
     }
 }
-void report_light(intptr_t) {
+void report_light_observation(const GarageObservation& observation, uint64_t now_us) {
     if (!light_endpoint || light_endpoint_id == 0) return;
-    const auto observation = read_hcp_observation();
-    const auto control     = read_light_control_status();
-    const auto now_us      = static_cast<uint64_t>(esp_timer_get_time());
+    const auto control = read_light_control_status();
     if (!light_feedback_available(observation, now_us)) {
+        if (!fault.load() && worker_stale_grace_hold(observation, now_us, light_reachable,
+                                                     observation.garage.light_valid,
+                                                     observation.garage.last_light_us)) {
+            return;
+        }
         report_light_reachable(false);
         return;
     }
@@ -320,6 +323,9 @@ void report_light(intptr_t) {
     }
     // Publish availability only after restoring actual feedback, never default Off.
     report_light_reachable(true);
+}
+void report_light(intptr_t) {
+    report_light_observation(read_hcp_observation(), static_cast<uint64_t>(esp_timer_get_time()));
 }
 
 esp_err_t attribute_cb(esp_matter::attribute::callback_type_t type, uint16_t endpoint_id,
@@ -623,6 +629,18 @@ bool create_closure(esp_matter::node_t* node) {
 void report_closure_dimension(const GarageObservation& observation, uint64_t now_us,
                               bool current_fault, bool current_ota_busy) {
     if (!closure_panel_endpoint || closure_panel_endpoint_id == 0) return;
+    const auto& g = observation.garage;
+    if ((!matter_closure::door_feedback_available(observation, now_us, current_fault,
+                                                  current_ota_busy) ||
+         !position_fresh(g, now_us, bus_max_age_us)) &&
+        !current_fault && !current_ota_busy &&
+        worker_stale_grace_hold(observation, now_us,
+                                dimension_state_published && last_dimension_state.current_valid,
+                                g.state_valid && g.state != DoorState::Unknown &&
+                                    g.position_valid && state_fresh(g, now_us, bus_max_age_us),
+                                g.last_position_us)) {
+        return;
+    }
     const auto next =
         matter_closure::map_dimension_state(observation, now_us, current_fault, current_ota_busy);
     if (dimension_state_published && next == last_dimension_state) return;
@@ -660,6 +678,15 @@ void report_closure(intptr_t) {
     const bool current_ota_busy = ota::busy();
     report_closure_dimension(observation, now_us, current_fault, current_ota_busy);
 
+    const auto& g = observation.garage;
+    if (!matter_closure::door_feedback_available(observation, now_us, current_fault,
+                                                 current_ota_busy) &&
+        !current_fault && !current_ota_busy &&
+        worker_stale_grace_hold(observation, now_us,
+                                closure_state_published && last_closure_state.current_valid,
+                                g.state_valid && g.state != DoorState::Unknown, g.last_state_us)) {
+        return;
+    }
     const auto next =
         matter_closure::map_state(observation, now_us, current_fault, current_ota_busy);
     if (closure_state_published && next == last_closure_state) return;

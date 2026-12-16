@@ -505,6 +505,62 @@ int main() {
                closure_dimension_delegate, StepDirectionEnum::kDecrease, 1, {}) == Status::Success);
     assert(last_position_target == 110);
 
+    // 9. WorkerStale grace holds ClosureControl and ClosureDimension across 500..1000 ms while
+    // physical feedback remains <= 2 s and responder_ready is true.
+    set_obs(DoorState::Closed, 0);
+    report_closure(0);
+    assert(!fake_closure_cluster.overall_current.IsNull() &&
+           !fake_dimension_cluster.current_state.IsNull() && closure_delegate.IsReadyToMove());
+
+    const int64_t grace_start_us = clock_us;
+    clock_us = grace_start_us + static_cast<int64_t>(bus_worker_max_age_us + 200'000);
+    report_closure(0);
+    assert(!fake_closure_cluster.overall_current.IsNull() &&
+           !fake_dimension_cluster.current_state.IsNull());
+
+    clock_us =
+        grace_start_us + static_cast<int64_t>(bus_worker_max_age_us + consumer_worker_grace_us);
+    report_closure(0);
+    assert(!fake_closure_cluster.overall_current.IsNull() &&
+           !fake_dimension_cluster.current_state.IsNull());
+
+    clock_us += 100'000;
+    set_obs(DoorState::Closed, 0);
+    report_closure(0);
+    assert(!fake_closure_cluster.overall_current.IsNull() &&
+           !fake_dimension_cluster.current_state.IsNull());
+
+    // Past 1000 ms WorkerStale ceiling, both endpoints drop to null/unavailable.
+    clock_us += static_cast<int64_t>(bus_worker_max_age_us + consumer_worker_grace_us + 1);
+    report_closure(0);
+    assert(fake_closure_cluster.overall_current.IsNull() &&
+           fake_dimension_cluster.current_state.IsNull());
+
+    // !responder_ready cancels WorkerStale grace immediately.
+    clock_us += 200'000;
+    set_obs(DoorState::Closed, 0);
+    report_closure(0);
+    assert(!fake_closure_cluster.overall_current.IsNull() &&
+           !fake_dimension_cluster.current_state.IsNull());
+    clock_us += static_cast<int64_t>(bus_worker_max_age_us + 1);
+    current_obs.responder_ready = false;
+    report_closure(0);
+    assert(fake_closure_cluster.overall_current.IsNull() &&
+           fake_dimension_cluster.current_state.IsNull());
+
+    // Physical position/state feedback > bus_max_age_us (2 s) cancels WorkerStale grace.
+    clock_us += 200'000;
+    set_obs(DoorState::Stopped, 100);
+    current_obs.garage.last_state_us    = static_cast<uint64_t>(clock_us - 1'800'000);
+    current_obs.garage.last_position_us = static_cast<uint64_t>(clock_us - 1'800'000);
+    report_closure(0);
+    assert(!fake_closure_cluster.overall_current.IsNull() &&
+           !fake_dimension_cluster.current_state.IsNull());
+    clock_us += static_cast<int64_t>(bus_worker_max_age_us + 1);
+    report_closure(0);
+    assert(fake_closure_cluster.overall_current.IsNull() &&
+           fake_dimension_cluster.current_state.IsNull());
+
     std::puts("Matter closure reconciliation: ClosureControl and ClosureDimension no-op commands "
               "passed");
     return 0;

@@ -255,8 +255,14 @@ private:
 // tick conversion can place a just-received LP timestamp slightly ahead of
 // the HP clock reading. Clamp only a tightly bounded future skew; larger
 // future timestamps and older-than-boot timestamps remain invalid.
-inline constexpr uint64_t hp_report_skew_margin_us = 2000;
+inline constexpr uint64_t hp_report_skew_margin_us   = 2000;
+inline constexpr uint64_t hp_report_seqlock_grace_us = 500'000;
+inline constexpr uint64_t hp_report_seqlock_stall_us = 50'000;
 static_assert(hp_report_skew_margin_us > 0 && hp_report_skew_margin_us < bus_worker_max_age_us);
+static_assert(hp_report_seqlock_grace_us > 0 &&
+              hp_report_seqlock_grace_us <= bus_max_age_us - bus_worker_max_age_us);
+static_assert(hp_report_seqlock_stall_us > 0 &&
+              hp_report_seqlock_stall_us < hp_report_seqlock_grace_us);
 
 inline bool hp_rtc_elapsed_ticks(uint64_t stamp, uint64_t anchor_ticks, uint32_t hz,
                                  uint64_t& elapsed_ticks) noexcept {
@@ -271,6 +277,61 @@ inline bool hp_rtc_elapsed_ticks(uint64_t stamp, uint64_t anchor_ticks, uint32_t
     elapsed_ticks = 0;
     return false;
 }
+
+// Track LP report recency without dropping on an active seqlock collision or broadcast-only
+// intervals. Broadcasts update snapshot_.last_bus_us without stamping State::rtc_ticks/now_us,
+// and an HP/flash pause can end mid-frame while shared.report.sequence is odd. Hold recent
+// status past bus_worker_max_age_us only when !coherent AND sequence keeps advancing within
+// hp_report_seqlock_stall_us, bounded overall by hp_report_seqlock_grace_us.
+class HpReportFreshness {
+public:
+    void reset() noexcept { *this = {}; }
+
+    bool update(uint64_t now_us, bool coherent, uint32_t observed_sequence, const State& s,
+                const GarageSnapshot& garage, uint64_t stamp, uint32_t hz, uint32_t cookie,
+                bool& stamp_ok_out, uint64_t& elapsed_ticks_out,
+                uint64_t& report_age_us_out) noexcept {
+        elapsed_ticks_out = 0;
+        stamp_ok_out      = hp_rtc_elapsed_ticks(stamp, s.rtc_ticks, hz, elapsed_ticks_out);
+        report_age_us_out = stamp_ok_out && hz ? ticks_to_us(elapsed_ticks_out, hz) : UINT64_MAX;
+        const bool identity_ok = stamp_ok_out && hz && s.magic == magic && s.schema == schema &&
+                                 s.cookie == cookie && s.entries == 1;
+        uint64_t effective_age_us = report_age_us_out;
+        if (identity_ok && garage.bus_seen && garage.last_bus_us > s.now_us) {
+            const uint64_t lp_now = s.now_us + report_age_us_out;
+            if (garage.last_bus_us <= lp_now + hp_report_skew_margin_us) {
+                const uint64_t bus_age_us =
+                    garage.last_bus_us >= lp_now ? 0 : lp_now - garage.last_bus_us;
+                if (bus_age_us < effective_age_us) effective_age_us = bus_age_us;
+            }
+        }
+        if (coherent) {
+            last_coherent_sequence_  = observed_sequence;
+            has_coherent_sequence_   = true;
+            last_sequence_           = observed_sequence;
+            last_sequence_change_us_ = now_us;
+            has_sequence_            = true;
+        } else if (!has_sequence_ || observed_sequence != last_sequence_) {
+            last_sequence_           = observed_sequence;
+            last_sequence_change_us_ = now_us;
+            has_sequence_            = true;
+        }
+        bool recent = identity_ok && effective_age_us <= bus_worker_max_age_us;
+        if (!recent && !coherent && was_recent_ && identity_ok && has_coherent_sequence_ &&
+            observed_sequence != last_coherent_sequence_ && now_us >= last_sequence_change_us_ &&
+            now_us - last_sequence_change_us_ <= hp_report_seqlock_stall_us &&
+            effective_age_us <= bus_worker_max_age_us + hp_report_seqlock_grace_us) {
+            recent = true;
+        }
+        was_recent_ = recent;
+        return recent;
+    }
+
+private:
+    uint32_t last_coherent_sequence_{}, last_sequence_{};
+    uint64_t last_sequence_change_us_{};
+    bool     has_coherent_sequence_{}, has_sequence_{}, was_recent_{};
+};
 
 inline uint64_t hp_mapped_time(uint64_t value, uint64_t lp_now, uint64_t hp_now,
                                bool& valid) noexcept {

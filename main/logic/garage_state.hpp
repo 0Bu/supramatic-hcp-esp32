@@ -115,6 +115,29 @@ inline bool bus_contact_fresh(const GarageObservation& observation, uint64_t now
                              bus_max_age_us);
 }
 
+#ifndef SUPRAMATIC_ULP_CORE
+// Periodic HAP/Matter publishers tolerate a brief HP bus-worker pause (for example during an NVS
+// flash write on session open) when the ULP responder was still healthy and physical drive
+// feedback remains fresh inside bus_max_age_us. On-demand reads and command admission still enforce
+// strict bus_worker_max_age_us.
+inline constexpr uint64_t consumer_worker_grace_us = 500'000;
+static_assert(consumer_worker_grace_us > 0 &&
+              bus_worker_max_age_us + consumer_worker_grace_us < bus_max_age_us);
+
+inline bool worker_stale_grace_hold(const GarageObservation& observation, uint64_t now_us,
+                                    bool previously_available, bool feedback_valid,
+                                    uint64_t feedback_observed_us) noexcept {
+    if (!previously_available || !observation.responder_ready) return false;
+    if (now_us < observation.published_us ||
+        now_us - observation.published_us <= bus_worker_max_age_us ||
+        now_us - observation.published_us > bus_worker_max_age_us + consumer_worker_grace_us)
+        return false;
+    return observation_fresh(observation.garage.bus_seen, observation.garage.last_bus_us, now_us,
+                             bus_max_age_us) &&
+           observation_fresh(feedback_valid, feedback_observed_us, now_us, bus_max_age_us);
+}
+#endif
+
 inline bool state_fresh(const GarageSnapshot& snapshot, uint64_t now_us,
                         uint64_t maximum_age_us) noexcept {
     return observation_fresh(snapshot.state_valid, snapshot.last_state_us, now_us, maximum_age_us);

@@ -35,12 +35,13 @@ public:
     const hcp::PauseReport& pause() const { return pause_; }
 
 private:
-    bool                    publish_control(uint64_t now_us);
-    bool                    read_report(ulp::ResidentReport& report) const;
-    bool                    read_state(ulp::State& state) const;
+    bool publish_control(uint64_t now_us);
+    bool read_report(ulp::ResidentReport& report, uint32_t* observed_sequence = nullptr) const;
+    bool read_state(ulp::State& state) const;
     ulp::ResidentReport     report_{};
     ulp::Control            control_{};
     ulp::HpControlPublisher publisher_{};
+    ulp::HpReportFreshness  report_freshness_{};
     GarageSnapshot          garage_{};
     hcp::Counters           counters_{};
     BusDiagnostics          diagnostics_{};

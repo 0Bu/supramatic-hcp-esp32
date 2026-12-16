@@ -1121,6 +1121,101 @@ int main() {
             assert(snap.last_state_us == t2 && snap.last_feedback_us == t2);
         }
     }
+    {
+        // HP report freshness: broadcast last_bus_us recency and active-seqlock catch-up grace.
+        using supramatic::GarageSnapshot;
+        using supramatic::ulp::hp_report_seqlock_grace_us;
+        using supramatic::ulp::hp_report_seqlock_stall_us;
+        using supramatic::ulp::HpReportFreshness;
+        using supramatic::ulp::State;
+        constexpr uint32_t cookie = 0x12345678u;
+        constexpr uint32_t hz     = 1'000'000u;
+
+        HpReportFreshness freshness;
+        bool              stamp_ok      = false;
+        uint64_t          elapsed_ticks = 0;
+        uint64_t          report_age_us = 0;
+
+        State s{};
+        s.magic     = supramatic::ulp::magic;
+        s.schema    = supramatic::ulp::schema;
+        s.cookie    = cookie;
+        s.entries   = 1;
+        s.rtc_ticks = 1'000'000;
+        s.now_us    = 1'000'000;
+        GarageSnapshot garage{};
+        garage.bus_seen    = true;
+        garage.last_bus_us = 1'000'000;
+
+        // Fail-closed past bus_worker_max_age_us before any recent coherent baseline exists.
+        assert(!freshness.update(1'600'000, false, 11u, s, garage, 1'600'000, hz, cookie, stamp_ok,
+                                 elapsed_ticks, report_age_us));
+        assert(!freshness.update(1'610'000, false, 13u, s, garage, 1'610'000, hz, cookie, stamp_ok,
+                                 elapsed_ticks, report_age_us));
+
+        // Establish coherent baseline, then verify broadcast last_bus_us extends recency.
+        assert(freshness.update(2'000'000, true, 10u, s, garage, 1'000'000, hz, cookie, stamp_ok,
+                                elapsed_ticks, report_age_us));
+        assert(stamp_ok && elapsed_ticks == 0 && report_age_us == 0);
+
+        assert(!freshness.update(2'650'000, true, 12u, s, garage, 1'650'000, hz, cookie, stamp_ok,
+                                 elapsed_ticks, report_age_us));
+        garage.last_bus_us = 1'400'000; // +400 ms ULP broadcast recency beyond s.rtc_ticks
+        assert(freshness.update(2'650'000, true, 12u, s, garage, 1'650'000, hz, cookie, stamp_ok,
+                                elapsed_ticks, report_age_us));
+        assert(stamp_ok && elapsed_ticks == 650'000 && report_age_us == 650'000);
+
+        // Implausible future garage.last_bus_us beyond skew margin is ignored.
+        garage.last_bus_us = 1'650'000 + supramatic::ulp::hp_report_skew_margin_us + 1;
+        assert(!freshness.update(2'650'000, true, 12u, s, garage, 1'650'000, hz, cookie, stamp_ok,
+                                 elapsed_ticks, report_age_us));
+
+        // Coherent stale sample beyond 500 ms without broadcast fails closed immediately.
+        garage.last_bus_us = 1'000'000;
+        assert(!freshness.update(2'500'001, true, 14u, s, garage, 1'500'001, hz, cookie, stamp_ok,
+                                 elapsed_ticks, report_age_us));
+
+        // Invalid identity fails closed even with fresh stamp.
+        s.cookie = cookie + 1;
+        assert(!freshness.update(2'000'000, true, 15u, s, garage, 1'000'000, hz, cookie, stamp_ok,
+                                 elapsed_ticks, report_age_us));
+        s.cookie = cookie;
+
+        // Active seqlock grace holds across !coherent while sequence keeps changing.
+        freshness.reset();
+        s.rtc_ticks        = 1'000'000;
+        s.now_us           = 1'000'000;
+        garage.last_bus_us = 1'000'000;
+        assert(freshness.update(1'000'000, true, 20u, s, garage, 1'000'000, hz, cookie, stamp_ok,
+                                elapsed_ticks, report_age_us));
+        assert(freshness.update(1'600'000, false, 21u, s, garage, 1'600'000, hz, cookie, stamp_ok,
+                                elapsed_ticks, report_age_us));
+        assert(freshness.update(1'640'000, false, 21u, s, garage, 1'640'000, hz, cookie, stamp_ok,
+                                elapsed_ticks, report_age_us));
+        assert(freshness.update(1'645'000, false, 23u, s, garage, 1'645'000, hz, cookie, stamp_ok,
+                                elapsed_ticks, report_age_us));
+        // Halted odd sequence past hp_report_seqlock_stall_us fails closed.
+        assert(!freshness.update(1'645'000 + hp_report_seqlock_stall_us + 1, false, 23u, s, garage,
+                                 1'645'000 + hp_report_seqlock_stall_us + 1, hz, cookie, stamp_ok,
+                                 elapsed_ticks, report_age_us));
+
+        // Hard ceiling at bus_worker_max_age_us + hp_report_seqlock_grace_us (1000 ms).
+        freshness.reset();
+        s.rtc_ticks        = 2'000'000;
+        s.now_us           = 2'000'000;
+        garage.last_bus_us = 2'000'000;
+        assert(freshness.update(2'000'000, true, 30u, s, garage, 2'000'000, hz, cookie, stamp_ok,
+                                elapsed_ticks, report_age_us));
+        uint32_t seq = 31u;
+        for (uint64_t t = 2'525'000; t <= 2'000'000 + 500'000 + hp_report_seqlock_grace_us;
+             t += 25'000, seq += 2u) {
+            assert(freshness.update(t, false, seq, s, garage, t, hz, cookie, stamp_ok,
+                                    elapsed_ticks, report_age_us));
+        }
+        assert(!freshness.update(2'000'000 + 500'000 + hp_report_seqlock_grace_us + 1, false, seq,
+                                 s, garage, 2'000'000 + 500'000 + hp_report_seqlock_grace_us + 1,
+                                 hz, cookie, stamp_ok, elapsed_ticks, report_age_us));
+    }
     std::puts("ULP IPC: lease expiry, epoch retirement, priority stop, one-shot pulses and LP "
               "feedback admission passed");
 }

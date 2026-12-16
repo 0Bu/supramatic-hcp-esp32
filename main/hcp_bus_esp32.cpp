@@ -640,7 +640,7 @@ bool update_inhibit_acknowledged() {
 bool acquire_update_inhibit() {
     if (!request_update_inhibit()) return false;
 #ifdef SUPRAMATIC_HCP_ULP
-    constexpr unsigned wait_ms = 650;
+    constexpr unsigned wait_ms = 750;
 #else
     constexpr unsigned wait_ms = 200;
 #endif
