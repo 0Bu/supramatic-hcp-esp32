@@ -7,7 +7,7 @@ if [[ ! "$pin" =~ ^[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
     echo 'matter-closure/build: expected <tag>@sha256:<64 lowercase hex>' >&2
     exit 1
 fi
-image="espressif/esp-matter:$pin"
+image="ghcr.io/0bu/esp-matter:$pin"
 docker image inspect --format 'esp-matter image: {{index .RepoDigests 0}}' "$image"
 exec docker run --rm --cpus 4 --memory 6g \
     -u "$(id -u):$(id -g)" -e HOME=/tmp \

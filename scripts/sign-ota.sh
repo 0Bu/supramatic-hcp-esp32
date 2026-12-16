@@ -40,7 +40,7 @@ case "$profile" in
             echo 'sign-ota: invalid esp-matter-toolchain.txt pin' >&2
             exit 1
         fi
-        image="espressif/esp-matter:$pin"
+        image="ghcr.io/0bu/esp-matter:$pin"
         # The stale-build check needs the exact SDK paths and Ninja used by the build.
         runner=(bash -c '
             export SUPRAMATIC_REAL_NINJA="$(command -v ninja)"

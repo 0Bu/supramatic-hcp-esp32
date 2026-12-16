@@ -9,7 +9,7 @@ if [[ ! "$pin" =~ ^[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
     echo 'matter-docker: expected <tag>@sha256:<64 lowercase hex>' >&2
     exit 1
 fi
-image="espressif/esp-matter:$pin"
+image="ghcr.io/0bu/esp-matter:$pin"
 cpus=1.5
 memory=1800m
 ci_build=0

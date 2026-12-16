@@ -63,7 +63,7 @@ class BuildContracts(unittest.TestCase):
         self.assertRegex(pin, r"^v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$")
         self.assertNotEqual(pin.split(":")[-1], "0" * 64)
         actual = subprocess.check_output(["bash", str(ROOT / "scripts/idf-version.sh"), "--image"], text=True)
-        self.assertEqual(actual.strip(), f"espressif/idf:{pin}")
+        self.assertEqual(actual.strip(), f"ghcr.io/0bu/idf:{pin}")
         matter_pin = (ROOT / "esp-matter-toolchain.txt").read_text().strip()
         self.assertRegex(matter_pin, r"^[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
         self.assertNotEqual(matter_pin.split(":")[-1], "0" * 64)
@@ -88,7 +88,7 @@ class BuildContracts(unittest.TestCase):
             idf_image = subprocess.check_output(
                 ["bash", str(ROOT / "scripts/idf-version.sh"), "--image"], text=True
             ).strip()
-            matter_image = "espressif/esp-matter:" + (ROOT / "esp-matter-toolchain.txt").read_text().strip()
+            matter_image = "ghcr.io/0bu/esp-matter:" + (ROOT / "esp-matter-toolchain.txt").read_text().strip()
             for mode, cpus, memory, nested_jobs in (("0", "1.5", "1800m", "-j1"), ("1", "2", "5g", "-j2")):
                 env["SUPRAMATIC_CI_BUILD"] = mode
                 for wrapper, image in (("idf-docker.sh", idf_image), ("matter-docker.sh", matter_image)):

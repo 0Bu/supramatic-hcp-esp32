@@ -118,7 +118,7 @@
     },
     {
       "matchDepNames": ["espressif/esp-matter"],
-      "prBodyNotes": ["Update the paired esp-idf-toolchain.txt pin, checked-in locks and both builds together before merging. Retained ULP and OTA contracts must be revalidated."]
+      "prBodyNotes": ["Mirror the bumped ESP-Matter and paired ESP-IDF images to `ghcr.io/0bu/esp-matter` and `ghcr.io/0bu/idf` (`gh workflow run mirror-sdk-images.yml -f idf_pin='<idf_tag>@sha256:<digest>' -f matter_pin='<matter_tag>@sha256:<digest>'`), and update the paired esp-idf-toolchain.txt pin, checked-in locks and both builds together before merging. Retained ULP and OTA contracts must be revalidated."]
     },
     {
       "matchDepNames": ["esptool-js", "qrcode-generator"],
