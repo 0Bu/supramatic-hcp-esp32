@@ -809,10 +809,22 @@ void test_syslog_tcp_probe_policy() {
     static_assert(kSyslogTcpProbeTimeoutMs == 800);
     static_assert(kSyslogTcpProbeHoldMs == 60000);
     static_assert(kSyslogTcpProbeRetryMs == 10000);
+    static_assert(kSyslogSaveDnsTimeoutMs == 2000);
     static_assert(!syslog_tcp_probe_port_valid(0));
     static_assert(syslog_tcp_probe_port_valid(1));
     static_assert(syslog_tcp_probe_port_valid(514));
     static_assert(syslog_tcp_probe_port_valid(65535));
+    static_assert(syslog_probe_reason_from_errno(0) == ProbeReason::Ok);
+    static_assert(syslog_probe_reason_from_errno(EISCONN) == ProbeReason::Ok);
+    static_assert(syslog_probe_reason_from_errno(ECONNREFUSED) == ProbeReason::Refused);
+    static_assert(syslog_probe_reason_from_errno(ETIMEDOUT) == ProbeReason::Timeout);
+    static_assert(syslog_probe_reason_from_errno(EHOSTUNREACH) == ProbeReason::Unreachable);
+    static_assert(syslog_save_probe_http_status(ProbeReason::Ok) == 200);
+    static_assert(syslog_save_probe_http_status(ProbeReason::NoWifi) == 503);
+    static_assert(syslog_save_probe_http_status(ProbeReason::Dns) == 502);
+    static_assert(syslog_save_probe_http_status(ProbeReason::Refused) == 502);
+    static_assert(syslog_save_probe_http_status(ProbeReason::Unreachable) == 502);
+    static_assert(syslog_save_probe_http_status(ProbeReason::Timeout) == 504);
     CHECK(!syslog_tcp_probe_port_valid(0));
     CHECK(syslog_tcp_probe_port_valid(514));
     CHECK(syslog_tcp_probe_connected(0));
@@ -826,6 +838,24 @@ void test_syslog_tcp_probe_policy() {
     CHECK(syslog_tcp_probe_hold_active(true, 1000, 1000));
     CHECK(syslog_tcp_probe_hold_active(true, 1000, 60999));
     CHECK(!syslog_tcp_probe_hold_active(true, 1000, 61000));
+    CHECK(std::strcmp(syslog_probe_reason_name(ProbeReason::None), "none") == 0);
+    CHECK(std::strcmp(syslog_probe_reason_name(ProbeReason::Pending), "pending") == 0);
+    CHECK(std::strcmp(syslog_probe_reason_name(ProbeReason::Ok), "ok") == 0);
+    CHECK(std::strcmp(syslog_probe_reason_name(ProbeReason::NoWifi), "no_wifi") == 0);
+    CHECK(std::strcmp(syslog_probe_reason_name(ProbeReason::Dns), "dns") == 0);
+    CHECK(std::strcmp(syslog_probe_reason_name(ProbeReason::Refused), "refused") == 0);
+    CHECK(std::strcmp(syslog_probe_reason_name(ProbeReason::Timeout), "timeout") == 0);
+    CHECK(std::strcmp(syslog_probe_reason_name(ProbeReason::Unreachable), "unreachable") == 0);
+    CHECK(std::strcmp(syslog_save_probe_http_message(ProbeReason::NoWifi),
+                      "Wi-Fi is not connected") == 0);
+    CHECK(std::strcmp(syslog_save_probe_http_message(ProbeReason::Dns),
+                      "Syslog DNS lookup failed") == 0);
+    CHECK(std::strcmp(syslog_save_probe_http_message(ProbeReason::Refused),
+                      "Syslog connection refused") == 0);
+    CHECK(std::strcmp(syslog_save_probe_http_message(ProbeReason::Timeout),
+                      "Syslog connection timed out") == 0);
+    CHECK(std::strcmp(syslog_save_probe_http_message(ProbeReason::Unreachable),
+                      "Syslog target unreachable") == 0);
 }
 } // namespace
 

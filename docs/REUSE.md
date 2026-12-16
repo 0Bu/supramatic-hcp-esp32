@@ -16,7 +16,8 @@
   `8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5`, `78423d3cb3fdadf50b0e3ac01428cbdc06a136d8`,
   `df71a13e`) and Daikin Altherma ESP32 (`0b68a8ddf80cf7442b49bebe729e89b085cefea2`,
   `0901d58e`) are relicensed under MIT by the sole author for SDK, test, supervision,
-  web UI, Syslog (including non-blocking advisory TCP reachability probing), crash
+  web UI, Syslog (including save-time DNS/TCP preflight and non-blocking advisory TCP
+  reachability probing), crash
   attribution, internal-RAM recovery, HTTP/OTA shedding, bounded background quiesce,
   and two-phase OTA validation headroom.
 - HomeKit setup-code banlist rules in `main/logic/pairing_config.hpp` follow

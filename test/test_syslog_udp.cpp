@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <string>
 int main() {
     const int receiver = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     assert(receiver >= 0);
@@ -73,7 +74,7 @@ int main() {
         listen_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(::bind(listener, reinterpret_cast<sockaddr*>(&listen_addr), sizeof(listen_addr)) ==
                0);
-        assert(::listen(listener, 1) == 0);
+        assert(::listen(listener, 16) == 0);
         socklen_t listen_len = sizeof(listen_addr);
         assert(getsockname(listener, reinterpret_cast<sockaddr*>(&listen_addr), &listen_len) == 0);
         const uint16_t listen_port = ntohs(listen_addr.sin_port);
@@ -86,9 +87,30 @@ int main() {
         }
         assert(probe.status == supramatic::syslog::udp::ProbeStatus::Reachable);
         assert(probe.socket < 0 && probe.error == 0);
+
+        // Blocking bounded save-time preflight verifies IPv4 and domain targets against live
+        // socket.
+        supramatic::syslog::Config save_cfg{};
+        assert(
+            supramatic::syslog::parse_config("127.0.0.1", std::to_string(listen_port), save_cfg));
+        const auto save_ok =
+            supramatic::syslog::udp::probe_save_target(save_cfg, 2000, 800, [] { return false; });
+        assert(save_ok.reason == supramatic::syslog::ProbeReason::Ok && !save_ok.cancelled &&
+               save_ok.error == 0);
+
+        supramatic::syslog::Config host_save_cfg{};
+        assert(supramatic::syslog::parse_config("localhost", std::to_string(listen_port),
+                                                host_save_cfg));
+        const auto host_ok =
+            supramatic::syslog::udp::probe_save_target(host_save_cfg, 2000, 800, nullptr);
+        assert(host_ok.reason == supramatic::syslog::ProbeReason::Ok && !host_ok.cancelled);
+
+        const auto canceled =
+            supramatic::syslog::udp::probe_save_target(save_cfg, 2000, 800, [] { return true; });
+        assert(canceled.cancelled && canceled.reason == supramatic::syslog::ProbeReason::Pending);
         ::close(listener);
 
-        // Now listener is closed, so probe must report Unreachable without blocking.
+        // Now listener is closed, so probe must report Unreachable / Refused without blocking.
         probe = supramatic::syslog::udp::start_probe({INADDR_LOOPBACK, listen_port});
         for (unsigned spin = 0;
              spin < 50 && probe.status == supramatic::syslog::udp::ProbeStatus::Pending; ++spin) {
@@ -97,6 +119,30 @@ int main() {
         }
         assert(probe.status == supramatic::syslog::udp::ProbeStatus::Unreachable);
         assert(probe.socket < 0 && probe.error != 0);
+
+        const auto save_refused =
+            supramatic::syslog::udp::probe_save_target(save_cfg, 2000, 800, nullptr);
+        assert(save_refused.reason == supramatic::syslog::ProbeReason::Refused &&
+               !save_refused.cancelled);
+
+        supramatic::syslog::Config dns_fail_cfg{};
+        assert(supramatic::syslog::parse_config("nonexistent.invalid", "514", dns_fail_cfg));
+        const auto save_dns =
+            supramatic::syslog::udp::probe_save_target(dns_fail_cfg, 2000, 800, nullptr);
+        assert(save_dns.reason == supramatic::syslog::ProbeReason::Dns && !save_dns.cancelled);
+
+        supramatic::syslog::Config empty_cfg{};
+        const auto                 save_empty =
+            supramatic::syslog::udp::probe_save_target(empty_cfg, 2000, 800, nullptr);
+        assert(save_empty.reason == supramatic::syslog::ProbeReason::None && !save_empty.cancelled);
+
+        supramatic::syslog::Config invalid_port_cfg{};
+        std::memcpy(invalid_port_cfg.server, "127.0.0.1", sizeof("127.0.0.1"));
+        invalid_port_cfg.port = 0;
+        const auto save_bad =
+            supramatic::syslog::udp::probe_save_target(invalid_port_cfg, 2000, 800, nullptr);
+        assert(save_bad.reason == supramatic::syslog::ProbeReason::Unreachable &&
+               save_bad.error == EINVAL);
 
         for (const auto bad : {supramatic::syslog::udp::Endpoint{0x00000000U, 514},
                                supramatic::syslog::udp::Endpoint{0xE0000001U, 514},

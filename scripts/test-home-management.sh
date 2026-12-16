@@ -20,6 +20,7 @@ def block(start):
     'struct Request {','struct Result {','struct View {')))
 (work/'home_management_methods.inc').write_text(''.join(block(x) for x in (
     'void set_door_feedback(View& view, const GarageObservation& observation, uint64_t now_us) {',
+    'esp_err_t verify_syslog_save_target(',
     'Result execute(const Request& request) {','esp_err_t send_pairing(httpd_req_t* req, const View& view) {',
     'esp_err_t send_status(httpd_req_t* req, const View& view) {')))
 PY

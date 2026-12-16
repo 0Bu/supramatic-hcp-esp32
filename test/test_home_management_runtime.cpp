@@ -38,14 +38,21 @@ bool try_management() { return !update_busy; }
 void end_management() {}
 } // namespace supramatic::ota
 namespace supramatic::syslog {
-unsigned saves{};
-bool     fail_save{};
-Config   target;
-bool     configure(const Config& config) {
+unsigned     saves{}, verifications{};
+bool         fail_save{};
+Config       target;
+VerifyResult next_verify{ProbeReason::Ok, 0, false};
+bool         configure(const Config& config) {
     ++saves;
     if (fail_save) return false;
     target = config;
     return true;
+}
+VerifyResult verify_target(const Config& config, bool (*cancel)()) {
+    ++verifications;
+    if (cancel && cancel()) return {ProbeReason::Pending, ECANCELED, true};
+    if (!config.server[0]) return {ProbeReason::None, 0, false};
+    return next_verify;
 }
 } // namespace supramatic::syslog
 namespace supramatic::setup {
@@ -221,6 +228,56 @@ int main() {
     supramatic::syslog::fail_save = true;
     assert(execute(logging).status == 503 && !storage_fault);
     supramatic::syslog::fail_save = false;
+
+    // Save-time DNS/TCP preflight rejects unreachable targets before dispatching to owner.
+    {
+        httpd_req_t                probe_req{};
+        View                       offline{};
+        supramatic::syslog::Config empty_cfg{};
+        supramatic::syslog::Config domain_cfg{};
+        assert(supramatic::syslog::parse_config("syslog.example.com", "514", domain_cfg));
+
+        const unsigned calls_before = supramatic::syslog::verifications;
+        assert(verify_syslog_save_target(&probe_req, offline, empty_cfg) == ESP_OK);
+        assert(supramatic::syslog::verifications == calls_before);
+
+        assert(verify_syslog_save_target(&probe_req, offline, domain_cfg) == ESP_FAIL &&
+               http_status == 503);
+
+        offline.connected            = true;
+        supramatic::ota::update_busy = true;
+        assert(verify_syslog_save_target(&probe_req, offline, domain_cfg) == ESP_FAIL &&
+               http_status == 409);
+        supramatic::ota::update_busy = false;
+
+        supramatic::syslog::next_verify = {supramatic::syslog::ProbeReason::Dns, EHOSTUNREACH,
+                                           false};
+        assert(verify_syslog_save_target(&probe_req, offline, domain_cfg) == ESP_FAIL &&
+               http_status == 502);
+
+        supramatic::syslog::next_verify = {supramatic::syslog::ProbeReason::Refused, ECONNREFUSED,
+                                           false};
+        assert(verify_syslog_save_target(&probe_req, offline, domain_cfg) == ESP_FAIL &&
+               http_status == 502);
+
+        supramatic::syslog::next_verify = {supramatic::syslog::ProbeReason::Timeout, ETIMEDOUT,
+                                           false};
+        assert(verify_syslog_save_target(&probe_req, offline, domain_cfg) == ESP_FAIL &&
+               http_status == 504);
+
+        supramatic::syslog::next_verify = {supramatic::syslog::ProbeReason::Unreachable,
+                                           ENETUNREACH, false};
+        assert(verify_syslog_save_target(&probe_req, offline, domain_cfg) == ESP_FAIL &&
+               http_status == 502);
+
+        supramatic::syslog::next_verify = {supramatic::syslog::ProbeReason::Pending, ECANCELED,
+                                           true};
+        assert(verify_syslog_save_target(&probe_req, offline, domain_cfg) == ESP_FAIL &&
+               http_status == 409);
+
+        supramatic::syslog::next_verify = {supramatic::syslog::ProbeReason::Ok, 0, false};
+        assert(verify_syslog_save_target(&probe_req, offline, domain_cfg) == ESP_OK);
+    }
     assert(std::memcmp(&original, &config, sizeof(config)) == 0 && backend.paired == 2);
     no_writes(0);
     Request naming = lan(FormAction::DoorName);

@@ -533,15 +533,19 @@ test('Syslog prefills domain names and shows resolving and dns_error states',asy
     assert.equal(ui.element('syslogTarget').value,'syslog.example.com:1514');
   }
 });
-test('Syslog reflects advisory TCP reachability while preserving legacy omitted reachable field',async()=>{
-  for(const [reachable,label,active] of [
-    [true,'UDP aktiv','true'],
-    [false,'UDP · keine Antwort','false'],
-    [undefined,'UDP aktiv','true']
+test('Syslog reflects advisory TCP reachability and specific probe reasons',async()=>{
+  for(const [reachable,probeReason,label,active] of [
+    [true,'ok','UDP aktiv','true'],
+    [false,'pending','UDP · prüfe','false'],
+    [false,'refused','UDP · Port geschlossen','false'],
+    [false,'timeout','UDP · Timeout','false'],
+    [false,'unreachable','UDP · nicht erreichbar','false'],
+    [false,undefined,'UDP · keine Antwort','false'],
+    [undefined,undefined,'UDP aktiv','true']
   ]){
-    const status=reachable===undefined
-      ?{server:'syslog.example.com',port:514,state:'sending'}
-      :{server:'syslog.example.com',port:514,state:'sending',reachable};
+    const status={server:'syslog.example.com',port:514,state:'sending'};
+    if(reachable!==undefined)status.reachable=reachable;
+    if(probeReason!==undefined)status.probe_reason=probeReason;
     const ui=loadUi((path,options,fallback)=>path==='/syslog'?ok(status):fallback(path));
     await settle();
     assert.equal(ui.element('syslogSummary').textContent,label);
@@ -569,16 +573,50 @@ test('a lost Syslog save response retains the draft and never replays the change
   ui.element('syslogTarget').value='192.0.2.9:5514';await ui.fire('syslogTarget:input');
   await ui.fire('syslogForm:submit');await ui.poll();
   assert.equal(ui.posts().length,1);assert.equal(ui.element('syslogTarget').value,'192.0.2.9:5514');
-  assert.match(ui.element('statusToast').textContent,/nicht automatisch wiederholt/);
+  assert.match(ui.element('syslogError').textContent,/nicht automatisch wiederholt/);
+  assert.equal(ui.element('syslogError').hidden,false);
+  assert.equal(ui.element('settingsDialog').open,true);
 });
-test('a Syslog persistence failure preserves the draft and exposes the failure',async()=>{
-  const ui=loadSyslogUi(()=>rejected(503,'Syslog persistence failed; refresh status'));await settle();
+test('a Syslog persistence or preflight failure preserves the draft and shows inline dialog cause',async()=>{
+  for(const [code,msg,expected] of [
+    [503,'Wi-Fi is not connected','WLAN ist nicht verbunden.'],
+    [502,'Syslog DNS lookup failed','Syslog-Hostname konnte nicht aufgelöst werden.'],
+    [502,'Syslog connection refused','Syslog-Port hat die Verbindung abgelehnt (Port geschlossen).'],
+    [504,'Syslog connection timed out','Zeitüberschreitung bei der Syslog-Verbindungsprüfung.'],
+    [502,'Syslog target unreachable','Syslog-Ziel ist nicht erreichbar.'],
+    [503,'Syslog persistence failed; refresh status','Die Syslog-Einstellungen konnten nicht gespeichert werden. Prüfe den Status.']
+  ]){
+    const ui=loadSyslogUi(()=>rejected(code,msg));await settle();
+    await ui.fire('settingSyslog:click');
+    ui.element('syslogTarget').value='syslog.example.com:514';await ui.fire('syslogTarget:input');
+    await ui.fire('syslogForm:submit');
+    assert.equal(ui.posts().length,1);
+    assert.equal(ui.element('syslogError').textContent,expected);
+    assert.equal(ui.element('syslogError').hidden,false);
+    assert.equal(ui.element('syslogTarget').getAttribute('aria-invalid'),'true');
+    assert.equal(ui.element('syslogTarget').value,'syslog.example.com:514');
+    assert.equal(ui.element('settingsDialog').open,true);
+    assert.equal(ui.element('syslogSave').textContent,'Speichern');
+    await ui.fire('syslogTarget:input');
+    assert.equal(ui.element('syslogError').hidden,true);
+    assert.equal(ui.element('syslogError').textContent,'');
+    assert.equal(ui.element('syslogTarget').getAttribute('aria-invalid'),null);
+  }
+});
+test('Syslog save button shows checking label while preflight request is in flight',async()=>{
+  let finish;
+  const ui=loadSyslogUi(()=>new Promise(resolve=>{finish=()=>resolve(ok({ok:true}));}));
+  await settle();
   await ui.fire('settingSyslog:click');
-  ui.element('syslogTarget').value='192.0.2.9:514';await ui.fire('syslogTarget:input');
-  await ui.fire('syslogForm:submit');
-  assert.equal(ui.posts().length,1);
-  assert.equal(ui.element('statusToast').textContent,'Die Syslog-Einstellungen konnten nicht gespeichert werden. Prüfe den Status.');
-  assert.equal(ui.element('syslogTarget').value,'192.0.2.9:514');
+  ui.element('syslogTarget').value='syslog.example.com:514';
+  const submit=ui.fire('syslogForm:submit');
+  await settle();
+  assert.equal(ui.element('syslogSave').textContent,'Prüfe …');
+  finish();
+  await submit;
+  await settle();
+  assert.equal(ui.element('syslogSave').textContent,'Speichern');
+  assert.equal(ui.element('settingsDialog').open,false);
 });
 
 test('unpaired: the code is shown and fetched with the home-network session token', async () => {

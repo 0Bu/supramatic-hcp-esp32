@@ -18,6 +18,24 @@ inline constexpr size_t SERVER_BUFFER_SIZE = MAX_SERVER_LENGTH + 1;
 inline constexpr uint64_t kSyslogTcpProbeTimeoutMs = 800;
 inline constexpr uint64_t kSyslogTcpProbeHoldMs    = 60000;
 inline constexpr uint64_t kSyslogTcpProbeRetryMs   = 10000;
+inline constexpr uint64_t kSyslogSaveDnsTimeoutMs  = 2000;
+
+enum class ProbeReason : uint8_t {
+    None,
+    Pending,
+    Ok,
+    NoWifi,
+    Dns,
+    Refused,
+    Timeout,
+    Unreachable,
+};
+
+struct VerifyResult {
+    ProbeReason reason = ProbeReason::Unreachable;
+    int         error{};
+    bool        cancelled{};
+};
 
 constexpr bool syslog_tcp_probe_port_valid(uint16_t port) noexcept { return port != 0; }
 
@@ -26,6 +44,73 @@ constexpr bool syslog_tcp_probe_connected(int err) noexcept { return err == 0 ||
 constexpr bool syslog_tcp_probe_hold_active(bool hold_active, uint64_t checked_at,
                                             uint64_t now_ms) noexcept {
     return hold_active && now_ms >= checked_at && (now_ms - checked_at) < kSyslogTcpProbeHoldMs;
+}
+
+constexpr ProbeReason syslog_probe_reason_from_errno(int err) noexcept {
+    if (syslog_tcp_probe_connected(err)) return ProbeReason::Ok;
+    if (err == ECONNREFUSED) return ProbeReason::Refused;
+    if (err == ETIMEDOUT) return ProbeReason::Timeout;
+    return ProbeReason::Unreachable;
+}
+
+constexpr const char* syslog_probe_reason_name(ProbeReason reason) noexcept {
+    switch (reason) {
+    case ProbeReason::None:
+        return "none";
+    case ProbeReason::Pending:
+        return "pending";
+    case ProbeReason::Ok:
+        return "ok";
+    case ProbeReason::NoWifi:
+        return "no_wifi";
+    case ProbeReason::Dns:
+        return "dns";
+    case ProbeReason::Refused:
+        return "refused";
+    case ProbeReason::Timeout:
+        return "timeout";
+    case ProbeReason::Unreachable:
+        return "unreachable";
+    }
+    return "unreachable";
+}
+
+constexpr const char* syslog_save_probe_http_message(ProbeReason reason) noexcept {
+    switch (reason) {
+    case ProbeReason::None:
+    case ProbeReason::Ok:
+        return "Syslog settings saved";
+    case ProbeReason::NoWifi:
+        return "Wi-Fi is not connected";
+    case ProbeReason::Dns:
+        return "Syslog DNS lookup failed";
+    case ProbeReason::Refused:
+        return "Syslog connection refused";
+    case ProbeReason::Pending:
+    case ProbeReason::Timeout:
+        return "Syslog connection timed out";
+    case ProbeReason::Unreachable:
+        return "Syslog target unreachable";
+    }
+    return "Syslog target unreachable";
+}
+
+constexpr int syslog_save_probe_http_status(ProbeReason reason) noexcept {
+    switch (reason) {
+    case ProbeReason::None:
+    case ProbeReason::Ok:
+        return 200;
+    case ProbeReason::NoWifi:
+        return 503;
+    case ProbeReason::Pending:
+    case ProbeReason::Timeout:
+        return 504;
+    case ProbeReason::Dns:
+    case ProbeReason::Refused:
+    case ProbeReason::Unreachable:
+        return 502;
+    }
+    return 502;
 }
 
 struct Config {

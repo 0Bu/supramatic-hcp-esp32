@@ -4,6 +4,9 @@
 #include <cstring>
 #include <fcntl.h>
 #ifdef ESP_PLATFORM
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/dns.h"
 #include "lwip/ip_addr.h"
 #include "lwip/sockets.h"
@@ -11,6 +14,7 @@
 #include <atomic>
 #else
 #include <arpa/inet.h>
+#include <chrono>
 #include <netdb.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -19,12 +23,29 @@
 
 namespace supramatic::syslog::udp {
 namespace {
+uint64_t monotonic_ms() {
+#ifdef ESP_PLATFORM
+    return static_cast<uint64_t>(esp_timer_get_time() / 1000);
+#else
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+#endif
+}
+
 #ifdef ESP_PLATFORM
 // Single-slot lock-free handoff between monitoring io_task and lwIP tcpip_thread.
 std::atomic<bool>     req_pending{false};
 std::atomic<uint32_t> req_token{0};
 char                  req_hostname[SERVER_BUFFER_SIZE]{};
 std::atomic<uint64_t> dns_result{0};
+
+// Separate single-slot handoff exclusive to httpd save-time verification.
+std::atomic<bool>     save_req_pending{false};
+std::atomic<uint32_t> save_req_token{0};
+char                  save_req_hostname[SERVER_BUFFER_SIZE]{};
+std::atomic<uint64_t> save_dns_result{0};
+uint32_t              save_next_token{0};
 
 // io_task-exclusive state.
 uint32_t active_token{0};
@@ -95,7 +116,142 @@ ResolveResult try_start(const char* host, size_t len) {
     }
     return {ResolveStatus::Pending, 0, 0};
 }
+
+void publish_save_dns_payload(uint32_t token, uint32_t payload) {
+    const uint64_t prev       = save_dns_result.load(std::memory_order_relaxed);
+    const uint32_t prev_token = static_cast<uint32_t>(prev >> 32);
+    if (prev_token != 0 && static_cast<int32_t>(token - prev_token) <= 0) return;
+    save_dns_result.store((static_cast<uint64_t>(token) << 32) | payload,
+                          std::memory_order_release);
+}
+
+void save_dns_found_cb(const char*, const ip_addr_t* ipaddr, void* arg) {
+    const uint32_t token = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
+    publish_save_dns_payload(token, encode_ip_or_error(ipaddr, EHOSTUNREACH));
+}
+
+void save_dns_start_cb(void*) {
+    if (!save_req_pending.load(std::memory_order_acquire)) return;
+    char host[SERVER_BUFFER_SIZE]{};
+    std::memcpy(host, save_req_hostname, sizeof(host));
+    host[sizeof(host) - 1] = '\0';
+    const uint32_t token   = save_req_token.load(std::memory_order_relaxed);
+    save_req_pending.store(false, std::memory_order_release);
+
+    ip_addr_t addr{};
+#if LWIP_IPV4 && LWIP_IPV6
+    const err_t err = dns_gethostbyname_addrtype(
+        host, &addr, save_dns_found_cb, reinterpret_cast<void*>(static_cast<uintptr_t>(token)),
+        LWIP_DNS_ADDRTYPE_IPV4);
+#else
+    const err_t err = dns_gethostbyname(host, &addr, save_dns_found_cb,
+                                        reinterpret_cast<void*>(static_cast<uintptr_t>(token)));
 #endif
+    if (err == ERR_OK) {
+        publish_save_dns_payload(token, encode_ip_or_error(&addr, EHOSTUNREACH));
+    } else if (err != ERR_INPROGRESS) {
+        const int posix_err = (err == ERR_MEM) ? ENOMEM : EHOSTUNREACH;
+        publish_save_dns_payload(token, static_cast<uint32_t>(posix_err) & 0xFFFFU);
+    }
+}
+
+VerifyResult resolve_blocking_save(const char* host, size_t len, uint32_t timeout_ms,
+                                   uint32_t& ipv4_host, bool (*cancel)()) {
+    const uint64_t started_ms = monotonic_ms();
+    while (save_req_pending.load(std::memory_order_acquire)) {
+        if (cancel && cancel()) return {ProbeReason::Pending, ECANCELED, true};
+        if (monotonic_ms() - started_ms >= timeout_ms)
+            return {ProbeReason::Timeout, ETIMEDOUT, false};
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (cancel && cancel()) return {ProbeReason::Pending, ECANCELED, true};
+    if (++save_next_token == 0) save_next_token = 1;
+    const uint32_t token = save_next_token;
+    std::memset(save_req_hostname, 0, sizeof(save_req_hostname));
+    std::memcpy(save_req_hostname, host, len);
+    save_req_token.store(token, std::memory_order_relaxed);
+    save_req_pending.store(true, std::memory_order_release);
+    if (tcpip_try_callback(save_dns_start_cb, nullptr) != ERR_OK) {
+        save_req_pending.store(false, std::memory_order_release);
+        return {ProbeReason::Dns, ENOMEM, false};
+    }
+    for (;;) {
+        const uint64_t res = save_dns_result.load(std::memory_order_acquire);
+        if (static_cast<uint32_t>(res >> 32) == token) {
+            const uint32_t payload = static_cast<uint32_t>(res);
+            if (is_usable_ipv4_host(payload)) {
+                ipv4_host = payload;
+                return {ProbeReason::Ok, 0, false};
+            }
+            const int err = static_cast<int>(payload & 0xFFFFU);
+            return {ProbeReason::Dns, err ? err : EHOSTUNREACH, false};
+        }
+        if (cancel && cancel()) return {ProbeReason::Pending, ECANCELED, true};
+        const uint64_t elapsed = monotonic_ms() - started_ms;
+        if (elapsed >= timeout_ms) return {ProbeReason::Timeout, ETIMEDOUT, false};
+        const uint64_t   remaining = timeout_ms - elapsed;
+        const uint64_t   slice_ms  = remaining < 20 ? remaining : 20;
+        const TickType_t ticks     = pdMS_TO_TICKS(slice_ms);
+        vTaskDelay(ticks ? ticks : 1);
+    }
+}
+#endif
+
+ProbeResult finish_probe_socket(int probe_fd) {
+    int       so_err = 0;
+    socklen_t len    = sizeof(so_err);
+    if (::getsockopt(probe_fd, SOL_SOCKET, SO_ERROR, &so_err, &len) < 0) {
+        so_err = errno ? errno : EIO;
+    }
+    ::close(probe_fd);
+    if (syslog_tcp_probe_connected(so_err)) {
+        return {ProbeStatus::Reachable, -1, 0};
+    }
+    return {ProbeStatus::Unreachable, -1, so_err ? so_err : ECONNREFUSED};
+}
+
+VerifyResult wait_probe_result(int probe_fd, uint32_t timeout_ms, bool (*cancel)()) {
+    if (probe_fd < 0) return {ProbeReason::Unreachable, EBADF, false};
+    if (probe_fd >= FD_SETSIZE) {
+        ::close(probe_fd);
+        return {ProbeReason::Unreachable, EMFILE, false};
+    }
+    const uint64_t started_ms = monotonic_ms();
+    for (;;) {
+        if (cancel && cancel()) {
+            ::close(probe_fd);
+            return {ProbeReason::Pending, ECANCELED, true};
+        }
+        const uint64_t elapsed = monotonic_ms() - started_ms;
+        if (elapsed >= timeout_ms) {
+            ::close(probe_fd);
+            return {ProbeReason::Timeout, ETIMEDOUT, false};
+        }
+        const uint64_t remaining = timeout_ms - elapsed;
+        const uint32_t slice_ms  = remaining > 50 ? 50 : static_cast<uint32_t>(remaining);
+        fd_set         write_fds{};
+        fd_set         err_fds{};
+        FD_ZERO(&write_fds);
+        FD_ZERO(&err_fds);
+        FD_SET(probe_fd, &write_fds);
+        FD_SET(probe_fd, &err_fds);
+        timeval tv{};
+        tv.tv_sec       = static_cast<time_t>(slice_ms / 1000);
+        tv.tv_usec      = static_cast<suseconds_t>((slice_ms % 1000) * 1000);
+        const int ready = ::select(probe_fd + 1, nullptr, &write_fds, &err_fds, &tv);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            const int err = errno ? errno : EIO;
+            ::close(probe_fd);
+            return {syslog_probe_reason_from_errno(err), err, false};
+        }
+        if (ready > 0) {
+            const ProbeResult done = finish_probe_socket(probe_fd);
+            if (done.status == ProbeStatus::Reachable) return {ProbeReason::Ok, 0, false};
+            return {syslog_probe_reason_from_errno(done.error), done.error, false};
+        }
+    }
+}
 } // namespace
 
 int open() {
@@ -260,6 +416,40 @@ void close_probe(int probe_fd) {
     if (probe_fd >= 0) {
         ::close(probe_fd);
     }
+}
+
+VerifyResult probe_save_target(const Config& config, uint32_t dns_timeout_ms,
+                               uint32_t tcp_timeout_ms, bool (*cancel)()) {
+    if (!config.server[0]) return {ProbeReason::None, 0, false};
+    if (!valid_config(config) || !syslog_tcp_probe_port_valid(config.port)) {
+        return {ProbeReason::Unreachable, EINVAL, false};
+    }
+    if (cancel && cancel()) return {ProbeReason::Pending, ECANCELED, true};
+
+    uint32_t     ipv4_host{};
+    const size_t len = std::strlen(config.server);
+    if (!parse_ipv4_host(std::string_view(config.server, len), ipv4_host)) {
+#ifdef ESP_PLATFORM
+        const VerifyResult dns =
+            resolve_blocking_save(config.server, len, dns_timeout_ms, ipv4_host, cancel);
+        if (dns.cancelled || dns.reason != ProbeReason::Ok) return dns;
+#else
+        (void)dns_timeout_ms;
+        const ResolveResult res = resolve(config.server, true);
+        if (cancel && cancel()) return {ProbeReason::Pending, ECANCELED, true};
+        if (res.status != ResolveStatus::Resolved || !is_usable_ipv4_host(res.ipv4_host)) {
+            return {ProbeReason::Dns, res.error ? res.error : EHOSTUNREACH, false};
+        }
+        ipv4_host = res.ipv4_host;
+#endif
+    }
+
+    const ProbeResult started = start_probe({ipv4_host, config.port});
+    if (started.status == ProbeStatus::Reachable) return {ProbeReason::Ok, 0, false};
+    if (started.status == ProbeStatus::Unreachable) {
+        return {syslog_probe_reason_from_errno(started.error), started.error, false};
+    }
+    return wait_probe_result(started.socket, tcp_timeout_ms, cancel);
 }
 
 int send(int socket, const Endpoint& target, const char* packet, size_t bytes) {

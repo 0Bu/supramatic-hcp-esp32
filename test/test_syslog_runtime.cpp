@@ -24,6 +24,8 @@ syslog::udp::ResolveResult next_resolve_result{syslog::udp::ResolveStatus::Resol
                                                0};
 syslog::udp::ProbeResult   next_start_probe_result{syslog::udp::ProbeStatus::Reachable, -1, 0};
 syslog::udp::ProbeResult   next_poll_probe_result{syslog::udp::ProbeStatus::Reachable, -1, 0};
+syslog::VerifyResult       next_save_probe_result{syslog::ProbeReason::Ok, 0, false};
+unsigned                   save_probe_calls{};
 } // namespace
 esp_err_t syslog::load_config(Config& config) {
     config = saved;
@@ -74,6 +76,13 @@ void syslog::udp::close_probe(int fd) {
     assert(fd == open_mock_probe_fd && open_mock_probe_fd >= 0);
     open_mock_probe_fd = -1;
     ++probe_closes;
+}
+syslog::VerifyResult syslog::udp::probe_save_target(const Config&, uint32_t dns_ms, uint32_t tcp_ms,
+                                                    bool (*cancel)()) {
+    assert(dns_ms == kSyslogSaveDnsTimeoutMs && tcp_ms == kSyslogTcpProbeTimeoutMs);
+    ++save_probe_calls;
+    if (cancel && cancel()) return {ProbeReason::Pending, ECANCELED, true};
+    return next_save_probe_result;
 }
 int syslog::udp::send(int fd, const Endpoint& target, const char* data, size_t bytes) {
     assert(fd == 7 && is_usable_ipv4_host(target.ipv4_host) && target.port);
@@ -400,12 +409,13 @@ int main() {
         assert(probe_starts == starts_a + 1 && probed_ips.back() == 0xC000022AU);
         assert(open_mock_probe_fd >= 0);
         assert(sends == sent_base + 1 && snapshot().state == std::string("sending") &&
-               !snapshot().reachable);
+               !snapshot().reachable && snapshot().probe_reason == syslog::ProbeReason::Pending);
 
         t += 200;
         next_poll_probe_result = {syslog::udp::ProbeStatus::Reachable, -1, 0};
         syslog::poll(true, t);
-        assert(open_mock_probe_fd < 0 && snapshot().reachable);
+        assert(open_mock_probe_fd < 0 && snapshot().reachable &&
+               snapshot().probe_reason == syslog::ProbeReason::Ok && snapshot().probe_error == 0);
 
         // Positive result is held for 60s before re-probing.
         const auto starts_hold = probe_starts;
@@ -432,7 +442,8 @@ int main() {
         t += 800;
         syslog::poll(true, t);
         assert(open_mock_probe_fd < 0 && probe_closes == closes_timeout + 1 &&
-               !snapshot().reachable);
+               !snapshot().reachable && snapshot().probe_reason == syslog::ProbeReason::Timeout &&
+               snapshot().probe_error == ETIMEDOUT);
         const uint64_t timeout_at     = t;
         const auto     sent_before_8c = sends;
         t += 100; // Advance past the 100ms UDP pacer after the t+799 poll.
@@ -452,12 +463,13 @@ int main() {
         // 8d. Wi-Fi disconnect clears reachable; reconnect probes again.
         t += 100;
         syslog::poll(false, t);
-        assert(!snapshot().reachable && snapshot().state == std::string("waiting_wifi"));
+        assert(!snapshot().reachable && snapshot().state == std::string("waiting_wifi") &&
+               snapshot().probe_reason == syslog::ProbeReason::NoWifi);
 
         // 8e. send_error clears reachable and closes any in-flight probe socket.
         t += 200;
         syslog::poll(true, t);
-        assert(snapshot().reachable);
+        assert(snapshot().reachable && snapshot().probe_reason == syslog::ProbeReason::Ok);
         t += 60000;
         next_start_probe_result = {syslog::udp::ProbeStatus::Pending, -1, 0};
         syslog::poll(true, t);
@@ -468,7 +480,9 @@ int main() {
         diagnostics::ram_log.append("tcp probe cleared on send_error", t);
         syslog::poll(true, t);
         assert(open_mock_probe_fd < 0 && probe_closes == closes_senderr + 1 &&
-               snapshot().state == std::string("send_error") && !snapshot().reachable);
+               snapshot().state == std::string("send_error") && !snapshot().reachable &&
+               snapshot().probe_reason == syslog::ProbeReason::Unreachable &&
+               snapshot().probe_error == ENOBUFS);
         const auto starts_backoff = probe_starts;
         syslog::poll(true, t + 100);
         assert(probe_starts == starts_backoff && open_mock_probe_fd < 0 && !snapshot().reachable);
@@ -482,11 +496,38 @@ int main() {
         next_start_probe_result = {syslog::udp::ProbeStatus::Reachable, -1, 0};
         t += 100;
         syslog::poll(true, t);
-        assert(probed_ips.back() == 0xC0000255U && snapshot().reachable);
+        assert(probed_ips.back() == 0xC0000255U && snapshot().reachable &&
+               snapshot().probe_reason == syslog::ProbeReason::Ok);
         t += 60000;
         next_resolve_result = {syslog::udp::ResolveStatus::Failed, 0, EHOSTUNREACH};
         syslog::poll(true, t);
-        assert(snapshot().state == std::string("dns_error") && !snapshot().reachable);
+        assert(snapshot().state == std::string("dns_error") && !snapshot().reachable &&
+               snapshot().probe_reason == syslog::ProbeReason::Dns &&
+               snapshot().probe_error == EHOSTUNREACH);
+
+        // 8g. Closed TCP port surfaces Refused immediately without blocking UDP forwarding.
+        assert(syslog::parse_config("192.0.2.99", "514", probe_cfg));
+        assert(syslog::configure(probe_cfg));
+        next_start_probe_result = {syslog::udp::ProbeStatus::Unreachable, -1, ECONNREFUSED};
+        t += 100;
+        syslog::poll(true, t);
+        assert(!snapshot().reachable && snapshot().probe_reason == syslog::ProbeReason::Refused &&
+               snapshot().probe_error == ECONNREFUSED);
+
+        // 8h. Synchronous save-time preflight verifies empty bypass, valid targets, failure, and
+        // cancel.
+        assert(syslog::verify_target(syslog::Config{}, nullptr).reason ==
+               syslog::ProbeReason::None);
+        syslog::Config bad_port{};
+        std::memcpy(bad_port.server, "192.0.2.8", sizeof("192.0.2.8"));
+        bad_port.port = 0;
+        assert(syslog::verify_target(bad_port, nullptr).reason == syslog::ProbeReason::Unreachable);
+        next_save_probe_result  = {syslog::ProbeReason::Refused, ECONNREFUSED, false};
+        const auto refused_save = syslog::verify_target(domain_probe_cfg, [] { return false; });
+        assert(refused_save.reason == syslog::ProbeReason::Refused && save_probe_calls == 1);
+        const auto canceled_save = syslog::verify_target(domain_probe_cfg, [] { return true; });
+        assert(canceled_save.cancelled && canceled_save.reason == syslog::ProbeReason::Pending &&
+               save_probe_calls == 2);
     }
     assert(open_mock_probe_fd < 0);
 

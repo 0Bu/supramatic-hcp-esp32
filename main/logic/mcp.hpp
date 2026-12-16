@@ -73,7 +73,8 @@ inline constexpr ToolInfo kTools[] = {
     {ToolKind::GetDoorState, "get_door_state",
      "Current door state, position, light, obstruction, and HCP bus freshness."},
     {ToolKind::GetSyslogStatus, "get_syslog_status",
-     "Syslog forwarding configuration, UDP state, and packet counters."},
+     "Syslog forwarding configuration, UDP state, advisory reachability probe, and packet "
+     "counters."},
     {ToolKind::GetOtaStatus, "get_ota_status",
      "Current OTA running slot, update state, and flash details."},
 };
@@ -795,12 +796,16 @@ inline int build_door_state_text(char* out, size_t cap, const GarageObservation&
 
 inline int build_syslog_status_text(char* out, size_t cap, const syslog::Config& config,
                                     const char* state, uint32_t sent, uint32_t dropped, int error,
-                                    bool storage_error, bool reachable = false) noexcept {
+                                    bool storage_error, bool reachable = false,
+                                    syslog::ProbeReason probe_reason = syslog::ProbeReason::None,
+                                    int                 probe_error  = 0) noexcept {
     return std::snprintf(out, cap,
                          "{\"server\":\"%s\",\"port\":%u,\"state\":\"%s\",\"reachable\":%s,"
+                         "\"probe_reason\":\"%s\",\"probe_error\":%d,"
                          "\"sent\":%u,\"dropped\":%u,\"error\":%d,\"storage_error\":%s}",
                          config.server, static_cast<unsigned>(config.port),
                          state ? state : "disabled", reachable ? "true" : "false",
+                         syslog::syslog_probe_reason_name(probe_reason), probe_error,
                          static_cast<unsigned>(sent), static_cast<unsigned>(dropped), error,
                          storage_error ? "true" : "false");
 }

@@ -30,13 +30,17 @@ Another controller may have caused the observed state.
 digest matches. Use `scripts/symbolize-crash.py` with the saved `get_diagnostics`
 report and that exact ELF in the pinned SDK.
 
-Settings accepts a UDP Syslog IPv4 address or DNS hostname and port. Hostnames
-are resolved non-blockingly to IPv4 (`resolving` / `dns_error` states). An
-advisory non-blocking TCP `connect()` probe (800 ms timeout, 60 s positive hold,
-10 s retry) checks host/port reachability (`reachable` in `GET /syslog`, MCP
-`get_syslog_status`, and UI `UDP · no reply`) without delaying or suppressing
-UDP log forwarding. Use bounded, redacted traces for startup, HCP and command
-diagnostics. `MEMORY_STAGE`
+Settings accepts a UDP Syslog IPv4 address or DNS hostname and port. When saving
+a non-empty target, the HTTP handler runs a bounded preflight check (up to 2 s
+DNS resolution and 800 ms non-blocking TCP `connect()`, no ARP or ICMP ping)
+and rejects unreachable or unresolved destinations without modifying NVS; an empty
+field disables Syslog immediately. At runtime, hostnames are resolved
+non-blockingly to IPv4 (`resolving` / `dns_error` states), and an advisory
+non-blocking TCP `connect()` probe (800 ms timeout, 60 s positive hold, 10 s
+retry) tracks host/port reachability (`reachable`, `probe_reason`, and
+`probe_error` in `GET /syslog` and MCP `get_syslog_status`; UI `UDP · no reply` /
+cause labels) without delaying or suppressing UDP log forwarding. Use bounded,
+redacted traces for startup, HCP and command diagnostics. `MEMORY_STAGE`
 shows boot and session milestones. `BOOT_HEAP` shows early OTA reserve crossings.
 `HCP_FEEDBACK_DROP` and `HCP_FEEDBACK_ANOMALY` record bounded raw register
 snapshots when live bus feedback loses validity, reports an unrecognized
