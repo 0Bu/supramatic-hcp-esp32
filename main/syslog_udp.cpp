@@ -12,6 +12,7 @@
 #else
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -169,6 +170,96 @@ void cancel_resolve() {
     active_token   = 0;
     start_deferred = false;
 #endif
+}
+
+ProbeResult start_probe(const Endpoint& target) {
+    if (!syslog_tcp_probe_port_valid(target.port) || !is_usable_ipv4_host(target.ipv4_host)) {
+        return {ProbeStatus::Unreachable, -1, EINVAL};
+    }
+
+    const int probe_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (probe_fd < 0) {
+        return {ProbeStatus::Unreachable, -1, errno};
+    }
+
+    if (probe_fd >= FD_SETSIZE) {
+        ::close(probe_fd);
+        return {ProbeStatus::Unreachable, -1, EMFILE};
+    }
+
+    const int flags = ::fcntl(probe_fd, F_GETFL, 0);
+    if (flags < 0 || ::fcntl(probe_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        const int err = errno ? errno : EIO;
+        ::close(probe_fd);
+        return {ProbeStatus::Unreachable, -1, err};
+    }
+
+    sockaddr_in address{};
+    address.sin_family      = AF_INET;
+    address.sin_port        = htons(target.port);
+    address.sin_addr.s_addr = htonl(target.ipv4_host);
+
+    if (::connect(probe_fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
+        ::close(probe_fd);
+        return {ProbeStatus::Reachable, -1, 0};
+    }
+
+    const int err = errno;
+    if (err == EINPROGRESS || err == EALREADY || err == EWOULDBLOCK) {
+        return {ProbeStatus::Pending, probe_fd, 0};
+    }
+
+    ::close(probe_fd);
+    return {syslog_tcp_probe_connected(err) ? ProbeStatus::Reachable : ProbeStatus::Unreachable, -1,
+            syslog_tcp_probe_connected(err) ? 0 : err};
+}
+
+ProbeResult poll_probe(int probe_fd) {
+    if (probe_fd < 0) {
+        return {ProbeStatus::Unreachable, -1, EBADF};
+    }
+    if (probe_fd >= FD_SETSIZE) {
+        ::close(probe_fd);
+        return {ProbeStatus::Unreachable, -1, EMFILE};
+    }
+
+    fd_set write_fds{};
+    fd_set err_fds{};
+    FD_ZERO(&write_fds);
+    FD_ZERO(&err_fds);
+    FD_SET(probe_fd, &write_fds);
+    FD_SET(probe_fd, &err_fds);
+
+    timeval   tv{};
+    const int ready = ::select(probe_fd + 1, nullptr, &write_fds, &err_fds, &tv);
+    if (ready < 0) {
+        if (errno == EINTR) {
+            return {ProbeStatus::Pending, probe_fd, 0};
+        }
+        const int err = errno ? errno : EIO;
+        ::close(probe_fd);
+        return {ProbeStatus::Unreachable, -1, err};
+    }
+    if (ready == 0) {
+        return {ProbeStatus::Pending, probe_fd, 0};
+    }
+
+    int       so_err = 0;
+    socklen_t len    = sizeof(so_err);
+    if (::getsockopt(probe_fd, SOL_SOCKET, SO_ERROR, &so_err, &len) < 0) {
+        so_err = errno ? errno : EIO;
+    }
+    ::close(probe_fd);
+    if (syslog_tcp_probe_connected(so_err)) {
+        return {ProbeStatus::Reachable, -1, 0};
+    }
+    return {ProbeStatus::Unreachable, -1, so_err ? so_err : ECONNREFUSED};
+}
+
+void close_probe(int probe_fd) {
+    if (probe_fd >= 0) {
+        ::close(probe_fd);
+    }
 }
 
 int send(int socket, const Endpoint& target, const char* packet, size_t bytes) {

@@ -533,6 +533,21 @@ test('Syslog prefills domain names and shows resolving and dns_error states',asy
     assert.equal(ui.element('syslogTarget').value,'syslog.example.com:1514');
   }
 });
+test('Syslog reflects advisory TCP reachability while preserving legacy omitted reachable field',async()=>{
+  for(const [reachable,label,active] of [
+    [true,'UDP aktiv','true'],
+    [false,'UDP · keine Antwort','false'],
+    [undefined,'UDP aktiv','true']
+  ]){
+    const status=reachable===undefined
+      ?{server:'syslog.example.com',port:514,state:'sending'}
+      :{server:'syslog.example.com',port:514,state:'sending',reachable};
+    const ui=loadUi((path,options,fallback)=>path==='/syslog'?ok(status):fallback(path));
+    await settle();
+    assert.equal(ui.element('syslogSummary').textContent,label);
+    assert.equal(ui.element('settingSyslog').getAttribute('data-active'),active);
+  }
+});
 test('Syslog accepts an empty field to disable forwarding and rejects invalid input without a POST',async()=>{
   const ui=loadSyslogUi();await settle();await ui.fire('settingSyslog:click');
   const input=ui.element('syslogTarget');

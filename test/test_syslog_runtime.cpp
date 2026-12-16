@@ -13,12 +13,17 @@
 using namespace supramatic;
 namespace {
 unsigned                   opens{}, closes{}, sends{}, saves{}, resolves{}, cancel_resolves{};
+unsigned                   probe_starts{}, probe_polls{}, probe_closes{};
+int                        open_mock_probe_fd = -1;
 bool                       open_failure{}, send_failure{}, storage_failure{};
 syslog::Config             saved;
 std::vector<std::string>   packets;
 std::vector<uint32_t>      sent_ips;
+std::vector<uint32_t>      probed_ips;
 syslog::udp::ResolveResult next_resolve_result{syslog::udp::ResolveStatus::Resolved, 0xC0000208U,
                                                0};
+syslog::udp::ProbeResult   next_start_probe_result{syslog::udp::ProbeStatus::Reachable, -1, 0};
+syslog::udp::ProbeResult   next_poll_probe_result{syslog::udp::ProbeStatus::Reachable, -1, 0};
 } // namespace
 esp_err_t syslog::load_config(Config& config) {
     config = saved;
@@ -44,8 +49,33 @@ syslog::udp::ResolveResult syslog::udp::resolve(const char* host, bool start) {
     if (start) ++resolves;
     return next_resolve_result;
 }
-void syslog::udp::cancel_resolve() { ++cancel_resolves; }
-int  syslog::udp::send(int fd, const Endpoint& target, const char* data, size_t bytes) {
+void                     syslog::udp::cancel_resolve() { ++cancel_resolves; }
+syslog::udp::ProbeResult syslog::udp::start_probe(const Endpoint& target) {
+    assert(is_usable_ipv4_host(target.ipv4_host) && target.port);
+    assert(open_mock_probe_fd < 0);
+    ++probe_starts;
+    probed_ips.push_back(target.ipv4_host);
+    if (next_start_probe_result.status == ProbeStatus::Pending) {
+        open_mock_probe_fd = 20;
+        return {ProbeStatus::Pending, open_mock_probe_fd, 0};
+    }
+    return next_start_probe_result;
+}
+syslog::udp::ProbeResult syslog::udp::poll_probe(int fd) {
+    assert(fd == open_mock_probe_fd && open_mock_probe_fd >= 0);
+    ++probe_polls;
+    if (next_poll_probe_result.status != ProbeStatus::Pending) {
+        open_mock_probe_fd = -1;
+        return {next_poll_probe_result.status, -1, next_poll_probe_result.error};
+    }
+    return {ProbeStatus::Pending, fd, 0};
+}
+void syslog::udp::close_probe(int fd) {
+    assert(fd == open_mock_probe_fd && open_mock_probe_fd >= 0);
+    open_mock_probe_fd = -1;
+    ++probe_closes;
+}
+int syslog::udp::send(int fd, const Endpoint& target, const char* data, size_t bytes) {
     assert(fd == 7 && is_usable_ipv4_host(target.ipv4_host) && target.port);
     ++sends;
     if (send_failure) {
@@ -351,6 +381,116 @@ int main() {
                snapshot().state == std::string("sending") && sent_ips.back() == 0xC000020EU);
     }
 
+    // 8. Advisory non-blocking TCP reachability probe lifecycle (hold, async completion, timeout,
+    //    quiesce, disconnect, DNS failure, send_error) without delaying UDP forwarding.
+    {
+        uint64_t       t = 0x100200000ULL;
+        syslog::Config probe_cfg;
+        assert(syslog::parse_config("192.0.2.42", "514", probe_cfg));
+        assert(syslog::configure(probe_cfg));
+        const auto sent_base = sends;
+
+        // 8a. Async Pending never blocks UDP delivery, and transitions to reachable on completion.
+        next_start_probe_result = {syslog::udp::ProbeStatus::Pending, -1, 0};
+        next_poll_probe_result  = {syslog::udp::ProbeStatus::Pending, -1, 0};
+        const auto starts_a     = probe_starts;
+        t += 1000;
+        diagnostics::ram_log.append("udp flows while tcp pending", t);
+        syslog::poll(true, t);
+        assert(probe_starts == starts_a + 1 && probed_ips.back() == 0xC000022AU);
+        assert(open_mock_probe_fd >= 0);
+        assert(sends == sent_base + 1 && snapshot().state == std::string("sending") &&
+               !snapshot().reachable);
+
+        t += 200;
+        next_poll_probe_result = {syslog::udp::ProbeStatus::Reachable, -1, 0};
+        syslog::poll(true, t);
+        assert(open_mock_probe_fd < 0 && snapshot().reachable);
+
+        // Positive result is held for 60s before re-probing.
+        const auto starts_hold = probe_starts;
+        syslog::poll(true, t + 59999);
+        assert(probe_starts == starts_hold && snapshot().reachable);
+        t += 60000;
+        syslog::poll(true, t);
+        assert(probe_starts == starts_hold + 1 && open_mock_probe_fd >= 0);
+
+        // 8b. OTA quiesce closes the open TCP probe socket immediately; resume starts a fresh one.
+        const auto closes_quiesce = probe_closes;
+        syslog::quiesce();
+        assert(open_mock_probe_fd < 0 && probe_closes == closes_quiesce + 1);
+
+        // 8c. Timeout after 800ms closes probe socket, sets reachable=false, waits 10s to retry,
+        //     while UDP forwarding continues unobstructed.
+        next_poll_probe_result = {syslog::udp::ProbeStatus::Pending, -1, 0};
+        t += 100;
+        syslog::poll(true, t);
+        assert(open_mock_probe_fd >= 0);
+        syslog::poll(true, t + 799);
+        assert(open_mock_probe_fd >= 0);
+        const auto closes_timeout = probe_closes;
+        t += 800;
+        syslog::poll(true, t);
+        assert(open_mock_probe_fd < 0 && probe_closes == closes_timeout + 1 &&
+               !snapshot().reachable);
+        const uint64_t timeout_at     = t;
+        const auto     sent_before_8c = sends;
+        t += 100; // Advance past the 100ms UDP pacer after the t+799 poll.
+        diagnostics::ram_log.append("udp flows while tcp unreachable", t);
+        syslog::poll(true, t);
+        assert(sends == sent_before_8c + 1 && snapshot().state == std::string("sending") &&
+               !snapshot().reachable);
+
+        const auto starts_retry = probe_starts;
+        syslog::poll(true, timeout_at + 9999);
+        assert(probe_starts == starts_retry);
+        next_start_probe_result = {syslog::udp::ProbeStatus::Reachable, -1, 0};
+        t                       = timeout_at + 10000;
+        syslog::poll(true, t);
+        assert(probe_starts == starts_retry + 1 && snapshot().reachable);
+
+        // 8d. Wi-Fi disconnect clears reachable; reconnect probes again.
+        t += 100;
+        syslog::poll(false, t);
+        assert(!snapshot().reachable && snapshot().state == std::string("waiting_wifi"));
+
+        // 8e. send_error clears reachable and closes any in-flight probe socket.
+        t += 200;
+        syslog::poll(true, t);
+        assert(snapshot().reachable);
+        t += 60000;
+        next_start_probe_result = {syslog::udp::ProbeStatus::Pending, -1, 0};
+        syslog::poll(true, t);
+        assert(open_mock_probe_fd >= 0);
+        send_failure              = true;
+        const auto closes_senderr = probe_closes;
+        t += 100;
+        diagnostics::ram_log.append("tcp probe cleared on send_error", t);
+        syslog::poll(true, t);
+        assert(open_mock_probe_fd < 0 && probe_closes == closes_senderr + 1 &&
+               snapshot().state == std::string("send_error") && !snapshot().reachable);
+        const auto starts_backoff = probe_starts;
+        syslog::poll(true, t + 100);
+        assert(probe_starts == starts_backoff && open_mock_probe_fd < 0 && !snapshot().reachable);
+        send_failure = false;
+
+        // 8f. Domain target probes resolved IP and clears reachable on DNS failure.
+        syslog::Config domain_probe_cfg;
+        assert(syslog::parse_config("probe.example.com", "1514", domain_probe_cfg));
+        assert(syslog::configure(domain_probe_cfg));
+        next_resolve_result     = {syslog::udp::ResolveStatus::Resolved, 0xC0000255U, 0};
+        next_start_probe_result = {syslog::udp::ProbeStatus::Reachable, -1, 0};
+        t += 100;
+        syslog::poll(true, t);
+        assert(probed_ips.back() == 0xC0000255U && snapshot().reachable);
+        t += 60000;
+        next_resolve_result = {syslog::udp::ResolveStatus::Failed, 0, EHOSTUNREACH};
+        syslog::poll(true, t);
+        assert(snapshot().state == std::string("dns_error") && !snapshot().reachable);
+    }
+    assert(open_mock_probe_fd < 0);
+
     std::puts("Syslog runtime: framing/severity, redaction, disabled/WiFi gates, socket reuse, "
-              "bounded drops/backoff, DNS domain resolution and checked configuration passed");
+              "bounded drops/backoff, DNS domain resolution, advisory TCP probe and checked "
+              "configuration passed");
 }

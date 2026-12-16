@@ -479,6 +479,7 @@ const translations={
  dnsError:["DNS error", "DNS-Fehler"],
  udpReady:["UDP ready", "UDP bereit"],
  udpActive:["UDP active", "UDP aktiv"],
+ udpUnreachable:["UDP · no reply", "UDP · keine Antwort"],
  sendError:["Send error", "Sendefehler"],
  saveFailed:["Could not save the configuration.", "Speichern fehlgeschlagen."],
  syslogAddressHint:["Enter an IPv4 address or hostname with an optional UDP port.", "IPv4-Adresse oder Hostnamen mit optionalem UDP-Port eingeben."],
@@ -1686,8 +1687,10 @@ function refreshSyslog(force=false){
    const labels={disabled:t('disabled'),waiting_wifi:t('waitingForWifi'),resolving:t('resolvingDns'),
     dns_error:t('dnsError'),ready:t('udpReady'),sending:t('udpActive'),
     send_error:t('sendError'),config_error:t('storageError')};
-   text('syslogSummary',data.storage_error?t('storageError'):labels[data.state]||t('ready'));
-   attribute('settingSyslog','data-active',String(!data.storage_error&&['ready','sending'].includes(data.state)));
+   const udpRunning=!data.storage_error&&['ready','sending'].includes(data.state);
+   const probeMissing=udpRunning&&data.reachable===false;
+   text('syslogSummary',data.storage_error?t('storageError'):probeMissing?t('udpUnreachable'):labels[data.state]||t('ready'));
+   attribute('settingSyslog','data-active',String(udpRunning&&!probeMissing));
    syslogIssue=data.storage_error?t('saveFailed'):'';
    if(syslogOpen())fillSyslog();
   }catch(error){

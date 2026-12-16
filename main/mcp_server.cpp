@@ -143,7 +143,7 @@ esp_err_t handle_post(httpd_req_t* req) {
             if (ok) {
                 const int count = build_syslog_status_text(
                     text, sizeof(text), report.config, report.state, report.sent, report.dropped,
-                    report.error, report.storage_error);
+                    report.error, report.storage_error, report.reachable);
                 if (count <= 0 || static_cast<size_t>(count) >= sizeof(text)) {
                     built_ok = false;
                     std::snprintf(text, sizeof(text), "{\"error\":\"syslog status unavailable\"}");

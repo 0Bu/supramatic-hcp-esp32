@@ -15,7 +15,7 @@ Diagnose a reachable `supramatic-hcp-esp32` board without modifying firmware, NV
 2. Fetch a per-boot LAN session token (`GET http://<host>/session`) and query the read-only MCP endpoint (`POST http://<host>/mcp` with `X-Setup-Token: <token>` and `Content-Type: application/json`):
    - `tools/call` `get_door_state` — door state, `raw_state`, `position_200`, `light_valid`, `light_on`, `actuator_error`, `obstruction_detected`, `connected`, `contact_age_ms`.
    - `tools/call` `get_ota_status` — running partition `slot`, update phase, development mode, `update_blocked`, `pending_verify`, `boot_confirmed`, and last attempt.
-   - `tools/call` `get_syslog_status` — collector host/port, active state, sent/dropped packets, socket errors.
+   - `tools/call` `get_syslog_status` — collector host/port, active state, advisory `reachable` probe result, sent/dropped packets, socket errors.
    - `tools/call` `get_diagnostics` — system info, heap/stack minima, HCP bus counters, UART/ULP `transport` stats, crash dump (`crash.build_match`), and redacted RAM log window.
 3. Read-only HTTP diagnostics for fields outside MCP:
    - `GET http://<host>/status` for Wi-Fi RSSI, IP/lease, reconnect counters, `door.command_receipt`, and `door.light_revision` (`POST /motion` also returns top-level `door_revision`).

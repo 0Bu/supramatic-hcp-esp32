@@ -18,9 +18,20 @@ struct ResolveResult {
     int           error{};
 };
 
+enum class ProbeStatus : uint8_t { Pending, Reachable, Unreachable };
+
+struct ProbeResult {
+    ProbeStatus status = ProbeStatus::Unreachable;
+    int         socket = -1;
+    int         error{};
+};
+
 int           open();
 ResolveResult resolve(const char* host, bool start);
 void          cancel_resolve();
+ProbeResult   start_probe(const Endpoint& target);
+ProbeResult   poll_probe(int socket);
+void          close_probe(int socket);
 int           send(int socket, const Endpoint& target, const char* packet, size_t bytes);
 void          close(int socket);
 } // namespace supramatic::syslog::udp

@@ -790,11 +790,13 @@ esp_err_t handle(httpd_req_t* req) {
                 char      body[384]{};
                 const int length = std::snprintf(
                     body, sizeof(body),
-                    "{\"server\":\"%s\",\"port\":%u,\"state\":\"%s\",\"sent\":%u,"
-                    "\"dropped\":%u,\"error\":%d,\"storage_error\":%s,\"hcp_diagnostics\":%s}",
+                    "{\"server\":\"%s\",\"port\":%u,\"state\":\"%s\",\"reachable\":%s,"
+                    "\"sent\":%u,\"dropped\":%u,\"error\":%d,\"storage_error\":%s,"
+                    "\"hcp_diagnostics\":%s}",
                     report.config.server, static_cast<unsigned>(report.config.port), report.state,
-                    static_cast<unsigned>(report.sent), static_cast<unsigned>(report.dropped),
-                    report.error, report.storage_error ? "true" : "false",
+                    report.reachable ? "true" : "false", static_cast<unsigned>(report.sent),
+                    static_cast<unsigned>(report.dropped), report.error,
+                    report.storage_error ? "true" : "false",
                     report.config.server[0] && !report.storage_error ? "true" : "false");
                 if (length < 0 || static_cast<size_t>(length) >= sizeof(body))
                     return error(req, 503, "Syslog status unavailable");

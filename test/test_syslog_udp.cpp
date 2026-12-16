@@ -63,6 +63,51 @@ int main() {
     supramatic::syslog::udp::cancel_resolve();
     supramatic::syslog::udp::close(sender);
     ::close(receiver);
-    std::puts("Syslog UDP: real loopback delivery, hostname resolution, and invalid endpoint "
-              "rejection passed");
+
+    // Non-blocking TCP reachability probe: listening loopback socket vs closed port vs bad target.
+    {
+        const int listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        assert(listener >= 0);
+        sockaddr_in listen_addr{};
+        listen_addr.sin_family      = AF_INET;
+        listen_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        assert(::bind(listener, reinterpret_cast<sockaddr*>(&listen_addr), sizeof(listen_addr)) ==
+               0);
+        assert(::listen(listener, 1) == 0);
+        socklen_t listen_len = sizeof(listen_addr);
+        assert(getsockname(listener, reinterpret_cast<sockaddr*>(&listen_addr), &listen_len) == 0);
+        const uint16_t listen_port = ntohs(listen_addr.sin_port);
+
+        auto probe = supramatic::syslog::udp::start_probe({INADDR_LOOPBACK, listen_port});
+        for (unsigned spin = 0;
+             spin < 50 && probe.status == supramatic::syslog::udp::ProbeStatus::Pending; ++spin) {
+            usleep(1000);
+            probe = supramatic::syslog::udp::poll_probe(probe.socket);
+        }
+        assert(probe.status == supramatic::syslog::udp::ProbeStatus::Reachable);
+        assert(probe.socket < 0 && probe.error == 0);
+        ::close(listener);
+
+        // Now listener is closed, so probe must report Unreachable without blocking.
+        probe = supramatic::syslog::udp::start_probe({INADDR_LOOPBACK, listen_port});
+        for (unsigned spin = 0;
+             spin < 50 && probe.status == supramatic::syslog::udp::ProbeStatus::Pending; ++spin) {
+            usleep(1000);
+            probe = supramatic::syslog::udp::poll_probe(probe.socket);
+        }
+        assert(probe.status == supramatic::syslog::udp::ProbeStatus::Unreachable);
+        assert(probe.socket < 0 && probe.error != 0);
+
+        for (const auto bad : {supramatic::syslog::udp::Endpoint{0x00000000U, 514},
+                               supramatic::syslog::udp::Endpoint{0xE0000001U, 514},
+                               supramatic::syslog::udp::Endpoint{INADDR_LOOPBACK, 0}}) {
+            const auto bad_res = supramatic::syslog::udp::start_probe(bad);
+            assert(bad_res.status == supramatic::syslog::udp::ProbeStatus::Unreachable);
+            assert(bad_res.socket < 0 && bad_res.error == EINVAL);
+        }
+    }
+
+    std::puts(
+        "Syslog UDP: real loopback delivery, TCP reachability probe, hostname resolution, and "
+        "invalid endpoint rejection passed");
 }

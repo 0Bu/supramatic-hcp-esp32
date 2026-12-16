@@ -3,6 +3,7 @@
 // and main/syslog.cpp, commit 8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5 (same author; see
 // docs/REUSE.md).
 #pragma once
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +14,19 @@
 namespace supramatic::syslog {
 inline constexpr size_t MAX_SERVER_LENGTH  = 127;
 inline constexpr size_t SERVER_BUFFER_SIZE = MAX_SERVER_LENGTH + 1;
+
+inline constexpr uint64_t kSyslogTcpProbeTimeoutMs = 800;
+inline constexpr uint64_t kSyslogTcpProbeHoldMs    = 60000;
+inline constexpr uint64_t kSyslogTcpProbeRetryMs   = 10000;
+
+constexpr bool syslog_tcp_probe_port_valid(uint16_t port) noexcept { return port != 0; }
+
+constexpr bool syslog_tcp_probe_connected(int err) noexcept { return err == 0 || err == EISCONN; }
+
+constexpr bool syslog_tcp_probe_hold_active(bool hold_active, uint64_t checked_at,
+                                            uint64_t now_ms) noexcept {
+    return hold_active && now_ms >= checked_at && (now_ms - checked_at) < kSyslogTcpProbeHoldMs;
+}
 
 struct Config {
     char     server[SERVER_BUFFER_SIZE]{};

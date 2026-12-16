@@ -4,6 +4,7 @@
 #include "logic/setup_config.hpp"
 #include "logic/setup_form.hpp"
 #include "logic/status_led.hpp"
+#include "logic/syslog_policy.hpp"
 #include "logic/wifi_credentials.hpp"
 #include "logic/wifi_rollback.hpp"
 
@@ -802,6 +803,30 @@ void test_form_content_type() {
     CHECK(!form_content_type("application/json"));
     CHECK(!form_content_type(""));
 }
+
+void test_syslog_tcp_probe_policy() {
+    using namespace supramatic::syslog;
+    static_assert(kSyslogTcpProbeTimeoutMs == 800);
+    static_assert(kSyslogTcpProbeHoldMs == 60000);
+    static_assert(kSyslogTcpProbeRetryMs == 10000);
+    static_assert(!syslog_tcp_probe_port_valid(0));
+    static_assert(syslog_tcp_probe_port_valid(1));
+    static_assert(syslog_tcp_probe_port_valid(514));
+    static_assert(syslog_tcp_probe_port_valid(65535));
+    CHECK(!syslog_tcp_probe_port_valid(0));
+    CHECK(syslog_tcp_probe_port_valid(514));
+    CHECK(syslog_tcp_probe_connected(0));
+    CHECK(syslog_tcp_probe_connected(EISCONN));
+    CHECK(!syslog_tcp_probe_connected(ECONNREFUSED));
+    CHECK(!syslog_tcp_probe_connected(ETIMEDOUT));
+    CHECK(!syslog_tcp_probe_connected(EHOSTUNREACH));
+    CHECK(!syslog_tcp_probe_connected(EINPROGRESS));
+    CHECK(!syslog_tcp_probe_hold_active(false, 1000, 1000));
+    CHECK(!syslog_tcp_probe_hold_active(true, 2000, 1999));
+    CHECK(syslog_tcp_probe_hold_active(true, 1000, 1000));
+    CHECK(syslog_tcp_probe_hold_active(true, 1000, 60999));
+    CHECK(!syslog_tcp_probe_hold_active(true, 1000, 61000));
+}
 } // namespace
 
 int main() {
@@ -823,6 +848,7 @@ int main() {
     test_http_body_reads();
     test_bounded_parser_corpus();
     test_form_content_type();
+    test_syslog_tcp_probe_policy();
     std::printf("provisioning logic: %u checks, %u failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

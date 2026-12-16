@@ -48,6 +48,7 @@ void     reset_destination(Snapshot& state, const Desired& next) {
     state.config        = next.config;
     state.storage_error = next.storage_error;
     state.error         = 0;
+    state.reachable     = false;
     state.state         = next.storage_error      ? "config_error"
                               : next.config.server[0] ? "waiting_wifi"
                                                       : "disabled";
@@ -68,6 +69,11 @@ bool                     resolve_in_flight{};
 uint64_t                 next_sequence{}, next_send{};
 uint64_t                 next_diagnostic_health{};
 bool                     publish_dirty{};
+int                      probe_socket = -1;
+uint32_t                 probe_ip{};
+uint16_t                 probe_port{};
+uint64_t                 probe_started{}, probe_checked_at{}, next_probe{};
+bool                     probe_hold_active{};
 void                     publish() {
     if (publication.test_and_set(std::memory_order_acquire)) {
         publish_dirty = true;
@@ -90,12 +96,88 @@ void reset_resolution() {
     resolve_started    = 0;
     resolve_in_flight  = false;
 }
+void close_probe_socket() {
+    if (probe_socket >= 0) udp::close_probe(probe_socket);
+    probe_socket = -1;
+}
+void reset_probe(bool clear_reachable = true) {
+    close_probe_socket();
+    probe_ip          = 0;
+    probe_port        = 0;
+    probe_started     = 0;
+    probe_checked_at  = 0;
+    next_probe        = 0;
+    probe_hold_active = false;
+    if (clear_reachable && current.reachable) {
+        current.reachable = false;
+        publish_dirty     = true;
+    }
+}
+void set_reachable(bool next_reachable) {
+    if (current.reachable != next_reachable) {
+        current.reachable = next_reachable;
+        publish_dirty     = true;
+    }
+}
+void advance_reachability_probe(uint32_t ipv4_host, uint16_t port, uint64_t now) {
+    if (probe_ip != ipv4_host || probe_port != port) {
+        reset_probe();
+        probe_ip   = ipv4_host;
+        probe_port = port;
+    }
+    if (probe_socket >= 0) {
+        const auto res = udp::poll_probe(probe_socket);
+        if (res.status == udp::ProbeStatus::Reachable) {
+            probe_socket      = -1;
+            probe_checked_at  = now;
+            probe_hold_active = true;
+            next_probe        = now + kSyslogTcpProbeHoldMs;
+            set_reachable(true);
+            return;
+        }
+        if (res.status == udp::ProbeStatus::Unreachable) {
+            probe_socket      = -1;
+            probe_checked_at  = now;
+            probe_hold_active = false;
+            next_probe        = now + kSyslogTcpProbeRetryMs;
+            set_reachable(false);
+            return;
+        }
+        if (now >= probe_started && (now - probe_started) >= kSyslogTcpProbeTimeoutMs) {
+            close_probe_socket();
+            probe_checked_at  = now;
+            probe_hold_active = false;
+            next_probe        = now + kSyslogTcpProbeRetryMs;
+            set_reachable(false);
+        }
+        return;
+    }
+    if (syslog_tcp_probe_hold_active(probe_hold_active, probe_checked_at, now)) return;
+    probe_hold_active = false;
+    if (now < next_probe) return;
+    const auto res = udp::start_probe({ipv4_host, port});
+    if (res.status == udp::ProbeStatus::Pending) {
+        probe_socket  = res.socket;
+        probe_started = now;
+        return;
+    }
+    probe_checked_at = now;
+    if (res.status == udp::ProbeStatus::Reachable) {
+        probe_hold_active = true;
+        next_probe        = now + kSyslogTcpProbeHoldMs;
+        set_reachable(true);
+        return;
+    }
+    next_probe = now + kSyslogTcpProbeRetryMs;
+    set_reachable(false);
+}
 bool apply_desired() {
     Desired next;
     if (!read_desired(next)) return false;
     if (next.generation != applied_generation) {
         close_socket();
         reset_resolution();
+        reset_probe(false);
         reset_destination(current, next);
         next_sequence = next_send = 0;
         hcp_trace                 = {};
@@ -173,12 +255,14 @@ void trace_hcp(const GarageObservation& observation, uint64_t now, const char* v
         }
     }
 }
+void quiesce() { close_probe_socket(); }
 void poll(bool connected, uint64_t now) {
     if (!apply_desired()) return;
     if (current.storage_error) connected = false;
     if (!current.config.server[0] || !connected) {
         close_socket();
         reset_resolution();
+        reset_probe();
         const char* next_state = current.storage_error      ? "config_error"
                                  : current.config.server[0] ? "waiting_wifi"
                                                             : "disabled";
@@ -191,9 +275,7 @@ void poll(bool connected, uint64_t now) {
     if (parse_ipv4_host(current.config.server, target_ipv4_host)) {
         if (std::strcmp(current.state, "waiting_wifi") == 0) {
             current.state = "ready";
-            publish();
-        } else if (publish_dirty) {
-            publish();
+            publish_dirty = true;
         }
     } else {
         auto apply_resolved = [&](uint32_t ipv4_host) {
@@ -212,6 +294,7 @@ void poll(bool connected, uint64_t now) {
                 return;
             }
             close_socket();
+            reset_probe();
             resolved_ipv4_host = 0;
             resolve_in_flight  = false;
             next_resolve       = now + DNS_RETRY_MS;
@@ -221,6 +304,7 @@ void poll(bool connected, uint64_t now) {
         };
         auto apply_dns_failure = [&](int err) {
             close_socket();
+            reset_probe();
             resolved_ipv4_host = 0;
             resolve_in_flight  = false;
             next_resolve       = now + DNS_RETRY_MS;
@@ -262,8 +346,11 @@ void poll(bool connected, uint64_t now) {
             return;
         }
         target_ipv4_host = resolved_ipv4_host;
-        if (publish_dirty) publish();
     }
+    if (std::strcmp(current.state, "send_error") != 0 || now >= next_send) {
+        advance_reachability_probe(target_ipv4_host, current.config.port, now);
+    }
+    if (publish_dirty) publish();
     if (now < next_send) return;
     next_send = now + 100; // At most ten datagrams/second, including after a queued burst.
     diagnostics::LogWindow window;
@@ -293,6 +380,7 @@ void poll(bool connected, uint64_t now) {
         current.error = error;
         current.state = "send_error";
         close_socket();
+        reset_probe();
         next_send = now + 5000; // No error logging feedback loop or per-line reconnect storm.
         if (!is_ipv4_address(current.config.server)) {
             udp::cancel_resolve();

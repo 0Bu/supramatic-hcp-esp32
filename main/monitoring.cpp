@@ -70,7 +70,9 @@ void io_task(void*) {
         io_quiesced.store(quiesced, std::memory_order_release);
         io_quiesce_exhausted.store(ota::ota_quiesce_exhausted(quiesce, transfer_active),
                                    std::memory_order_release);
-        if (!quiesced) {
+        if (quiesced) {
+            if (!was_quiesced && syslog::configuration_loaded()) syslog::quiesce();
+        } else {
             if (was_quiesced) {
                 for (auto service : {Service::Hap, Service::Matter}) {
                     auto& slot = slots[static_cast<size_t>(service)];
