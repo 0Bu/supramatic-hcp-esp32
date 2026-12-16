@@ -138,12 +138,13 @@ esp_err_t handle_post(httpd_req_t* req) {
         if (parsed.tool->kind == ToolKind::GetSyslogStatus) {
             syslog::Snapshot report{};
             const bool       ok = syslog::snapshot(report);
-            char             text[384]{};
+            char             text[448]{};
             bool             built_ok = ok;
             if (ok) {
                 const int count = build_syslog_status_text(
                     text, sizeof(text), report.config, report.state, report.sent, report.dropped,
-                    report.error, report.storage_error, report.reachable);
+                    report.error, report.storage_error, report.reachable, report.probe_reason,
+                    report.probe_error);
                 if (count <= 0 || static_cast<size_t>(count) >= sizeof(text)) {
                     built_ok = false;
                     std::snprintf(text, sizeof(text), "{\"error\":\"syslog status unavailable\"}");
@@ -151,7 +152,7 @@ esp_err_t handle_post(httpd_req_t* req) {
             } else {
                 std::snprintf(text, sizeof(text), "{\"error\":\"syslog status busy\"}");
             }
-            char resp[kRpcIdJsonBytes + 640]{};
+            char resp[kRpcIdJsonBytes + 768]{};
             return send_built(
                 req, resp,
                 build_tool_result_envelope(resp, sizeof(resp), parsed.id, text, !built_ok));

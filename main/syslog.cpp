@@ -49,6 +49,8 @@ void     reset_destination(Snapshot& state, const Desired& next) {
     state.storage_error = next.storage_error;
     state.error         = 0;
     state.reachable     = false;
+    state.probe_reason  = ProbeReason::None;
+    state.probe_error   = 0;
     state.state         = next.storage_error      ? "config_error"
                               : next.config.server[0] ? "waiting_wifi"
                                                       : "disabled";
@@ -100,7 +102,16 @@ void close_probe_socket() {
     if (probe_socket >= 0) udp::close_probe(probe_socket);
     probe_socket = -1;
 }
-void reset_probe(bool clear_reachable = true) {
+void set_probe_state(bool next_reachable, ProbeReason next_reason, int next_error) {
+    if (current.reachable != next_reachable || current.probe_reason != next_reason ||
+        current.probe_error != next_error) {
+        current.reachable    = next_reachable;
+        current.probe_reason = next_reason;
+        current.probe_error  = next_error;
+        publish_dirty        = true;
+    }
+}
+void reset_probe(bool clear_state = true) {
     close_probe_socket();
     probe_ip          = 0;
     probe_port        = 0;
@@ -108,15 +119,8 @@ void reset_probe(bool clear_reachable = true) {
     probe_checked_at  = 0;
     next_probe        = 0;
     probe_hold_active = false;
-    if (clear_reachable && current.reachable) {
-        current.reachable = false;
-        publish_dirty     = true;
-    }
-}
-void set_reachable(bool next_reachable) {
-    if (current.reachable != next_reachable) {
-        current.reachable = next_reachable;
-        publish_dirty     = true;
+    if (clear_state) {
+        set_probe_state(false, ProbeReason::None, 0);
     }
 }
 void advance_reachability_probe(uint32_t ipv4_host, uint16_t port, uint64_t now) {
@@ -132,7 +136,7 @@ void advance_reachability_probe(uint32_t ipv4_host, uint16_t port, uint64_t now)
             probe_checked_at  = now;
             probe_hold_active = true;
             next_probe        = now + kSyslogTcpProbeHoldMs;
-            set_reachable(true);
+            set_probe_state(true, ProbeReason::Ok, 0);
             return;
         }
         if (res.status == udp::ProbeStatus::Unreachable) {
@@ -140,7 +144,7 @@ void advance_reachability_probe(uint32_t ipv4_host, uint16_t port, uint64_t now)
             probe_checked_at  = now;
             probe_hold_active = false;
             next_probe        = now + kSyslogTcpProbeRetryMs;
-            set_reachable(false);
+            set_probe_state(false, syslog_probe_reason_from_errno(res.error), res.error);
             return;
         }
         if (now >= probe_started && (now - probe_started) >= kSyslogTcpProbeTimeoutMs) {
@@ -148,7 +152,7 @@ void advance_reachability_probe(uint32_t ipv4_host, uint16_t port, uint64_t now)
             probe_checked_at  = now;
             probe_hold_active = false;
             next_probe        = now + kSyslogTcpProbeRetryMs;
-            set_reachable(false);
+            set_probe_state(false, ProbeReason::Timeout, ETIMEDOUT);
         }
         return;
     }
@@ -159,17 +163,22 @@ void advance_reachability_probe(uint32_t ipv4_host, uint16_t port, uint64_t now)
     if (res.status == udp::ProbeStatus::Pending) {
         probe_socket  = res.socket;
         probe_started = now;
+        if (!current.reachable && (current.probe_reason == ProbeReason::None ||
+                                   current.probe_reason == ProbeReason::NoWifi ||
+                                   current.probe_reason == ProbeReason::Dns)) {
+            set_probe_state(false, ProbeReason::Pending, 0);
+        }
         return;
     }
     probe_checked_at = now;
     if (res.status == udp::ProbeStatus::Reachable) {
         probe_hold_active = true;
         next_probe        = now + kSyslogTcpProbeHoldMs;
-        set_reachable(true);
+        set_probe_state(true, ProbeReason::Ok, 0);
         return;
     }
     next_probe = now + kSyslogTcpProbeRetryMs;
-    set_reachable(false);
+    set_probe_state(false, syslog_probe_reason_from_errno(res.error), res.error);
 }
 bool apply_desired() {
     Desired next;
@@ -221,6 +230,13 @@ bool configure(const Config& config) {
     diagnostic_enabled.store(!failed && config.server[0], std::memory_order_release);
     return !failed;
 }
+VerifyResult verify_target(const Config& config, bool (*cancel)()) {
+    if (!config.server[0]) return {ProbeReason::None, 0, false};
+    if (!valid_config(config) || !syslog_tcp_probe_port_valid(config.port))
+        return {ProbeReason::Unreachable, EINVAL, false};
+    return udp::probe_save_target(config, static_cast<uint32_t>(kSyslogSaveDnsTimeoutMs),
+                                  static_cast<uint32_t>(kSyslogTcpProbeTimeoutMs), cancel);
+}
 bool configuration_loaded() {
     return diagnostic_configuration_loaded.load(std::memory_order_acquire);
 }
@@ -263,6 +279,9 @@ void poll(bool connected, uint64_t now) {
         close_socket();
         reset_resolution();
         reset_probe();
+        if (current.config.server[0] && !current.storage_error && !connected) {
+            set_probe_state(false, ProbeReason::NoWifi, 0);
+        }
         const char* next_state = current.storage_error      ? "config_error"
                                  : current.config.server[0] ? "waiting_wifi"
                                                             : "disabled";
@@ -295,6 +314,7 @@ void poll(bool connected, uint64_t now) {
             }
             close_socket();
             reset_probe();
+            set_probe_state(false, ProbeReason::Dns, EINVAL);
             resolved_ipv4_host = 0;
             resolve_in_flight  = false;
             next_resolve       = now + DNS_RETRY_MS;
@@ -305,10 +325,12 @@ void poll(bool connected, uint64_t now) {
         auto apply_dns_failure = [&](int err) {
             close_socket();
             reset_probe();
+            const int dns_err = err ? err : EHOSTUNREACH;
+            set_probe_state(false, ProbeReason::Dns, dns_err);
             resolved_ipv4_host = 0;
             resolve_in_flight  = false;
             next_resolve       = now + DNS_RETRY_MS;
-            current.error      = err ? err : EHOSTUNREACH;
+            current.error      = dns_err;
             current.state      = "dns_error";
             publish_dirty      = true;
         };
@@ -381,6 +403,7 @@ void poll(bool connected, uint64_t now) {
         current.state = "send_error";
         close_socket();
         reset_probe();
+        set_probe_state(false, ProbeReason::Unreachable, error);
         next_send = now + 5000; // No error logging feedback loop or per-line reconnect storm.
         if (!is_ipv4_address(current.config.server)) {
             udp::cancel_resolve();

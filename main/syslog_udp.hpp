@@ -32,6 +32,8 @@ void          cancel_resolve();
 ProbeResult   start_probe(const Endpoint& target);
 ProbeResult   poll_probe(int socket);
 void          close_probe(int socket);
+VerifyResult  probe_save_target(const Config& config, uint32_t dns_timeout_ms,
+                                uint32_t tcp_timeout_ms, bool (*cancel)() = nullptr);
 int           send(int socket, const Endpoint& target, const char* packet, size_t bytes);
 void          close(int socket);
 } // namespace supramatic::syslog::udp

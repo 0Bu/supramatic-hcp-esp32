@@ -181,6 +181,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
 .status-dot[data-state="ok"]::before { background:var(--green); }
 .status-dot[data-state="warn"]::before { background:var(--amber); }
 .dialog-hint { color:var(--muted); font-size:.82rem; line-height:1.45; }
+.dialog-error { color:#fca5a5; font-size:.82rem; line-height:1.45; }
 @media (forced-colors:active) {
  :where(button,input):focus-visible {
   --focus-fill:Highlight; --focus-text:HighlightText; forced-color-adjust:none;
@@ -332,6 +333,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
    <form id="syslogForm" class="dialog-form" novalidate>
     <div class="field"><label for="syslogTarget">Server (Host:PORT)</label><input id="syslogTarget" inputmode="url" placeholder="syslog.example.com:514" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="syslogHint" disabled></div>
     <p id="syslogHint" data-i18n="syslogHint">Leave this field empty to disable Syslog.</p>
+    <p id="syslogError" class="dialog-error" role="alert" hidden></p>
     <div class="dialog-actions">
      <button id="syslogCancel" type="button" data-i18n="cancel">Cancel</button><button id="syslogSave" class="primary" type="submit" disabled data-i18n="save">Save</button>
     </div>
@@ -480,8 +482,18 @@ const translations={
  udpReady:["UDP ready", "UDP bereit"],
  udpActive:["UDP active", "UDP aktiv"],
  udpUnreachable:["UDP · no reply", "UDP · keine Antwort"],
+ udpChecking:["UDP · checking", "UDP · prüfe"],
+ udpRefused:["UDP · port closed", "UDP · Port geschlossen"],
+ udpTimeout:["UDP · timeout", "UDP · Timeout"],
+ udpTargetUnreachable:["UDP · unreachable", "UDP · nicht erreichbar"],
+ checkingConnection:["Checking…", "Prüfe …"],
  sendError:["Send error", "Sendefehler"],
  saveFailed:["Could not save the configuration.", "Speichern fehlgeschlagen."],
+ wifiNotConnected:["Wi-Fi is not connected.", "WLAN ist nicht verbunden."],
+ syslogDnsFailed:["Could not resolve the Syslog hostname.", "Syslog-Hostname konnte nicht aufgelöst werden."],
+ syslogRefused:["Could not reach the Syslog port (connection refused).", "Syslog-Port hat die Verbindung abgelehnt (Port geschlossen)."],
+ syslogTimeout:["Syslog connection check timed out.", "Zeitüberschreitung bei der Syslog-Verbindungsprüfung."],
+ syslogTargetUnreachable:["Syslog target is unreachable.", "Syslog-Ziel ist nicht erreichbar."],
  syslogAddressHint:["Enter an IPv4 address or hostname with an optional UDP port.", "IPv4-Adresse oder Hostnamen mit optionalem UDP-Port eingeben."],
  invalidSyslogHost:["Enter a valid IPv4 address or hostname.", "Gültige IPv4-Adresse oder gültigen Hostnamen eingeben."],
  invalidUdpPort:["The UDP port must be between 1 and 65535.", "UDP-Port muss zwischen 1 und 65535 liegen."],
@@ -594,6 +606,11 @@ const deviceErrors={
  "Home-network session expired":"sessionExpired",
  "HomeKit is not ready":"homekitNotReady",
  "Invalid Syslog target":"invalidSyslogTarget",
+ "Wi-Fi is not connected":"wifiNotConnected",
+ "Syslog DNS lookup failed":"syslogDnsFailed",
+ "Syslog connection refused":"syslogRefused",
+ "Syslog connection timed out":"syslogTimeout",
+ "Syslog target unreachable":"syslogTargetUnreachable",
  "Syslog persistence failed; refresh status":"syslogSaveFailed",
  "Invalid garage card name":"invalidCardName",
  "Garage card name persistence failed; refresh status":"cardNameSaveFailed",
@@ -1218,7 +1235,7 @@ function refresh(force=false){
  })();
  return reading;
 }
-async function mutate(path,fields,stillAllowed,onAccepted){
+async function mutate(path,fields,stillAllowed,onAccepted,onError){
  if(busy||!token||!statusFresh())return false;
  const session=token, generation=visibilityGeneration;
  busy=true;controls();notify('');
@@ -1234,7 +1251,9 @@ async function mutate(path,fields,stillAllowed,onAccepted){
   accepted=true;
  }catch(error){
   const reason=errorMessage(error);
-  notify(sent&&!error.status?t('actionUnconfirmed',{reason}):reason);
+  const message=sent&&!error.status?t('actionUnconfirmed',{reason}):reason;
+  if(onError)onError(message,error);
+  else notify(message);
  }finally{
   busy=false;token='';controls();await refresh();
  }
@@ -1621,6 +1640,7 @@ el('matterClosedClose').addEventListener('click',()=>{if(!busy)settings.close();
 el('syslogCancel').addEventListener('click',()=>{if(!busy)settings.close();});
 settings.addEventListener('close',()=>{
  if(settings.open)return;
+ clearSyslogError();
  renderNotice();
  if(activePanel)el('setting'+activePanel).focus({preventScroll:true});
  activePanel=null;
@@ -1687,9 +1707,12 @@ function refreshSyslog(force=false){
    const labels={disabled:t('disabled'),waiting_wifi:t('waitingForWifi'),resolving:t('resolvingDns'),
     dns_error:t('dnsError'),ready:t('udpReady'),sending:t('udpActive'),
     send_error:t('sendError'),config_error:t('storageError')};
+   const probeLabels={pending:t('udpChecking'),refused:t('udpRefused'),timeout:t('udpTimeout'),
+    unreachable:t('udpTargetUnreachable')};
    const udpRunning=!data.storage_error&&['ready','sending'].includes(data.state);
    const probeMissing=udpRunning&&data.reachable===false;
-   text('syslogSummary',data.storage_error?t('storageError'):probeMissing?t('udpUnreachable'):labels[data.state]||t('ready'));
+   const probeLabel=Object.hasOwn(probeLabels,data.probe_reason)?probeLabels[data.probe_reason]:t('udpUnreachable');
+   text('syslogSummary',data.storage_error?t('storageError'):probeMissing?probeLabel:labels[data.state]||t('ready'));
    attribute('settingSyslog','data-active',String(udpRunning&&!probeMissing));
    syslogIssue=data.storage_error?t('saveFailed'):'';
    if(syslogOpen())fillSyslog();
@@ -1707,12 +1730,18 @@ function refreshSyslog(force=false){
  return syslogRead;
 }
 function clearSyslogError(){
+ text('syslogError','');
+ update('syslogError','hidden',true);
  attribute('syslogTarget','aria-invalid',null);
 }
-function syslogError(value){
- notify(value);
+function syslogInlineError(value){
+ text('syslogError',value);
+ update('syslogError','hidden',false);
  attribute('syslogTarget','aria-invalid','true');
  syslogTarget.focus();
+}
+function syslogError(value){
+ syslogInlineError(value);
 }
 function validSyslogServer(server){
  const parts=server.split('.');
@@ -1738,10 +1767,16 @@ el('syslogForm').addEventListener('submit',async event=>{
   syslogError(t('invalidUdpPort'));return;
  }
  const normalizedServer=server?server.toLowerCase():'';
- if(await mutate('/syslog',{server:normalizedServer,port,confirm:'SYSLOG'},
-    ()=>state.hap_ready&&!state.pending&&!state.storage_error)){
-  syslogConfig={server:normalizedServer,port:Number(port)};
-  if(syslogOpen())settings.close();
+ if(normalizedServer)text('syslogSave',t('checkingConnection'));
+ try{
+  if(await mutate('/syslog',{server:normalizedServer,port,confirm:'SYSLOG'},
+     ()=>state.hap_ready&&!state.pending&&!state.storage_error,undefined,
+     message=>syslogInlineError(message))){
+   syslogConfig={server:normalizedServer,port:Number(port)};
+   if(syslogOpen())settings.close();
+  }
+ }finally{
+  text('syslogSave',t('save'));
  }
  if(syslogRead)await syslogRead;
  await refreshSyslog();

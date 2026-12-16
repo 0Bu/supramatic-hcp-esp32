@@ -572,6 +572,7 @@ esp_err_t reply(httpd_req_t* req, int status, const char* body) {
                        : status == 409 ? "409 Conflict"
                        : status == 413 ? "413 Payload Too Large"
                        : status == 415 ? "415 Unsupported Media Type"
+                       : status == 502 ? "502 Bad Gateway"
                        : status == 504 ? "504 Gateway Timeout"
                                        : "503 Service Unavailable";
     httpd_resp_set_status(req, line);
@@ -740,6 +741,23 @@ esp_err_t send_status(httpd_req_t* req, const View& view) {
         return error(req, 503, "Status response exceeds buffer");
     return reply(req, 200, body);
 }
+esp_err_t verify_syslog_save_target(httpd_req_t* req, const View& view,
+                                    const syslog::Config& target) {
+    if (!target.server[0]) return ESP_OK;
+    if (ota::transfer_active()) return error(req, 409, "Firmware update in progress");
+    if (!view.connected) {
+        return error(req, syslog::syslog_save_probe_http_status(syslog::ProbeReason::NoWifi),
+                     syslog::syslog_save_probe_http_message(syslog::ProbeReason::NoWifi));
+    }
+    const auto probe = syslog::verify_target(target, [] { return ota::transfer_active(); });
+    if (probe.cancelled || ota::transfer_active())
+        return error(req, 409, "Firmware update in progress");
+    if (probe.reason != syslog::ProbeReason::Ok) {
+        return error(req, syslog::syslog_save_probe_http_status(probe.reason),
+                     syslog::syslog_save_probe_http_message(probe.reason));
+    }
+    return ESP_OK;
+}
 esp_err_t handle(httpd_req_t* req) {
     const monitoring::HttpOperation deadline(req->method == HTTP_POST &&
                                              std::strcmp(req->uri, "/ota") == 0);
@@ -787,16 +805,18 @@ esp_err_t handle(httpd_req_t* req) {
             if (std::strcmp(req->uri, "/syslog") == 0) {
                 syslog::Snapshot report;
                 if (!syslog::snapshot(report)) return error(req, 503, "Syslog status busy");
-                char      body[384]{};
+                char      body[448]{};
                 const int length = std::snprintf(
                     body, sizeof(body),
                     "{\"server\":\"%s\",\"port\":%u,\"state\":\"%s\",\"reachable\":%s,"
+                    "\"probe_reason\":\"%s\",\"probe_error\":%d,"
                     "\"sent\":%u,\"dropped\":%u,\"error\":%d,\"storage_error\":%s,"
                     "\"hcp_diagnostics\":%s}",
                     report.config.server, static_cast<unsigned>(report.config.port), report.state,
-                    report.reachable ? "true" : "false", static_cast<unsigned>(report.sent),
-                    static_cast<unsigned>(report.dropped), report.error,
-                    report.storage_error ? "true" : "false",
+                    report.reachable ? "true" : "false",
+                    syslog::syslog_probe_reason_name(report.probe_reason), report.probe_error,
+                    static_cast<unsigned>(report.sent), static_cast<unsigned>(report.dropped),
+                    report.error, report.storage_error ? "true" : "false",
                     report.config.server[0] && !report.storage_error ? "true" : "false");
                 if (length < 0 || static_cast<size_t>(length) >= sizeof(body))
                     return error(req, 503, "Syslog status unavailable");
@@ -1003,8 +1023,12 @@ esp_err_t handle(httpd_req_t* req) {
         request.action   = action;
         std::memcpy(request.token, form.token, sizeof(request.token));
         request.door_name = form.name;
-        if (logging && !syslog::parse_config(form.server, form.port, request.syslog_target))
-            return error(req, 400, "Expected IPv4 or hostname and UDP port 1-65535");
+        if (logging) {
+            if (!syslog::parse_config(form.server, form.port, request.syslog_target))
+                return error(req, 400, "Expected IPv4 or hostname and UDP port 1-65535");
+            const esp_err_t verify = verify_syslog_save_target(req, view, request.syslog_target);
+            if (verify != ESP_OK) return verify;
+        }
 
         if (xQueueSend(requests, &request, 0) != pdTRUE) return error(req, 503, "Management busy");
         const auto wait_started = now_ms();
