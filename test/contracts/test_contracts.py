@@ -353,3 +353,79 @@ class MetadataContracts(unittest.TestCase):
             )
             self.assertNotEqual(bad_pin.returncode, 0)
             self.assertIn("invalid esp-matter-toolchain.txt pin", bad_pin.stderr)
+
+
+class HostTestRunnerContracts(unittest.TestCase):
+    def test_host_test_run_compacts_pass_dumps_failure_and_supports_verbose(self):
+        lib = ROOT / "scripts/host-test-lib.sh"
+        with tempfile.TemporaryDirectory(prefix="supramatic-runner-contract-") as directory:
+            tmp = Path(directory)
+            passing = tmp / "test-sample-pass.sh"
+            passing.write_text(
+                "#!/usr/bin/env bash\nset -euo pipefail\n"
+                "echo 'noisy stdout tick'\necho 'noisy stderr tick' >&2\n",
+                encoding="utf-8",
+            )
+            passing.chmod(0o755)
+            failing = tmp / "test-sample-fail.sh"
+            failing.write_text(
+                "#!/usr/bin/env bash\nset -euo pipefail\n"
+                "echo 'failing stdout context'\necho 'failing stderr detail' >&2\nexit 42\n",
+                encoding="utf-8",
+            )
+            failing.chmod(0o755)
+
+            env = dict(os.environ, TMPDIR=str(tmp), HOST_TEST_LOG_DIR=str(tmp))
+            env.pop("SUPRAMATIC_VERBOSE_TESTS", None)
+
+            res_pass = subprocess.run(
+                ["bash", "-c", f'source "{lib}" && host_test_run "{passing}"'],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res_pass.returncode, 0, res_pass.stderr)
+            self.assertRegex(res_pass.stdout.strip(), r"^PASS test-sample-pass\.sh\s+\(\d+s\)$")
+            self.assertEqual(res_pass.stderr, "")
+            self.assertNotIn("noisy stdout tick", res_pass.stdout)
+            self.assertEqual(list(tmp.glob("supramatic-test-log.*")), [])
+
+            res_fail = subprocess.run(
+                ["bash", "-c", f'source "{lib}" && host_test_run "{failing}"'],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res_fail.returncode, 42)
+            self.assertRegex(res_fail.stderr, r"^FAIL test-sample-fail\.sh\s+\(exit 42, \d+s\)\n")
+            self.assertIn("failing stdout context", res_fail.stderr)
+            self.assertIn("failing stderr detail", res_fail.stderr)
+            self.assertEqual(list(tmp.glob("supramatic-test-log.*")), [])
+
+            verbose_env = dict(env, SUPRAMATIC_VERBOSE_TESTS="1")
+            res_verbose = subprocess.run(
+                ["bash", "-c", f'source "{lib}" && host_test_run "{passing}"'],
+                env=verbose_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res_verbose.returncode, 0)
+            self.assertIn("==> test-sample-pass.sh", res_verbose.stdout)
+            self.assertIn("noisy stdout tick", res_verbose.stdout)
+            self.assertIn("noisy stderr tick", res_verbose.stderr)
+
+            res_verbose_fail = subprocess.run(
+                ["bash", "-c", f'source "{lib}" && host_test_run "{failing}"'],
+                env=verbose_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res_verbose_fail.returncode, 42)
+            self.assertIn("failing stdout context", res_verbose_fail.stdout)
+            self.assertIn("failing stderr detail", res_verbose_fail.stderr)
+
+    def test_runtime_and_sanitizer_runners_keep_expected_script_coverage(self):
+        runtime_text = (ROOT / "scripts/run-runtime-integration-tests.sh").read_text(encoding="utf-8")
+        sanitizer_text = (ROOT / "scripts/run-sanitizer-tests.sh").read_text(encoding="utf-8")
+        pattern = r'(?m)^host_test_run "\$root/scripts/(test-[^"]+\.sh)"$'
+        runtime_scripts = re.findall(pattern, runtime_text)
+        sanitizer_scripts = re.findall(pattern, sanitizer_text)
+        self.assertGreaterEqual(len(runtime_scripts), 17)
+        self.assertEqual(len(runtime_scripts), len(set(runtime_scripts)))
+        self.assertIn("export SUPRAMATIC_SANITIZERS=1\n", sanitizer_text)
+        expected_sanitizer_scripts = [
+            name for name in runtime_scripts if name not in {"test-home-ui.sh", "test-installer.sh"}
+        ]
+        self.assertEqual(sanitizer_scripts, expected_sanitizer_scripts)
