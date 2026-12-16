@@ -149,9 +149,11 @@ namespace hap_backend {
 void probe() { ++probes; }
 } // namespace hap_backend
 namespace syslog {
+int  quiesces{};
 bool configured() { return trace_boot_heap; }
 bool configuration_loaded() { return log_loaded; }
 void trace_hcp(const GarageObservation&, uint64_t, const char*, const uint8_t*, uint64_t) {}
+void quiesce() { ++quiesces; }
 void poll(bool, uint64_t now) {
     ++log_polls;
     last_syslog_poll_now = now;
@@ -308,16 +310,18 @@ int main(int argc, char** argv) {
     }
     // Active OTA transfer quiesces io_task probes and syslog forwarding while keeping Io beat
     // alive.
-    ota_active               = true;
-    const auto probes_before = probes;
-    const auto logs_before   = log_polls;
+    ota_active                 = true;
+    const auto probes_before   = probes;
+    const auto logs_before     = log_polls;
+    const auto quiesces_before = syslog::quiesces;
     clock_ms += 5000;
     stop_after = 1;
     delays     = 0;
     try {
         tasks[1](nullptr);
     } catch (const Stop&) {}
-    assert(probes == probes_before && log_polls == logs_before);
+    assert(probes == probes_before && log_polls == logs_before &&
+           syslog::quiesces == quiesces_before + 1);
     // Active OTA excuses HeapWatch from raising a critical heap fault.
     owner_live = true;
     heap_block = 2048;

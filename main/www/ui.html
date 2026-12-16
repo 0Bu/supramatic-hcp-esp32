@@ -330,7 +330,7 @@ dialog::backdrop { background:#020617b8; animation:fade .15s ease-out; }
   </div>
   <div id="syslogPanel" class="dialog-body" hidden>
    <form id="syslogForm" class="dialog-form" novalidate>
-    <div class="field"><label for="syslogTarget">Server (IP:PORT)</label><input id="syslogTarget" inputmode="url" placeholder="192.0.2.10:514" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="syslogHint" disabled></div>
+    <div class="field"><label for="syslogTarget">Server (Host:PORT)</label><input id="syslogTarget" inputmode="url" placeholder="syslog.example.com:514" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="syslogHint" disabled></div>
     <p id="syslogHint" data-i18n="syslogHint">Leave this field empty to disable Syslog.</p>
     <div class="dialog-actions">
      <button id="syslogCancel" type="button" data-i18n="cancel">Cancel</button><button id="syslogSave" class="primary" type="submit" disabled data-i18n="save">Save</button>
@@ -475,12 +475,15 @@ const translations={
  ready:["Ready", "Bereit"],
  invalidSyslogStatus:["Invalid Syslog status.", "Ungültiger Syslog-Status."],
  waitingForWifi:["Waiting for Wi-Fi", "Wartet auf WLAN"],
+ resolvingDns:["Resolving DNS", "DNS wird aufgelöst"],
+ dnsError:["DNS error", "DNS-Fehler"],
  udpReady:["UDP ready", "UDP bereit"],
  udpActive:["UDP active", "UDP aktiv"],
+ udpUnreachable:["UDP · no reply", "UDP · keine Antwort"],
  sendError:["Send error", "Sendefehler"],
  saveFailed:["Could not save the configuration.", "Speichern fehlgeschlagen."],
- syslogAddressHint:["Enter an IPv4 address with an optional UDP port.", "Server als IPv4-Adresse mit optionalem UDP-Port eingeben."],
- invalidIpv4:["Enter a valid IPv4 address.", "Gültige IPv4-Adresse eingeben."],
+ syslogAddressHint:["Enter an IPv4 address or hostname with an optional UDP port.", "IPv4-Adresse oder Hostnamen mit optionalem UDP-Port eingeben."],
+ invalidSyslogHost:["Enter a valid IPv4 address or hostname.", "Gültige IPv4-Adresse oder gültigen Hostnamen eingeben."],
  invalidUdpPort:["The UDP port must be between 1 and 65535.", "UDP-Port muss zwischen 1 und 65535 liegen."],
  invalidSession:["Session is invalid. Refresh the page and try again.", "Sitzung ungültig. Lade die Seite neu und versuche es erneut."],
  homekitStorageNotReady:["HomeKit storage is not ready.", "Der HomeKit-Speicher ist noch nicht bereit."],
@@ -500,7 +503,7 @@ const translations={
  unknownCommand:["Unknown command.", "Unbekannter Befehl."],
  invalidPosition:["Invalid target position.", "Ungültige Zielposition."],
  confirmationRequired:["Confirm the action and try again.", "Bestätige die Aktion und versuche es erneut."],
- invalidSyslogTarget:["Enter a valid IPv4 address and UDP port from 1 to 65535.", "Gib eine gültige IPv4-Adresse und einen UDP-Port von 1 bis 65535 ein."],
+ invalidSyslogTarget:["Enter a valid IPv4 address or hostname and UDP port from 1 to 65535.", "Gib eine gültige IPv4-Adresse oder einen Hostnamen und einen UDP-Port von 1 bis 65535 ein."],
  managementBusy:["Device is busy. Try again.", "Gerät ist beschäftigt. Erneut versuchen."],
  outcomeUnknown:["Outcome unknown. Refresh the status before trying again.", "Ergebnis unbekannt. Prüfe den Status, bevor du es erneut versuchst."],
  outOfMemory:["The device has insufficient memory.", "Das Gerät hat zu wenig freien Speicher."],
@@ -567,6 +570,7 @@ const deviceErrors={
  "Home-network access required":"homeNetworkRequired",
  "GET requires an empty body":"invalidRequest",
  "Syslog status busy":"syslogBusy",
+ "Syslog status unavailable":"invalidSyslogStatus",
  "Storage unavailable; no configuration was erased":"storageUnchanged",
  "Not found":"notFound",
  "Method not allowed":"invalidRequest",
@@ -580,6 +584,7 @@ const deviceErrors={
  "Invalid form":"invalidRequest",
  "Explicit confirmation required":"confirmationRequired",
  "Unexpected fields":"invalidRequest",
+ "Expected IPv4 or hostname and UDP port 1-65535":"invalidSyslogTarget",
  "Expected IPv4 server and UDP port 1-65535":"invalidSyslogTarget",
  "Management busy":"managementBusy",
  "Outcome unknown; refresh status before retrying":"outcomeUnknown",
@@ -1679,10 +1684,13 @@ function refreshSyslog(force=false){
    // A read started before saving may complete while the mutation is pending.
    if(busy)return;
    syslogConfig=data;
-   const labels={disabled:t('disabled'),waiting_wifi:t('waitingForWifi'),ready:t('udpReady'),
-    sending:t('udpActive'),send_error:t('sendError'),config_error:t('storageError')};
-   text('syslogSummary',data.storage_error?t('storageError'):labels[data.state]||t('ready'));
-   attribute('settingSyslog','data-active',String(!data.storage_error&&['ready','sending'].includes(data.state)));
+   const labels={disabled:t('disabled'),waiting_wifi:t('waitingForWifi'),resolving:t('resolvingDns'),
+    dns_error:t('dnsError'),ready:t('udpReady'),sending:t('udpActive'),
+    send_error:t('sendError'),config_error:t('storageError')};
+   const udpRunning=!data.storage_error&&['ready','sending'].includes(data.state);
+   const probeMissing=udpRunning&&data.reachable===false;
+   text('syslogSummary',data.storage_error?t('storageError'):probeMissing?t('udpUnreachable'):labels[data.state]||t('ready'));
+   attribute('settingSyslog','data-active',String(udpRunning&&!probeMissing));
    syslogIssue=data.storage_error?t('saveFailed'):'';
    if(syslogOpen())fillSyslog();
   }catch(error){
@@ -1706,6 +1714,14 @@ function syslogError(value){
  attribute('syslogTarget','aria-invalid','true');
  syslogTarget.focus();
 }
+function validSyslogServer(server){
+ const parts=server.split('.');
+ if(parts.length===4&&parts.every(p=>/^(0|[1-9][0-9]{0,2})$/.test(p)&&Number(p)<=255)&&
+    Number(parts[0])!==0&&Number(parts[0])<224)return true;
+ if(server.length>127)return false;
+ if(!parts.every(p=>p.length>=1&&p.length<=63&&/^[a-z0-9-]+$/i.test(p)&&p[0]!=='-'&&p[p.length-1]!=='-'))return false;
+ return !/^[0-9]+$/.test(parts[parts.length-1]);
+}
 el('syslogForm').addEventListener('submit',async event=>{
  event.preventDefault();
  if(el('syslogSave').disabled||!syslogOpen())return;
@@ -1715,17 +1731,16 @@ el('syslogForm').addEventListener('submit',async event=>{
  if(extra!==undefined||(!server&&target)){
   syslogError(t('syslogAddressHint'));return;
  }
- const parts=server.split('.');
- if(server&&(parts.length!==4||!parts.every(p=>/^(0|[1-9][0-9]{0,2})$/.test(p)&&Number(p)<=255)||
-    Number(parts[0])===0||Number(parts[0])>=224)){
-  syslogError(t('invalidIpv4'));return;
+ if(server&&!validSyslogServer(server)){
+  syslogError(t('invalidSyslogHost'));return;
  }
  if(!/^[0-9]{1,5}$/.test(port)||Number(port)<1||Number(port)>65535){
   syslogError(t('invalidUdpPort'));return;
  }
- if(await mutate('/syslog',{server,port,confirm:'SYSLOG'},
+ const normalizedServer=server?server.toLowerCase():'';
+ if(await mutate('/syslog',{server:normalizedServer,port,confirm:'SYSLOG'},
     ()=>state.hap_ready&&!state.pending&&!state.storage_error)){
-  syslogConfig={server,port:Number(port)};
+  syslogConfig={server:normalizedServer,port:Number(port)};
   if(syslogOpen())settings.close();
  }
  if(syslogRead)await syslogRead;

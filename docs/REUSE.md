@@ -13,11 +13,12 @@
   `946db823cef2c987b5c6d065096c38ae27752151` and `9e20c1a`.
   [MIT notice](../LICENSES/daikin-MIT.txt).
 - Same-author patterns from Tesla Key ESP32 (`930b6967b296dab8a08c72890eb4e9662344621a`,
-  `8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5`, `78423d3cb3fdadf50b0e3ac01428cbdc06a136d8`)
-  and Daikin Altherma ESP32 (`0b68a8ddf80cf7442b49bebe729e89b085cefea2`) are
-  relicensed under MIT by the sole author for SDK, test, supervision, web UI,
-  Syslog, crash attribution, internal-RAM recovery, HTTP/OTA shedding, bounded
-  background quiesce, and two-phase OTA validation headroom.
+  `8e1273a62cddbcc619082fa6e52bbaa01ca2bfc5`, `78423d3cb3fdadf50b0e3ac01428cbdc06a136d8`,
+  `df71a13e`) and Daikin Altherma ESP32 (`0b68a8ddf80cf7442b49bebe729e89b085cefea2`,
+  `0901d58e`) are relicensed under MIT by the sole author for SDK, test, supervision,
+  web UI, Syslog (including non-blocking advisory TCP reachability probing), crash
+  attribution, internal-RAM recovery, HTTP/OTA shedding, bounded background quiesce,
+  and two-phase OTA validation headroom.
 - HomeKit setup-code banlist rules in `main/logic/pairing_config.hpp` follow
   HomeSpan ([MIT notice](../LICENSES/HomeSpan-MIT.txt)).
 - Pinned SDKs and managed components (`dependencies.lock*`, `esp-idf-toolchain.txt`,

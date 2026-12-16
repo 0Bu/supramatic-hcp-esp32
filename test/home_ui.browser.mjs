@@ -38,10 +38,10 @@ async function checkBottomFeedback(page,text,dialogId){
 async function checkBrowserLanguages(browser,engine){
  const messages={
   en:{door:'Open garage door',title:'Garage door',light:'Light',lightOff:'Off',wifi:'Wi-Fi',
-   save:'Save',ipv4:'Enter a valid IPv4 address.',busy:'Device is busy. Try again.',
+   save:'Save',ipv4:'Enter a valid IPv4 address or hostname.',busy:'Device is busy. Try again.',
    offline:'Cannot reach device',connection:'Connection lost. Checking again.'},
   de:{door:'Garagentor öffnen',title:'Garagentor',light:'Licht',lightOff:'Aus',wifi:'WLAN',
-   save:'Speichern',ipv4:'Gültige IPv4-Adresse eingeben.',busy:'Gerät ist beschäftigt. Erneut versuchen.',
+   save:'Speichern',ipv4:'Gültige IPv4-Adresse oder gültigen Hostnamen eingeben.',busy:'Gerät ist beschäftigt. Erneut versuchen.',
    offline:'Nicht erreichbar',connection:'Verbindung verloren. Sie wird erneut geprüft.'}
  };
  for(const {locale,languages,language,checkDetails} of [
@@ -104,7 +104,13 @@ async function checkBrowserLanguages(browser,engine){
     await target.fill('192.0.2.9:1514');
     await save.click();
     await checkBottomFeedback(page,expected.busy,'settingsDialog');
-    assert.deepEqual(posts,[{server:'192.0.2.9',port:'1514',confirm:'SYSLOG',token:'a'.repeat(32)}]);
+    await target.fill('Syslog.Example.COM:1514');
+    await save.click();
+    await checkBottomFeedback(page,expected.busy,'settingsDialog');
+    assert.deepEqual(posts,[
+     {server:'192.0.2.9',port:'1514',confirm:'SYSLOG',token:'a'.repeat(32)},
+     {server:'syslog.example.com',port:'1514',confirm:'SYSLOG',token:'a'.repeat(32)}
+    ]);
     await page.keyboard.press('Escape');
     offline=true;
     await page.evaluate(()=>window.dispatchEvent(new Event('online')));

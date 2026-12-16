@@ -6,8 +6,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <cassert>
-#include <cstring>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 int main() {
     const int receiver = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     assert(receiver >= 0);
@@ -19,21 +20,94 @@ int main() {
     assert(getsockname(receiver, reinterpret_cast<sockaddr*>(&address), &bytes) == 0);
     timeval timeout{1, 0};
     assert(setsockopt(receiver, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
-    supramatic::syslog::Config config;
-    std::strcpy(config.server, "127.0.0.1");
-    config.port      = ntohs(address.sin_port);
-    const int sender = supramatic::syslog::udp::open();
+
+    uint32_t direct_ip{};
+    assert(supramatic::syslog::parse_ipv4_host("127.0.0.1", direct_ip));
+    assert(direct_ip == 0x7F000001U);
+    const supramatic::syslog::udp::Endpoint endpoint{direct_ip, ntohs(address.sin_port)};
+    const int                               sender = supramatic::syslog::udp::open();
     assert(sender >= 0 && (::fcntl(sender, F_GETFL) & O_NONBLOCK));
     const char* message = "<14>1 - supramatic-hcp-esp32 - - - - loopback test";
     for (unsigned i = 0; i < 2; ++i) {
-        assert(supramatic::syslog::udp::send(sender, config, message, std::strlen(message)) ==
+        assert(supramatic::syslog::udp::send(sender, endpoint, message, std::strlen(message)) ==
                static_cast<int>(std::strlen(message)));
         char data[320]{};
         assert(::recv(receiver, data, sizeof(data), 0) == static_cast<int>(std::strlen(message)));
         assert(std::strcmp(data, message) == 0);
     }
+
+    const auto localhost_res = supramatic::syslog::udp::resolve("localhost", true);
+    assert(localhost_res.status == supramatic::syslog::udp::ResolveStatus::Resolved);
+    assert(supramatic::syslog::is_usable_ipv4_host(localhost_res.ipv4_host));
+    const supramatic::syslog::udp::Endpoint local_endpoint{localhost_res.ipv4_host,
+                                                           ntohs(address.sin_port)};
+    assert(supramatic::syslog::udp::send(sender, local_endpoint, message, std::strlen(message)) ==
+           static_cast<int>(std::strlen(message)));
+    {
+        char data[320]{};
+        assert(::recv(receiver, data, sizeof(data), 0) == static_cast<int>(std::strlen(message)));
+        assert(std::strcmp(data, message) == 0);
+    }
+
+    const auto missing = supramatic::syslog::udp::resolve("nonexistent.invalid", true);
+    assert(missing.status == supramatic::syslog::udp::ResolveStatus::Failed);
+
+    for (const auto bad : {supramatic::syslog::udp::Endpoint{0x00000000U, 514},
+                           supramatic::syslog::udp::Endpoint{0xE0000001U, 514},
+                           supramatic::syslog::udp::Endpoint{0x7F000001U, 0}}) {
+        errno = 0;
+        assert(supramatic::syslog::udp::send(sender, bad, message, std::strlen(message)) == -1);
+        assert(errno == EINVAL);
+    }
+
+    supramatic::syslog::udp::cancel_resolve();
     supramatic::syslog::udp::close(sender);
     ::close(receiver);
-    std::puts("Syslog UDP: real loopback delivery through the production nonblocking reused socket "
-              "passed");
+
+    // Non-blocking TCP reachability probe: listening loopback socket vs closed port vs bad target.
+    {
+        const int listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        assert(listener >= 0);
+        sockaddr_in listen_addr{};
+        listen_addr.sin_family      = AF_INET;
+        listen_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        assert(::bind(listener, reinterpret_cast<sockaddr*>(&listen_addr), sizeof(listen_addr)) ==
+               0);
+        assert(::listen(listener, 1) == 0);
+        socklen_t listen_len = sizeof(listen_addr);
+        assert(getsockname(listener, reinterpret_cast<sockaddr*>(&listen_addr), &listen_len) == 0);
+        const uint16_t listen_port = ntohs(listen_addr.sin_port);
+
+        auto probe = supramatic::syslog::udp::start_probe({INADDR_LOOPBACK, listen_port});
+        for (unsigned spin = 0;
+             spin < 50 && probe.status == supramatic::syslog::udp::ProbeStatus::Pending; ++spin) {
+            usleep(1000);
+            probe = supramatic::syslog::udp::poll_probe(probe.socket);
+        }
+        assert(probe.status == supramatic::syslog::udp::ProbeStatus::Reachable);
+        assert(probe.socket < 0 && probe.error == 0);
+        ::close(listener);
+
+        // Now listener is closed, so probe must report Unreachable without blocking.
+        probe = supramatic::syslog::udp::start_probe({INADDR_LOOPBACK, listen_port});
+        for (unsigned spin = 0;
+             spin < 50 && probe.status == supramatic::syslog::udp::ProbeStatus::Pending; ++spin) {
+            usleep(1000);
+            probe = supramatic::syslog::udp::poll_probe(probe.socket);
+        }
+        assert(probe.status == supramatic::syslog::udp::ProbeStatus::Unreachable);
+        assert(probe.socket < 0 && probe.error != 0);
+
+        for (const auto bad : {supramatic::syslog::udp::Endpoint{0x00000000U, 514},
+                               supramatic::syslog::udp::Endpoint{0xE0000001U, 514},
+                               supramatic::syslog::udp::Endpoint{INADDR_LOOPBACK, 0}}) {
+            const auto bad_res = supramatic::syslog::udp::start_probe(bad);
+            assert(bad_res.status == supramatic::syslog::udp::ProbeStatus::Unreachable);
+            assert(bad_res.socket < 0 && bad_res.error == EINVAL);
+        }
+    }
+
+    std::puts(
+        "Syslog UDP: real loopback delivery, TCP reachability probe, hostname resolution, and "
+        "invalid endpoint rejection passed");
 }

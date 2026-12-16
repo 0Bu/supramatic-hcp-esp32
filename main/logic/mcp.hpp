@@ -795,13 +795,14 @@ inline int build_door_state_text(char* out, size_t cap, const GarageObservation&
 
 inline int build_syslog_status_text(char* out, size_t cap, const syslog::Config& config,
                                     const char* state, uint32_t sent, uint32_t dropped, int error,
-                                    bool storage_error) noexcept {
+                                    bool storage_error, bool reachable = false) noexcept {
     return std::snprintf(out, cap,
-                         "{\"server\":\"%s\",\"port\":%u,\"state\":\"%s\",\"sent\":%u,"
-                         "\"dropped\":%u,\"error\":%d,\"storage_error\":%s}",
+                         "{\"server\":\"%s\",\"port\":%u,\"state\":\"%s\",\"reachable\":%s,"
+                         "\"sent\":%u,\"dropped\":%u,\"error\":%d,\"storage_error\":%s}",
                          config.server, static_cast<unsigned>(config.port),
-                         state ? state : "disabled", static_cast<unsigned>(sent),
-                         static_cast<unsigned>(dropped), error, storage_error ? "true" : "false");
+                         state ? state : "disabled", reachable ? "true" : "false",
+                         static_cast<unsigned>(sent), static_cast<unsigned>(dropped), error,
+                         storage_error ? "true" : "false");
 }
 
 inline int build_tool_result_envelope(char* out, size_t cap, const RpcId& id, const char* text,

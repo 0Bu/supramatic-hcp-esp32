@@ -13,12 +13,14 @@ struct Snapshot {
     uint32_t    sent{}, dropped{};
     int         error{};
     bool        storage_error{};
+    bool        reachable{};
 };
 // The setup owner alone loads/saves configuration; the independent IO task owns UDP.
 // Poll reads the existing redacted RAM ring; log producers never perform network I/O.
 void initialize();
 bool configure(const Config& config);
 void poll(bool connected, uint64_t now_ms);
+void quiesce();
 bool snapshot(Snapshot& output); // bounded try-copy; never waits for the owner
 bool configuration_loaded();
 bool configured(); // Lock-free diagnostic gate, independent of current Wi-Fi delivery.

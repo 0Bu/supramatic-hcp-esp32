@@ -138,17 +138,23 @@ esp_err_t handle_post(httpd_req_t* req) {
         if (parsed.tool->kind == ToolKind::GetSyslogStatus) {
             syslog::Snapshot report{};
             const bool       ok = syslog::snapshot(report);
-            char             text[256]{};
+            char             text[384]{};
+            bool             built_ok = ok;
             if (ok) {
-                build_syslog_status_text(text, sizeof(text), report.config, report.state,
-                                         report.sent, report.dropped, report.error,
-                                         report.storage_error);
+                const int count = build_syslog_status_text(
+                    text, sizeof(text), report.config, report.state, report.sent, report.dropped,
+                    report.error, report.storage_error, report.reachable);
+                if (count <= 0 || static_cast<size_t>(count) >= sizeof(text)) {
+                    built_ok = false;
+                    std::snprintf(text, sizeof(text), "{\"error\":\"syslog status unavailable\"}");
+                }
             } else {
                 std::snprintf(text, sizeof(text), "{\"error\":\"syslog status busy\"}");
             }
-            char resp[kRpcIdJsonBytes + 512]{};
-            return send_built(req, resp,
-                              build_tool_result_envelope(resp, sizeof(resp), parsed.id, text, !ok));
+            char resp[kRpcIdJsonBytes + 640]{};
+            return send_built(
+                req, resp,
+                build_tool_result_envelope(resp, sizeof(resp), parsed.id, text, !built_ok));
         }
         if (parsed.tool->kind == ToolKind::GetOtaStatus) {
             static char text[2048];

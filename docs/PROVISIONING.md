@@ -17,7 +17,9 @@ Link-local alone still permits recovery after a DHCPv4 timeout.
 
 The LAN management interface and UDP Syslog require a station IPv4 address.
 Open `http://supramatic-hcp-esp32.local/` or the station IPv4 address. Settings manages
-HomeKit pairing, code rotation, Matter pairing or unpairing, and Syslog. After
+HomeKit pairing, code rotation, Matter pairing or unpairing, and Syslog (by IPv4
+address or DNS hostname resolving to IPv4, with an advisory non-blocking TCP
+reachability check that leaves UDP forwarding unblocked). After
 the last Matter fabric is removed, Settings can reopen Matter setup with saved
 Wi-Fi and HomeKit intact. Select the garage card name to rename it, or select the
 firmware version at the bottom to check for stable updates; read-only diagnostics

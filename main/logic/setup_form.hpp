@@ -4,6 +4,7 @@
 // Its allocating substring search is replaced with a bounded, whole-form parser:
 // exact field names, rejection of duplicates and unknown fields, and atomic publication.
 #include "door_card_name.hpp"
+#include "syslog_policy.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,7 +30,7 @@ struct Form {
     char         password[65]{};
     char         token[33]{};
     char         confirm[8]{};
-    char         server[16]{}, port[6]{};
+    char         server[syslog::SERVER_BUFFER_SIZE]{}, port[6]{};
     DoorCardName name{};
     uint8_t      present = 0;
 

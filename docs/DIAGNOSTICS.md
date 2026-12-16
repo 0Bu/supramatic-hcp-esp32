@@ -30,9 +30,14 @@ Another controller may have caused the observed state.
 digest matches. Use `scripts/symbolize-crash.py` with the saved `get_diagnostics`
 report and that exact ELF in the pinned SDK.
 
-Settings accepts a UDP Syslog IPv4 address and port. Use bounded, redacted
-traces for startup, HCP and command diagnostics. `MEMORY_STAGE` shows boot
-and session milestones. `BOOT_HEAP` shows early OTA reserve crossings.
+Settings accepts a UDP Syslog IPv4 address or DNS hostname and port. Hostnames
+are resolved non-blockingly to IPv4 (`resolving` / `dns_error` states). An
+advisory non-blocking TCP `connect()` probe (800 ms timeout, 60 s positive hold,
+10 s retry) checks host/port reachability (`reachable` in `GET /syslog`, MCP
+`get_syslog_status`, and UI `UDP · no reply`) without delaying or suppressing
+UDP log forwarding. Use bounded, redacted traces for startup, HCP and command
+diagnostics. `MEMORY_STAGE`
+shows boot and session milestones. `BOOT_HEAP` shows early OTA reserve crossings.
 `HCP_FEEDBACK_DROP` and `HCP_FEEDBACK_ANOMALY` record bounded raw register
 snapshots when live bus feedback loses validity, reports an unrecognized
 state/position, or uses an unexpected register count. The count is the

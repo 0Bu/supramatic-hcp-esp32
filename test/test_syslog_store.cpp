@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "syslog_store.hpp"
+#include "logic/setup_config.hpp"
 #include "nvs.h"
 #include <cassert>
-#include <cstring>
-#include <vector>
 #include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
 using namespace supramatic::syslog;
 namespace {
 std::vector<uint8_t> stored;
@@ -36,7 +38,7 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* data, size_t*
     return ESP_OK;
 }
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char* key, const void* data, size_t bytes) {
-    assert(handle == 1 && std::strcmp(key, "syslog") == 0 && bytes == 32);
+    assert(handle == 1 && std::strcmp(key, "syslog") == 0 && (bytes == 32 || bytes == 144));
     ++sets;
     if (set_error) return set_error;
     stored.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + bytes);
@@ -84,7 +86,40 @@ int main() {
     open_error = ESP_OK;
     assert(opens == closes);
     assert(parse_config("", "514", config) && save_config(config) == ESP_OK &&
-           load_config(loaded) == ESP_OK && !loaded.server[0]);
-    std::puts("Syslog store: isolated key, compatible missing defaults, CRC/size validation, "
+           stored.size() == 32 && load_config(loaded) == ESP_OK && !loaded.server[0]);
+
+    // V2 blob persistence for domain names (and max-length 127-char hostname).
+    assert(parse_config("syslog.example.com", "1514", config));
+    assert(save_config(config) == ESP_OK && stored.size() == 144);
+    assert(load_config(loaded) == ESP_OK && std::strcmp(loaded.server, "syslog.example.com") == 0 &&
+           loaded.port == 1514);
+    stored.back() ^= 1;
+    assert(load_config(loaded) == ESP_ERR_INVALID_STATE);
+    stored.back() ^= 1;
+    stored.push_back(0);
+    assert(load_config(loaded) == ESP_ERR_INVALID_SIZE);
+    stored.pop_back();
+
+    const std::string max_domain = std::string(63, 'a') + "." + std::string(63, 'b');
+    assert(parse_config(max_domain, "65535", config));
+    assert(save_config(config) == ESP_OK && stored.size() == 144);
+    assert(load_config(loaded) == ESP_OK && std::strcmp(loaded.server, max_domain.c_str()) == 0 &&
+           loaded.port == 65535);
+
+    // Reject a tampered V1 blob carrying a hostname instead of an IPv4 address.
+    std::vector<uint8_t> v1_hostname(32, 0);
+    const uint32_t       magic  = 0x534D534CU;
+    const uint16_t       schema = 1, blob_bytes = 32, port = 514;
+    std::memcpy(v1_hostname.data(), &magic, 4);
+    std::memcpy(v1_hostname.data() + 4, &schema, 2);
+    std::memcpy(v1_hostname.data() + 6, &blob_bytes, 2);
+    std::memcpy(v1_hostname.data() + 8, "a.example", 9);
+    std::memcpy(v1_hostname.data() + 24, &port, 2);
+    const uint32_t v1_crc = supramatic::setup::config_crc(v1_hostname.data(), 28);
+    std::memcpy(v1_hostname.data() + 28, &v1_crc, 4);
+    stored = v1_hostname;
+    assert(load_config(loaded) == ESP_ERR_INVALID_STATE);
+
+    std::puts("Syslog store: isolated key, V1/V2 backward compatibility, CRC/size validation, "
               "commit/readback errors and disable persistence passed");
 }
