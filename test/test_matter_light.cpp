@@ -664,6 +664,50 @@ int main() {
     assert(esp_matter::report_clusters.size() == 1 &&
            esp_matter::report_clusters[0] == chip::app::Clusters::OnOff::Id);
     assert(light_submissions == before_unavailable);
+
+    // WorkerStale grace holds reachable periodic reporting while keeping request() strict.
+    reset(true);
+    const auto before_grace_writes = light_submissions;
+    clock_time_ms += bus_worker_max_age_us / 1000 + 100; // 600 ms stale worker/bus
+    assert(request(false) == ESP_FAIL && light_submissions == before_grace_writes);
+    report_light(0);
+    assert(light_reachable && esp_matter::attr.state);
+    clock_time_ms += consumer_worker_grace_us / 1000 - 100; // exact 1000 ms bound
+    report_light(0);
+    assert(light_reachable && esp_matter::attr.state);
+    fresh_light();
+    report_light(0);
+    assert(light_reachable);
+
+    // Past 1000 ms WorkerStale ceiling, reachable clears.
+    clock_time_ms += (bus_worker_max_age_us + consumer_worker_grace_us) / 1000 + 1;
+    report_light(0);
+    assert(!light_reachable);
+
+    // !responder_ready cancels WorkerStale grace immediately.
+    reset(true);
+    clock_time_ms += bus_worker_max_age_us / 1000 + 100;
+    observed.responder_ready = false;
+    report_light(0);
+    assert(!light_reachable);
+
+    // !light_valid cancels WorkerStale grace immediately.
+    reset(true);
+    clock_time_ms += bus_worker_max_age_us / 1000 + 100;
+    observed.garage.light_valid = false;
+    report_light(0);
+    assert(!light_reachable);
+
+    // Physical bus/light feedback > bus_max_age_us (2 s) cancels WorkerStale grace.
+    reset(true);
+    clock_time_ms += 1800;
+    observed.published_us = static_cast<uint64_t>(clock_time_ms) * 1000ULL + clock_sub_ms_us;
+    report_light(0);
+    assert(light_reachable);
+    clock_time_ms += bus_worker_max_age_us / 1000 + 1;
+    report_light(0);
+    assert(!light_reachable);
+
     std::puts("Shared light: pending-state preservation, UI/Matter supersession, debounce, "
               "original expiry and feedback-only reports passed");
 }

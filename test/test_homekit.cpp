@@ -236,6 +236,40 @@ int main() {
     recorded_feedback();
     stopped_target_history();
     admitted_target_lifecycle();
+    {
+        GarageMapper      mapper;
+        GarageObservation g{};
+        assert(!mapper.current_available());
+        g.responder_ready = true;
+        g.published_us    = 1'000'000;
+        g.garage.bus_seen = g.garage.state_valid = g.garage.actuator_error_valid = true;
+        g.garage.last_bus_us = g.garage.last_state_us = g.garage.last_error_us = 1'000'000;
+        g.garage.state                                                         = DoorState::Closed;
+        assert(mapper.update(g, 1'000'000).current.available);
+        assert(mapper.current_available());
+        assert(!mapper.update({}, 1'000'000).current.available);
+        assert(!mapper.current_available());
+
+        // WorkerStale grace holds only inside [bus_worker_max_age_us + 1,
+        // +consumer_worker_grace_us].
+        assert(!worker_stale_grace_hold(g, 1'500'000, true, true, 1'000'000));
+        assert(!worker_stale_grace_hold(g, 1'500'001, false, true, 1'000'000));
+        assert(worker_stale_grace_hold(g, 1'500'001, true, true, 1'000'000));
+        assert(worker_stale_grace_hold(g,
+                                       1'000'000 + bus_worker_max_age_us + consumer_worker_grace_us,
+                                       true, true, 1'000'000));
+        assert(!worker_stale_grace_hold(
+            g, 1'000'000 + bus_worker_max_age_us + consumer_worker_grace_us + 1, true, true,
+            1'000'000));
+        g.responder_ready = false;
+        assert(!worker_stale_grace_hold(g, 1'600'000, true, true, 1'000'000));
+        g.responder_ready = true;
+        assert(!worker_stale_grace_hold(g, 1'600'000, true, false, 1'000'000));
+        g.published_us = 2'500'000;
+        assert(!worker_stale_grace_hold(g, 3'000'001, true, true, 2'500'000)); // bus > 2 s
+        g.garage.last_bus_us = 2'500'000;
+        assert(!worker_stale_grace_hold(g, 3'000'001, true, true, 1'000'000)); // feedback > 2 s
+    }
     std::puts("HomeKit mapping: fresh conservative drive-fault proxy, unknown/stale sources, "
               "recorded force trips, retained observed target and explicit fault recovery");
 }

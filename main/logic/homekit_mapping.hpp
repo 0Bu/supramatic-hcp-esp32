@@ -125,6 +125,8 @@ public:
         stop_revision_  = revision;
     }
 
+    bool current_available() const noexcept { return current_available_; }
+
     bool goal_pending(const DoorControlStatus& control, uint64_t now_us) const noexcept {
         return request_active_ ||
                (!stop_revision_ && control.pending && now_us < control.expires_us);
@@ -163,18 +165,20 @@ public:
             if (!request_active_ && goal_pending(control, now_us))
                 values.target = {true, static_cast<uint8_t>(control.open ? 0 : 1),
                                  UnavailableReason::None};
+            current_available_ = true;
         }
         return values;
     }
 
 private:
     void forget_target() noexcept {
-        observed_target_ = {false, 0, UnavailableReason::TargetUnknown};
-        request_active_  = false;
-        stop_revision_   = 0;
+        observed_target_   = {false, 0, UnavailableReason::TargetUnknown};
+        request_active_    = false;
+        stop_revision_     = 0;
+        current_available_ = false;
     }
     DoorValue observed_target_{false, 0, UnavailableReason::TargetUnknown};
-    bool      sampled_{};
+    bool      sampled_{}, current_available_{};
     uint64_t  last_update_us_{};
     bool      request_active_{}, requested_fault_{};
     uint8_t   requested_{};

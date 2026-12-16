@@ -96,9 +96,18 @@ void refresh_values(const homekit::GarageValues& values) {
     }
 }
 void refresh(void*) {
-    const auto observation = read_hcp_observation();
-    const auto now         = static_cast<uint64_t>(esp_timer_get_time());
-    refresh_values(value_mapper.update(observation, now));
+    const auto  observation = read_hcp_observation();
+    const auto  now         = static_cast<uint64_t>(esp_timer_get_time());
+    const auto& g           = observation.garage;
+    const bool  feedback_valid =
+        g.state_valid && g.state != DoorState::Unknown && g.actuator_error_valid &&
+        state_fresh(g, now, homekit::feedback_max_age_us) &&
+        (!g.obstruction_valid ||
+         observation_fresh(true, g.last_obstruction_us, now, homekit::feedback_max_age_us));
+    if (!worker_stale_grace_hold(observation, now, value_mapper.current_available(), feedback_valid,
+                                 g.last_error_us)) {
+        refresh_values(value_mapper.update(observation, now));
+    }
     refresh_pending.store(false);
     // Initial values are populated on app_main before HAP starts; they are not a HAP task sample.
     if (running.load()) monitoring::beat(monitoring::Service::Hap, true);

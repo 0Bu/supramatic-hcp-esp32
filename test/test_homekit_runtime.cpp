@@ -284,6 +284,94 @@ int  main() {
     if (queued) drain();
     assert(garage.chars[0].status == HAP_STATUS_SUCCESS && garage.chars[0].value.i == 0);
     assert(last_update_seq[0] > 0 && last_update_seq[0] < last_success_seq[0]);
+
+    // WorkerStale grace holds periodic HomeKit refresh and target history without weakening read().
+    clock_us += 200000;
+    observation.published_us = observation.garage.last_bus_us = observation.garage.last_state_us =
+        observation.garage.last_error_us                      = clock_us;
+    observation.garage.state                                  = DoorState::Opening;
+    refresh_homekit();
+    if (queued) drain();
+    clock_us += 200000;
+    observation.published_us = observation.garage.last_bus_us = observation.garage.last_state_us =
+        observation.garage.last_error_us                      = clock_us;
+    observation.garage.state                                  = DoorState::Stopped;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_SUCCESS && garage.chars[0].value.i == 4);
+    assert(garage.chars[1].status == HAP_STATUS_SUCCESS && garage.chars[1].value.i == 0);
+
+    const uint64_t grace_sample_us = clock_us;
+    clock_us = grace_sample_us + bus_worker_max_age_us + 200000; // 700 ms stale worker, 700 ms bus
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_SUCCESS && garage.chars[0].value.i == 4);
+    assert(garage.chars[1].status == HAP_STATUS_SUCCESS && garage.chars[1].value.i == 0);
+    assert(garage.chars[2].status == HAP_STATUS_SUCCESS);
+
+    clock_us = grace_sample_us + bus_worker_max_age_us + consumer_worker_grace_us; // 1000 ms bound
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_SUCCESS && garage.chars[1].value.i == 0);
+
+    // Recovery after WorkerStale keeps Stopped target continuity intact.
+    clock_us += 100000;
+    observation.published_us = observation.garage.last_bus_us = observation.garage.last_state_us =
+        observation.garage.last_error_us                      = clock_us;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_SUCCESS && garage.chars[1].value.i == 0);
+
+    // Direct HAP read stays strict at bus_worker_max_age_us + 1 even if refresh would hold.
+    const uint64_t strict_sample_us = clock_us;
+    clock_us                        = strict_sample_us + bus_worker_max_age_us + 1;
+    assert(hap_serv_def_bulk_read_cb(request, 3, nullptr, &garage) == HAP_FAIL);
+    for (int code : statuses) assert(code == HAP_STATUS_COMM_ERR);
+
+    // Re-arm fresh, then verify past 1000 ms total WorkerStale ceiling expires refresh().
+    clock_us += 200000;
+    observation.published_us = observation.garage.last_bus_us = observation.garage.last_state_us =
+        observation.garage.last_error_us                      = clock_us;
+    observation.garage.state                                  = DoorState::Open;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_SUCCESS);
+    clock_us += bus_worker_max_age_us + consumer_worker_grace_us + 1;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_COMM_ERR);
+    assert(garage.chars[1].status == HAP_STATUS_COMM_ERR);
+
+    // !responder_ready cancels WorkerStale grace immediately.
+    clock_us += 200000;
+    observation.responder_ready = true;
+    observation.published_us = observation.garage.last_bus_us = observation.garage.last_state_us =
+        observation.garage.last_error_us                      = clock_us;
+    observation.garage.state                                  = DoorState::Open;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_SUCCESS);
+    clock_us += bus_worker_max_age_us + 1;
+    observation.responder_ready = false;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_COMM_ERR);
+
+    // Physical feedback > bus_max_age_us (2 s) during WorkerStale expires immediately.
+    clock_us += 200000;
+    observation.responder_ready      = true;
+    observation.published_us         = clock_us;
+    observation.garage.last_bus_us   = clock_us;
+    observation.garage.last_error_us = clock_us;
+    observation.garage.last_state_us = clock_us - 1'800'000;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_SUCCESS);
+    clock_us += bus_worker_max_age_us + 1;
+    refresh_homekit();
+    if (queued) drain();
+    assert(garage.chars[0].status == HAP_STATUS_COMM_ERR);
+
     observation = {};
     // Reads are acknowledged by the main owner, never directly from the HAP callback.
     assert(reads == 0);
