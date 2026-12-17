@@ -9,6 +9,6 @@ if [[ ! "$pin" =~ ^v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$ ]]; then
 fi
 case "${1:-}" in
     '') printf '%s\n' "${pin%@*}" ;;
-    --image) printf 'espressif/idf:%s\n' "$pin" ;;
+    --image) printf 'ghcr.io/0bu/idf:%s\n' "$pin" ;;
     *) echo 'usage: idf-version.sh [--image]' >&2; exit 2 ;;
 esac

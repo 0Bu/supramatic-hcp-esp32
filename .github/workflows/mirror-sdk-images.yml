@@ -1,0 +1,116 @@
+name: Mirror SDK Images to GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      idf_pin:
+        description: "Optional ESP-IDF pin (<tag>@sha256:<64-hex>); defaults to esp-idf-toolchain.txt"
+        type: string
+        required: false
+        default: ""
+      matter_pin:
+        description: "Optional ESP-Matter pin (<tag>@sha256:<64-hex>); defaults to esp-matter-toolchain.txt"
+        type: string
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - esp-idf-toolchain.txt
+      - esp-matter-toolchain.txt
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    if: github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate SDK image pins
+        id: pins
+        env:
+          INPUT_IDF_PIN: ${{ inputs.idf_pin }}
+          INPUT_MATTER_PIN: ${{ inputs.matter_pin }}
+        run: |
+          set -euo pipefail
+          idf_pin="${INPUT_IDF_PIN:-$(tr -d '\r\n' < esp-idf-toolchain.txt)}"
+          matter_pin="${INPUT_MATTER_PIN:-$(tr -d '\r\n' < esp-matter-toolchain.txt)}"
+          if [[ ! "$idf_pin" =~ ^v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "mirror-sdk-images: invalid idf_pin '$idf_pin'" >&2
+            exit 2
+          fi
+          if [[ ! "$matter_pin" =~ ^[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "mirror-sdk-images: invalid matter_pin '$matter_pin'" >&2
+            exit 2
+          fi
+          owner="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          printf 'idf_pin=%s\nmatter_pin=%s\nowner=%s\n' "$idf_pin" "$matter_pin" "$owner" >> "$GITHUB_OUTPUT"
+
+      - name: Mirror verbatim multi-arch ESP-IDF and ESP-Matter images to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          IDF_PIN: ${{ steps.pins.outputs.idf_pin }}
+          MATTER_PIN: ${{ steps.pins.outputs.matter_pin }}
+          OWNER: ${{ steps.pins.outputs.owner }}
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends skopeo
+          fi
+
+          mirror_image() {
+            local upstream_repo="$1"
+            local ghcr_repo="$2"
+            local pin="$3"
+            local tag="${pin%%@*}"
+            local digest="${pin#*@}"
+            local expected_hex="${digest#sha256:}"
+            local src="docker://docker.io/${upstream_repo}@${digest}"
+            local dest_tag="docker://ghcr.io/${OWNER}/${ghcr_repo}:${tag}"
+            local dest_digest="docker://ghcr.io/${OWNER}/${ghcr_repo}@${digest}"
+            local tmp_manifest
+            tmp_manifest="$(mktemp)"
+
+            if skopeo inspect --creds "${GITHUB_ACTOR}:${GHCR_TOKEN}" --raw "$dest_tag" > "$tmp_manifest" 2>/dev/null; then
+              local existing_hex
+              existing_hex="$(sha256sum "$tmp_manifest" | awk '{print $1}')"
+              if [ "$existing_hex" = "$expected_hex" ]; then
+                rm -f "$tmp_manifest"
+                echo "GHCR already has exact multi-arch digest $digest for $dest_tag; skipping copy."
+                return 0
+              fi
+            fi
+
+            echo "Mirroring $src -> $dest_tag..."
+            if ! skopeo copy --all --preserve-digests --src-no-creds \
+              --dest-creds "${GITHUB_ACTOR}:${GHCR_TOKEN}" \
+              "$src" "$dest_tag"; then
+              rm -f "$tmp_manifest"
+              exit 1
+            fi
+
+            local actual_hex
+            skopeo inspect --creds "${GITHUB_ACTOR}:${GHCR_TOKEN}" --raw "$dest_tag" > "$tmp_manifest"
+            actual_hex="$(sha256sum "$tmp_manifest" | awk '{print $1}')"
+            rm -f "$tmp_manifest"
+            if [ "$actual_hex" != "$expected_hex" ]; then
+              echo "mirror-sdk-images: digest mismatch for $dest_tag: got sha256:$actual_hex, expected $digest" >&2
+              exit 1
+            fi
+            skopeo inspect --creds "${GITHUB_ACTOR}:${GHCR_TOKEN}" --raw "$dest_digest" >/dev/null
+            echo "Verified verbatim multi-arch mirror: ghcr.io/${OWNER}/${ghcr_repo}:${tag}@${digest}"
+          }
+
+          mirror_image "espressif/idf" "idf" "$IDF_PIN"
+          mirror_image "espressif/esp-matter" "esp-matter" "$MATTER_PIN"
