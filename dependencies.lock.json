@@ -24,7 +24,7 @@
     "espressif/json_parser": "d74b81729ad06ec11ff5eb5b1b0d7df1d00e6027fc11471f4b139c70dcf1b1e4"
   },
   "matter": {
-    "esp_matter_commit": "9872fe5c1f100e842f86a8249aec530d0f029eab",
+    "esp_matter_commit": "1cbebcdfb09a7cd2e841d562038055f2d8a7404f",
     "chip_commit": "75902a0c6f6b208d5db963a8082423465384c594",
     "managed": {
       "espressif/cjson": "1.7.19~2",
