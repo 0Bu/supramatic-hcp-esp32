@@ -9,17 +9,26 @@ references in `dependencies.lock.json` (ESP HomeKit SDK), `esp-idf-toolchain.txt
 `esp-matter-toolchain.txt` (including connectedhomeip), and `dependencies.lock.*`
 (ESP Component Registry).
 
+The `Makefile` provides a thin GNU Make 3.81+ facade (`make help`) over the
+repository wrappers while keeping security-sensitive signing, OTA upload, and
+installer commands explicit and unchained:
+
 ```sh
-scripts/check-local.sh          # automatic Tier 1 / Tier 2 / Tier 3 by changed files
-scripts/check-local.sh --full   # force all host, sanitizer, 3-profile SDK & ULP bridge builds
+make check              # scripts/check-local.sh (auto Tier 1 / Tier 2 / Tier 3 by changed files)
+make check-host         # scripts/check-local.sh --host-only (host + Docker sanitizers)
+make check-full         # scripts/check-local.sh --full (adds 3-profile SDK & ULP bridge builds)
+make test               # fast host suite (contracts, hook selftests, mocks, runtime & UI)
+make test-runtime SUITE="ota syslog"   # single-suite iteration
+make format             # clang-format-18 in-place formatting on first-party C/C++
+make hooks              # enable repository .githooks/
 ```
 
-Individual gates:
+Individual underlying scripts:
 
 ```sh
 python3 scripts/fetch-components.py
 scripts/run-contract-tests.sh
-CLANG_FORMAT=clang-format-18 scripts/run-format-check.sh
+scripts/run-format-check.sh
 scripts/run-mock-tests.sh
 scripts/run-runtime-integration-tests.sh
 scripts/idf-docker.sh scripts/run-sanitizer-tests.sh
@@ -33,9 +42,9 @@ UART is the default. `homekit_matter` is the product profile. `bus_only` and
 `homekit` are development profiles.
 
 ```sh
-scripts/idf-docker.sh scripts/ci-build-all.sh bus_only homekit
-scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter
-scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter
+make build-dev          # scripts/idf-docker.sh scripts/ci-build-all.sh bus_only homekit
+make build-uart         # scripts/matter-docker.sh scripts/ci-build-all.sh homekit_matter
+make build              # scripts/matter-docker.sh scripts/ci-build-all.sh --transport ulp homekit_matter
 ```
 
 For a live update, [check device admission](OTA.md) before building.
@@ -43,7 +52,7 @@ Use the matching build directory in both commands below. The private signing
 key must match the [project trust anchor](../security/README.md).
 
 ```sh
-scripts/sign-ota.sh /absolute/private/project-key.pem dist/ota/unique \
+scripts/sign-ota.sh "$OTA_SIGNING_KEY_FILE" dist/ota/unique \
   --profile homekit_matter --build-dir build/homekit_matter_ulp
 scripts/matter-docker.sh python3 scripts/verify-ota-artifact.py dist/ota/unique
 python3 scripts/serve-installer.py --profile homekit_matter \

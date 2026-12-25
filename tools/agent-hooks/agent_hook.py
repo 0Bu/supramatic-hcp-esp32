@@ -498,19 +498,33 @@ def _strip_command_wrappers(tokens: list[str]) -> list[str]:
                 idx += 1  # skip duration
             stripped = _strip_env_prefix(stripped[idx:], expand_split_string=True)
             continue
-        if head in {"agy-filter", "ai-filter"}:
+        if head in {"ctx", "agy-filter", "ai-filter"}:
+            value_flags = {"--backend", "--model", "--timeout", "-q", "--question"}
             idx = 1
             while idx < len(stripped) and stripped[idx] != "run":
                 tok = stripped[idx]
-                if tok in {"--backend", "--model", "--timeout", "-q", "--question"} and idx + 1 < len(stripped):
+                if tok in value_flags and idx + 1 < len(stripped):
                     idx += 2
                 elif tok.startswith("-"):
                     idx += 1
                 else:
                     break
-            if idx < len(stripped) and stripped[idx] == "run" and idx + 1 < len(stripped):
-                stripped = _strip_env_prefix(stripped[idx + 1 :], expand_split_string=True)
-                continue
+            if idx < len(stripped) and stripped[idx] == "run":
+                idx += 1
+                while idx < len(stripped):
+                    tok = stripped[idx]
+                    if tok == "--":
+                        idx += 1
+                        break
+                    if tok in value_flags and idx + 1 < len(stripped):
+                        idx += 2
+                    elif tok.startswith("-"):
+                        idx += 1
+                    else:
+                        break
+                if idx < len(stripped):
+                    stripped = _strip_env_prefix(stripped[idx:], expand_split_string=True)
+                    continue
         break
     return stripped
 
@@ -604,7 +618,7 @@ def guard_shell_command(cmd: str, cwd: Path, repo_root: Path) -> str | None:
     if _is_script_invocation(cmd, "sign-ota.sh"):
         return "sign-ota.sh must be invoked directly and unchained via the repository scripts/sign-ota.sh path"
 
-    if re.search(r"SUPRAMATIC_OTA_KEY|ota_signing_key|project-ota-key", cmd, re.IGNORECASE):
+    if re.search(r"OTA_SIGNING_KEY_FILE|SUPRAMATIC_OTA_KEY|ota_signing_key|project-ota-key", cmd, re.IGNORECASE):
         return "private OTA signing key access is allowed only via unchained scripts/sign-ota.sh <key-path> ..."
     if re.search(
         r"(?:^|[\s'\"=/<])(?:[^/\s'\"]*/)*[^/\s'\"]*\.(?:pem|key|p12)\b|(?:^|[\s'\"=/<])(?:[^/\s'\"]*/)*[^/\s'\"]*(?:nvs|coredump)[^/\s'\"]*\.bin\b",
@@ -762,8 +776,12 @@ def check_git_push(sub_tokens: list[str], repo_root: Path) -> str | None:
     refspecs = positionals if has_repo_flag else positionals[1:]
     is_delete = "--delete" in sub_tokens or any(re.fullmatch(r"-[A-Za-z]*d[A-Za-z]*", t) for t in sub_tokens)
     for spec in refspecs:
-        if spec in {":main", ":refs/heads/main"} or (is_delete and spec in {"main", "refs/heads/main"}):
+        target = spec.split(":", 1)[1] if ":" in spec else spec
+        if target in {"main", "refs/heads/main"} and (is_delete or spec.startswith(":")):
             return "deleting main on remote is blocked"
+    # Pure non-main remote branch deletion (e.g. cleaning up a merged feature branch) does not push code.
+    if refspecs and (is_delete or all(spec.startswith(":") for spec in refspecs)):
+        return None
 
     status = run_git(repo_root, "status", "--porcelain", "--untracked-files=no")
     if status.returncode == 0 and status.stdout.strip():
@@ -1068,8 +1086,23 @@ def handle_pr_gates(cmd: str, cwd: Path, repo_root: Path) -> str | None:
 
 
 def find_clang_format_18() -> str | None:
-    for candidate in ("clang-format-18", "clang-format"):
-        path = shutil.which(candidate)
+    env_override = os.environ.get("CLANG_FORMAT", "").strip()
+    candidates: list[str] = []
+    if env_override:
+        candidates.append(env_override)
+    else:
+        candidates.extend(
+            [
+                "clang-format-18",
+                "clang-format",
+                "/opt/homebrew/opt/llvm@18/bin/clang-format",
+                "/usr/local/opt/llvm@18/bin/clang-format",
+            ]
+        )
+    for candidate in candidates:
+        path = shutil.which(candidate) or (
+            candidate if Path(candidate).is_file() and os.access(candidate, os.X_OK) else None
+        )
         if not path:
             continue
         res = subprocess.run([path, "--version"], capture_output=True, text=True, check=False)

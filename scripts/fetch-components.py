@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import importlib.util
+import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -15,6 +17,68 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".cache" / "upstream"
 VENDOR = ROOT / ".cache" / "vendor"
+
+
+def local_seed_candidates(filename):
+    """Return local cache paths (env override or main worktree) that may hold the archive."""
+    candidates = []
+    override = os.environ.get("SUPRAMATIC_UPSTREAM_CACHE")
+    if override:
+        candidates.append(Path(override) / filename)
+    dot_git = ROOT / ".git"
+    try:
+        if dot_git.is_file():
+            text = dot_git.read_text(encoding="utf-8").strip()
+            if text.startswith("gitdir:"):
+                gitdir = Path(text.split(":", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = (ROOT / gitdir).resolve()
+                commondir_file = gitdir / "commondir"
+                if commondir_file.is_file():
+                    common = (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
+                    main_root = common.parent
+                    if main_root != ROOT:
+                        candidates.append(main_root / ".cache" / "upstream" / filename)
+    except OSError:
+        pass
+    return candidates
+
+
+def try_seed_from_local(component, temporary):
+    """Copy a pinned archive from a local cache only when it is a regular file matching SHA-256."""
+    filename = f'{component["name"]}.tar.gz'
+    max_bytes = 100 * 1024 * 1024
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    for candidate in local_seed_candidates(filename):
+        try:
+            if candidate.is_symlink():
+                continue
+            fd = os.open(candidate, flags)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+                    continue
+                hasher = hashlib.sha256()
+                with os.fdopen(fd, "rb") as source, temporary.open("wb") as output:
+                    fd = -1
+                    total = 0
+                    while chunk := source.read(1024 * 1024):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            break
+                        hasher.update(chunk)
+                        output.write(chunk)
+                    else:
+                        if hasher.hexdigest() == component["sha256"]:
+                            return True
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            continue
+    return False
 
 
 def pins():
@@ -51,13 +115,14 @@ def archive(component, offline):
         CACHE.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".download")
         try:
-            with urllib.request.urlopen(component["url"], timeout=45) as source, temporary.open("wb") as output:
-                total = 0
-                while block := source.read(1024 * 1024):
-                    total += len(block)
-                    if total > 100 * 1024 * 1024:
-                        raise ValueError("archive too large")
-                    output.write(block)
+            if not try_seed_from_local(component, temporary):
+                with urllib.request.urlopen(component["url"], timeout=45) as source, temporary.open("wb") as output:
+                    total = 0
+                    while block := source.read(1024 * 1024):
+                        total += len(block)
+                        if total > 100 * 1024 * 1024:
+                            raise ValueError("archive too large")
+                        output.write(block)
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -102,8 +167,8 @@ def extract(source, destination):
                 raise ValueError("links/special members are not allowed")
 
 
-def prepare(component, path):
-    extract(archive(component, offline=ARGS.check), path)
+def prepare(component, path, offline=False):
+    extract(archive(component, offline=offline), path)
     for patch in sorted((ROOT / "patches" / component["name"]).glob("*.patch")):
         subprocess.run(["patch", "--batch", "--forward", "-p1", "-i", str(patch)],
                        cwd=path, check=True, stdout=subprocess.DEVNULL)
@@ -132,36 +197,37 @@ def inventory(path):
     return result
 
 
-def main():
+def main(args):
     components = pins()
-    if ARGS.verify_pins:
+    if args.verify_pins:
         print("Vendor URL/commit/hash pins valid")
         return
-    if not ARGS.check:
+    if not args.check:
         VENDOR.mkdir(parents=True, exist_ok=True)
     for component in components:
         # Download before preparation so offline --check never uses the network.
-        archive(component, offline=ARGS.check)
+        archive(component, offline=args.check)
         target = VENDOR / component["name"]
-        stage_parent = None if ARGS.check else VENDOR
+        stage_parent = None if args.check else VENDOR
         with tempfile.TemporaryDirectory(prefix="vendor-check-", dir=stage_parent) as temp:
             expected = Path(temp)
-            prepare(component, expected)
+            prepare(component, expected, offline=args.check)
             if target.exists():
                 if inventory(target) != inventory(expected):
                     raise ValueError(f"modified vendor tree: {component['name']}; preserve and inspect it")
-            elif ARGS.check:
+            elif args.check:
                 raise ValueError(f"missing vendor tree: {component['name']}")
             else:
                 shutil.copytree(expected, target)
         print(f'{component["name"]} {component["version"]}: exact archive + project changes verified')
 
 
-PARSER = argparse.ArgumentParser(description=__doc__)
-PARSER.add_argument("--check", action="store_true", help="offline: verify every vendor file")
-PARSER.add_argument("--verify-pins", action="store_true", help="validate lock syntax/URLs offline")
-ARGS = PARSER.parse_args()
-try:
-    main()
-except (ValueError, OSError, subprocess.CalledProcessError, tarfile.TarError) as error:
-    PARSER.exit(1, f"fetch-components: {error}\n")
+if __name__ == "__main__":
+    PARSER = argparse.ArgumentParser(description=__doc__)
+    PARSER.add_argument("--check", action="store_true", help="offline: verify every vendor file")
+    PARSER.add_argument("--verify-pins", action="store_true", help="validate lock syntax/URLs offline")
+    ARGS = PARSER.parse_args()
+    try:
+        main(ARGS)
+    except (ValueError, OSError, subprocess.CalledProcessError, tarfile.TarError) as error:
+        PARSER.exit(1, f"fetch-components: {error}\n")

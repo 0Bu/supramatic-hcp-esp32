@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -98,6 +99,7 @@ class AgentHooksTest(unittest.TestCase):
     def test_shell_signing_esptool_and_http_guards(self) -> None:
         allowed = (
             "scripts/sign-ota.sh /abs/key.pem dist/ota/test-1 --profile homekit_matter",
+            'scripts/sign-ota.sh "${OTA_SIGNING_KEY_FILE}" dist/ota/test-1',
             'scripts/sign-ota.sh "${SUPRAMATIC_OTA_KEY}" dist/ota/test-1',
             "python3 scripts/deploy-ota.py http://supramatic-hcp-esp32.local dist/ota/test-1 --check",
             "python3 scripts/ulp-migration.py http://supramatic-hcp-esp32.local status",
@@ -116,6 +118,10 @@ class AgentHooksTest(unittest.TestCase):
             self.assertEqual(run_hook("pre-tool-guards", shell_payload(cmd, self.repo_root))["decision"], "allow", cmd)
 
         denied = (
+            'echo "$OTA_SIGNING_KEY_FILE"',
+            'ctx run scripts/sign-ota.sh "${OTA_SIGNING_KEY_FILE}" dist/ota/t',
+            "ctx run python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
+            "/usr/local/bin/ctx --local-only run --report-json python3 scripts/deploy-ota.py http://192.0.2.10 dist/ota/t",
             "scripts/sign-ota.sh /abs/key.pem dist/ota/t && cat /abs/key.pem",
             "scripts/sign-ota.sh /abs/key.pem dist/ota/t & cat /abs/key.pem",
             "scripts/deploy-ota.py http://192.0.2.10 dist/ota/t && echo ok",
@@ -240,6 +246,9 @@ class AgentHooksTest(unittest.TestCase):
             "env -- git push --force origin feat",
             "env -- gh pr merge 42 --admin",
             'time -f "%E" git push --force origin feat',
+            "ctx run git push --force origin feat",
+            "/usr/local/bin/ctx --local-only run --report-json gh pr merge 42 --admin",
+            "ctx run --backend openrouter gh api -X POST repos/0Bu/supramatic-hcp-esp32/issues/1/comments -f body=hi",
             "time -p git push --force origin feat",
             "command -p git push --force origin feat",
             "command -p gh pr merge 42 --admin",
@@ -279,6 +288,12 @@ class AgentHooksTest(unittest.TestCase):
             # Missing receipt blocks push (including git -C / path-qualified variants)
             self.assertEqual(run_hook("pr-gates", shell_payload("git push origin feat", repo), repo)["decision"], "deny")
             self.assertEqual(run_hook("pr-gates", shell_payload(f"git -C {repo} push origin feat", self.repo_root), self.repo_root)["decision"], "deny")
+
+            # Pure non-main remote branch deletion does not require a build receipt, while main deletion stays blocked
+            self.assertEqual(run_hook("pr-gates", shell_payload("git push origin --delete feat", repo), repo)["decision"], "allow")
+            self.assertEqual(run_hook("pr-gates", shell_payload("git push origin :feat", repo), repo)["decision"], "allow")
+            self.assertEqual(run_hook("pr-gates", shell_payload("git push origin --delete main", repo), repo)["decision"], "deny")
+            self.assertEqual(run_hook("pr-gates", shell_payload("git push origin :main", repo), repo)["decision"], "deny")
 
             # Host-only receipt blocks firmware-relevant push
             gate.write_receipt(repo, head, "main", True, False, ["contract"])
@@ -442,6 +457,27 @@ class AgentHooksTest(unittest.TestCase):
         self.assertTrue(agent_hook._is_formattable_first_party_path(Path("spikes/ulp-hcp/main/foo.c")))
         self.assertFalse(agent_hook._is_formattable_first_party_path(Path("docs/foo.c")))
         self.assertFalse(agent_hook._is_formattable_first_party_path(Path("spikes/other/main/foo.c")))
+
+        with tempfile.TemporaryDirectory(prefix="sm-hook-cf-") as tmp:
+            fake_cf = Path(tmp) / "clang-format-18"
+            fake_cf.write_text("#!/bin/sh\necho 'clang-format version 18.1.8'\n", encoding="utf-8")
+            fake_cf.chmod(0o755)
+            old_cf = os.environ.get("CLANG_FORMAT")
+            try:
+                os.environ["CLANG_FORMAT"] = str(fake_cf)
+                self.assertEqual(agent_hook.find_clang_format_18(), str(fake_cf))
+                non_exec = Path(tmp) / "non-exec-cf"
+                non_exec.write_text("#!/bin/sh\necho 'clang-format version 18.1.8'\n", encoding="utf-8")
+                non_exec.chmod(0o644)
+                os.environ["CLANG_FORMAT"] = str(non_exec)
+                self.assertIsNone(agent_hook.find_clang_format_18())
+                os.environ["CLANG_FORMAT"] = "/usr/bin/true"
+                self.assertIsNone(agent_hook.find_clang_format_18())
+            finally:
+                if old_cf is None:
+                    os.environ.pop("CLANG_FORMAT", None)
+                else:
+                    os.environ["CLANG_FORMAT"] = old_cf
 
     def test_hygiene_scanner_positives_and_negatives(self) -> None:
         clean_diff = "\n".join(

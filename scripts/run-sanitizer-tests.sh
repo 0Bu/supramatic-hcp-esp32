@@ -3,11 +3,80 @@
 set -euo pipefail
 ulimit -c 0
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$root/scripts/host-test-lib.sh"
+
+all_suites=(
+    homekit-runtime hcp-startup ulp-poc ulp-migration provisioning-network
+    board-button home-management ota diagnostics mcp
+    syslog matter-handoff hap-controllers native-mdns matter-light
+)
+
+selected=()
+if [ "$#" -gt 0 ]; then
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --list)
+                printf '%s\n' "${all_suites[@]}"
+                exit 0
+                ;;
+            --suite)
+                [ "$#" -ge 2 ] || { echo 'run-sanitizer-tests: --suite requires a name' >&2; exit 2; }
+                selected+=("$2")
+                shift 2
+                ;;
+            -h|--help)
+                echo 'usage: run-sanitizer-tests.sh [--list] [--suite <name>...]' >&2
+                exit 0
+                ;;
+            *)
+                echo "run-sanitizer-tests: unknown option: $1" >&2
+                exit 2
+                ;;
+        esac
+    done
+    [ "${#selected[@]}" -gt 0 ] || { echo 'run-sanitizer-tests: no suite selected' >&2; exit 2; }
+    unique=()
+    needs_vendor=0
+    for suite in "${selected[@]}"; do
+        matched=0
+        for known in "${all_suites[@]}"; do
+            if [ "$suite" = "$known" ]; then matched=1; break; fi
+        done
+        if [ "$matched" -eq 0 ]; then
+            echo "run-sanitizer-tests: unknown or non-sanitizer suite: $suite (use --list)" >&2
+            exit 2
+        fi
+        seen=0
+        for existing in "${unique[@]+"${unique[@]}"}"; do
+            if [ "$suite" = "$existing" ]; then seen=1; break; fi
+        done
+        if [ "$seen" -eq 0 ]; then
+            unique+=("$suite")
+            case "$suite" in homekit-runtime|hap-controllers) needs_vendor=1 ;; esac
+        fi
+    done
+    if [ "$needs_vendor" -eq 1 ] && [ ! -f "$root/.cache/vendor/esp-homekit-sdk/components/homekit/esp_hap_core/CMakeLists.txt" ]; then
+        echo 'run-sanitizer-tests: vendor tree missing; run python3 scripts/fetch-components.py first' >&2
+        exit 2
+    fi
+    if [ "$(uname -s)" = Linux ]; then
+        export ASAN_OPTIONS=abort_on_error=1:detect_leaks=1:strict_string_checks=1
+        export LSAN_OPTIONS=exitcode=23
+    else
+        export ASAN_OPTIONS=abort_on_error=1:detect_leaks=0:strict_string_checks=1
+    fi
+    export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+    export SUPRAMATIC_SANITIZERS=1
+    for suite in "${unique[@]}"; do
+        host_test_run "$root/scripts/test-${suite}.sh"
+    done
+    exit 0
+fi
+
 if [ ! -f "$root/.cache/vendor/esp-homekit-sdk/components/homekit/esp_hap_core/CMakeLists.txt" ]; then
     echo 'run-sanitizer-tests: vendor tree missing; run python3 scripts/fetch-components.py first' >&2
     exit 2
 fi
-source "$root/scripts/host-test-lib.sh"
 build_dir="$(mktemp -d "${TMPDIR:-/tmp}/supramatic-sanitizers.XXXXXX")"
 trap 'rm -rf "$build_dir"' EXIT
 if [ "$(uname -s)" = Linux ]; then
