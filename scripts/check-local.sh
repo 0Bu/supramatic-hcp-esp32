@@ -74,10 +74,6 @@ EOF
     esac
 done
 
-if [ -z "${CLANG_FORMAT:-}" ] && command -v clang-format-18 >/dev/null 2>&1; then
-    export CLANG_FORMAT=clang-format-18
-fi
-
 base_args=()
 resolved_base=""
 if [ "$base_ref_set" = "true" ]; then
@@ -94,6 +90,14 @@ fi
 
 head_sha="$(git rev-parse --verify HEAD)"
 suites=()
+
+if [ "$write_receipt" = true ]; then
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+        echo "check-local: note: tracked uncommitted changes present; running checks without writing a push receipt (commit first, then rerun)" >&2
+    elif [ -n "$(git status --porcelain)" ]; then
+        echo "check-local: note: untracked files present; committing them later will change HEAD and require a fresh receipt" >&2
+    fi
+fi
 
 echo "==> [Tier 1: 1/5] Whitespace & diff markers"
 git diff --check

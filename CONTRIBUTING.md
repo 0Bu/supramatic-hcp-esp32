@@ -10,14 +10,14 @@ Contributions are welcome via pull requests against `main`.
 
 ## Local Checks
 
-Before opening a pull request, run the host-side or full check suite:
+Before opening a pull request, enable the repository Git hooks (`make hooks`) and run the host-side or full check suite:
 
 ```sh
-scripts/check-local.sh --host-only   # publication privacy, contracts, formatting, mocks, runtime tests, sanitizers
-scripts/check-local.sh --full        # adds 3-profile ESP-IDF / ESP-Matter Docker builds and ULP bridge check
+make check-host   # scripts/check-local.sh --host-only (privacy, contracts, hooks, format, mocks, runtime, sanitizers)
+make check-full   # scripts/check-local.sh --full (adds 3-profile ESP-IDF / ESP-Matter Docker builds and ULP bridge)
 ```
 
-See [docs/BUILD.md](docs/BUILD.md) for prerequisites and individual test commands.
+Run `make help` or see [docs/BUILD.md](docs/BUILD.md) for prerequisites and individual targets.
 
 ## Pull Request CI
 
