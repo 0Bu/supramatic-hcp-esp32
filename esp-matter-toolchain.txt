@@ -1,1 +1,1 @@
-release-v1.6_idf_v5.5.5@sha256:c6411a1c25cbc9943ef1da3cb8ca240481ea8c5101dcbad6cfdfe891e3a58efd
+release-v1.6_idf_v5.5.5@sha256:8183ec1bdb7462ebb4d264db8e2a1ee50081aeb32a59aeb0bf5d55abd941313f
