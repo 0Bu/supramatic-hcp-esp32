@@ -13,6 +13,11 @@ import {
 } from "./serial-port-release.mjs";
 import { renderMatterLogLine } from "./matter-setup.mjs";
 
+import {
+  DEFAULT_BAUD_RATE, DEFAULT_SERIAL_BUFFER_SIZE, EspSerialFlasher, WebSerialTransport, md5Hex
+} from "./esp-serial-flasher.mjs";
+export { md5Hex };
+
 const ESPRESSIF_USB_VENDOR_ID = 0x303a;
 const CDC_PRODUCT_IDS = new Set([0x0002, 0x0003, 0x1001, 0x1002, 0x1003]);
 const MAX_MONITOR_CHARS = 100000;
@@ -21,16 +26,16 @@ const LOG_END_SLACK_PX = 8;
 const DEVICE_PROBE_TIMEOUT_MS = 10000;
 const TRANSPORT_CLEANUP_TIMEOUT_MS = 2000;
 const DEVICE_FLASH_TIMEOUT_MS = 180000;
-// esptool-js opens the port with Web Serial's default 255-byte buffer unless told otherwise. Chrome
-// then drains USB only as fast as the page reads, and the flasher stub on USB-Serial/JTAG drops data
-// it cannot send in time: a 3-KiB flash read arrived as 830 bytes. A large buffer made such losses
-// rare but not impossible, so the installed-firmware check also reads in small steps.
-const ESPTOOL_SERIAL_OPTIONS = Object.freeze({ bufferSize: 0x10000 });
+// Web Serial defaults to a 255-byte buffer unless told otherwise. Chrome then drains USB only as
+// fast as the page reads, and the flasher stub on USB-Serial/JTAG drops data it cannot send in
+// time: a 3-KiB flash read arrived as 830 bytes. A large buffer made such losses rare but not
+// impossible, so the installed-firmware check also reads in small steps.
+const SERIAL_OPTIONS = Object.freeze({ bufferSize: DEFAULT_SERIAL_BUFFER_SIZE });
 // Each read of the installed-firmware check has its own bound, so a slow or stuck read can neither
 // eat the chip probe's budget nor hold the port; the check stops at the first read that fails.
 const FLASH_READ_STEP_TIMEOUT_MS = 2500;
 const INSPECTION_TIMEOUT_MS = 4 * FLASH_READ_STEP_TIMEOUT_MS;
-// A cancelled probe keeps its port until esptool-js gives up connecting; unpairing waits that long.
+// A cancelled probe keeps its port until the serial operation settles; unpairing waits that long.
 const PORT_RELEASE_WAIT_MS = 15000;
 // A port opens once per browser: right after a reload Chrome may still hold the previous page's
 // handle, and another tab may hold it for good. A failed open never reaches the device, so the
@@ -76,39 +81,6 @@ function errorMessage(error) {
 const isOpenFailure = (error) => error?.name === "NetworkError" && /open/i.test(errorMessage(error));
 const PORT_BUSY = Symbol("port busy");
 
-// esptool-js opens the port in Transport.connect() and closes it in disconnect(). This transport
-// uses a port that is already open and, through release(), hands it on without closing it.
-const sharedTransports = new WeakMap();
-export function sharedPortTransport(Base) {
-  if (!sharedTransports.has(Base)) {
-    sharedTransports.set(Base, class extends Base {
-      async connect(...args) {
-        if (serialPortIsOpen(this.device)) this.baudrate = args[0] ?? 115200;
-        else await super.connect(...args);
-        this.onOpened?.();
-      }
-      // Ends esptool-js's read loop and waits until both streams are unlocked; the port stays open.
-      async release() {
-        this.reading = false;
-        if (this.device?.readable?.locked) await this.reader?.cancel();
-        const deadline = Date.now() + TRANSPORT_CLEANUP_TIMEOUT_MS;
-        while (this.device?.readable?.locked || this.device?.writable?.locked) {
-          if (Date.now() >= deadline) throw errorWithName("SerialCleanupError", "The flasher did not release the serial port.");
-          await sleep(10);
-        }
-        if (this.readLoopPromise) {
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) throw errorWithName("SerialCleanupError", "The flasher did not release the serial port.");
-          await withTimeout(this.readLoopPromise, remaining,
-            errorWithName("SerialCleanupError", "The flasher did not release the serial port."));
-        }
-        this.reader = undefined;
-      }
-    });
-  }
-  return sharedTransports.get(Base);
-}
-
 export function stripSerialAnsi(text) {
   return String(text || "").replace(ANSI_CONTROL_SEQUENCE, "");
 }
@@ -150,33 +122,25 @@ async function withTimeout(operation, milliseconds, timeoutError) {
   }
 }
 
-function terminalAdapter(onLog) {
-  return {
-    clean() {},
-    write(data) { onLog(String(data)); },
-    writeLine(data) { onLog(`${String(data)}\n`); }
-  };
-}
-
 // `keepOpen` hands a port that is still open on to the next owner instead of resetting and closing
 // it; when that release fails, the port is closed as usual.
-async function settleTransport(port, transport, loader, { reset, keepOpen = false } = {}) {
+async function settleTransport(port, transport, flasher, { reset, keepOpen = false } = {}) {
   let error;
-  if (reset && loader && loader.chip && typeof loader.after === "function") {
+  if (reset && flasher && flasher.chip && typeof flasher.after === "function") {
     try {
-      await loader.after(reset);
+      await flasher.after(reset);
     } catch (failure) { error = failure; }
   }
   if (keepOpen && serialPortIsOpen(port) && typeof transport?.release === "function") {
     try {
-      await transport.release();
+      await transport.release({ timeoutMs: TRANSPORT_CLEANUP_TIMEOUT_MS });
       return { released: true };
     } catch (failure) { error = failure; }
   }
   let closed = !transport && !serialPortIsOpen(port);
   if (transport && typeof transport.disconnect === "function") {
     try {
-      await transport.disconnect();
+      await transport.disconnect({ timeoutMs: TRANSPORT_CLEANUP_TIMEOUT_MS });
     } catch (failure) {
       // A port that never opened, or is already closed, leaves nothing to close.
       if (serialPortIsOpen(port)) error ||= failure;
@@ -214,14 +178,17 @@ function ownPortOperation(port, kind, body, cleanup, onOwnership = () => {}) {
   const lease = acquireSerialPortLease(port, kind);
   let resolveSettled;
   let rejectCancellation;
+  const abortController = new AbortController();
   const state = {
     port, lease, kind, cancelled: false, foreground: true, bodyFinished: false,
+    signal: abortController.signal,
     settled: new Promise((resolve) => { resolveSettled = resolve; }),
     cancellation: new Promise((_, reject) => { rejectCancellation = reject; }),
     cancel(reason = errorWithName("SerialOperationCancelledError", "The serial operation was cancelled.")) {
       if (this.cancelled) return;
       this.cancelled = true;
       this.reason = reason;
+      abortController.abort(reason);
       rejectCancellation(reason);
       this.onCancel?.();
     },
@@ -696,61 +663,6 @@ export function selectBootPartition(partitions, otadataEntries = []) {
   return apps.find((partition) => partition.subtype === 0) || ota[0];
 }
 
-const MD5_SHIFTS = new Uint8Array([
-  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
-]);
-const MD5_K = Uint32Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0);
-
-// Synchronous RFC 1321 MD5 for esptool-js's post-write ESP_SPI_FLASH_MD5 verification
-// (Web Crypto has no MD5 and esptool-js invokes calculateMD5Hash synchronously).
-export function md5Hex(bytes) {
-  if (!(bytes instanceof Uint8Array)) throw new TypeError("md5Hex requires a Uint8Array.");
-  const len = bytes.length;
-  const paddedLen = ((len + 9 + 63) & ~63);
-  const buf = new Uint8Array(paddedLen);
-  buf.set(bytes);
-  buf[len] = 0x80;
-  const view = new DataView(buf.buffer);
-  view.setUint32(paddedLen - 8, (len << 3) >>> 0, true);
-  view.setUint32(paddedLen - 4, (len >>> 29) >>> 0, true);
-  let a0 = 0x67452301;
-  let b0 = 0xefcdab89;
-  let c0 = 0x98badcfe;
-  let d0 = 0x10325476;
-  const words = new Uint32Array(16);
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i++) words[i] = view.getUint32(offset + i * 4, true);
-    let a = a0, b = b0, c = c0, d = d0;
-    for (let i = 0; i < 64; i++) {
-      let f, g;
-      if (i < 16) { f = (b & c) | ((~b) & d); g = i; }
-      else if (i < 32) { f = (d & b) | ((~d) & c); g = (5 * i + 1) & 15; }
-      else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
-      else { f = c ^ (b | (~d)); g = (7 * i) & 15; }
-      const sum = (a + f + MD5_K[i] + words[g]) >>> 0;
-      const s = MD5_SHIFTS[i];
-      a = d;
-      d = c;
-      c = b;
-      b = (b + (((sum << s) | (sum >>> (32 - s))) >>> 0)) >>> 0;
-    }
-    a0 = (a0 + a) >>> 0;
-    b0 = (b0 + b) >>> 0;
-    c0 = (c0 + c) >>> 0;
-    d0 = (d0 + d) >>> 0;
-  }
-  const out = new Uint8Array(16);
-  const outView = new DataView(out.buffer);
-  outView.setUint32(0, a0, true);
-  outView.setUint32(4, b0, true);
-  outView.setUint32(8, c0, true);
-  outView.setUint32(12, d0, true);
-  return Array.from(out, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export function parseAppDescription(bytes) {
   if (!bytes || bytes.length < APP_HEAD_BYTES || bytes[0] !== 0xe9) return null;
   if (littleEndian(bytes).getUint32(0x20, true) !== APP_DESC_MAGIC) return null;
@@ -769,12 +681,15 @@ export function partitionTableLength(bytes) {
   return undefined;
 }
 
-export async function inspectInstalledFirmware(loader, expectedTable, flashSize, guard = () => {}) {
+export async function inspectInstalledFirmware(flasher, expectedTable, flashSize, guard = () => {}, signal) {
   const limit = Number.parseInt(flashSize, 10) * 0x100000;
   const read = async (offset, length) => {
     if (!(offset + length <= limit)) return null;
-    const bytes = await withTimeout(loader.readFlash(offset, length), FLASH_READ_STEP_TIMEOUT_MS,
-      errorWithName("FlashReadTimeoutError", `Reading flash at 0x${offset.toString(16)} timed out.`));
+    const bytes = await withTimeout(
+      flasher.readFlash(offset, length, { signal }),
+      FLASH_READ_STEP_TIMEOUT_MS,
+      errorWithName("FlashReadTimeoutError", `Reading flash at 0x${offset.toString(16)} timed out.`)
+    );
     guard();
     return bytes instanceof Uint8Array && bytes.length >= length ? bytes.subarray(0, length) : null;
   };
@@ -814,9 +729,11 @@ export async function inspectInstalledFirmware(loader, expectedTable, flashSize,
   return { layoutMatches, firmware, slot: app?.label || "" };
 }
 
-async function requireOfficialFlashCapacity(loader) {
-  const flashSize = typeof loader.detectFlashSize === "function" ? await loader.detectFlashSize() : undefined;
-  // These are the >=8 MB values returned by the pinned esptool-js detectFlashSize API.
+async function requireOfficialFlashCapacity(flasher, { flashId, signal } = {}) {
+  const flashSize = typeof flasher.detectFlashSize === "function"
+    ? await flasher.detectFlashSize({ flashId, signal })
+    : undefined;
+  // Minimum 8 MB flash capacity required by the product partition table.
   if (!["8MB", "16MB", "32MB", "64MB", "128MB", "256MB"].includes(flashSize)) {
     throw errorWithName("UnsupportedFlashSizeError", "This firmware needs an ESP32-S3 with at least 8 MB of detected flash. Flash capacity could not be confirmed or is too small.");
   }
@@ -826,35 +743,40 @@ async function requireOfficialFlashCapacity(loader) {
 // With `keepOpen`, a successful check leaves the port open and the chip in the flasher for the live
 // log, which resets it into the firmware; otherwise the check resets the chip and closes the port.
 export async function probeDevice({
-  port, manifest, expectedPartitionTable, TransportCtor, ESPLoaderCtor, onLog = () => {}, onStep = () => {},
-  onOpened = () => {}, trace = false, keepOpen = false,
+  port, manifest, expectedPartitionTable,
+  TransportCtor = WebSerialTransport, FlasherCtor = EspSerialFlasher,
+  onLog = () => {}, onStep = () => {}, onOpened = () => {}, onTrace = null,
+  trace = false, keepOpen = false,
   timeoutMs = DEVICE_PROBE_TIMEOUT_MS + (expectedPartitionTable ? INSPECTION_TIMEOUT_MS : 0),
   cleanupTimeoutMs = TRANSPORT_CLEANUP_TIMEOUT_MS,
   onOwnership
 }) {
   let transport;
-  let loader;
+  let flasher;
   let probed = false;
   const state = ownPortOperation(port, "probe", async (operation) => {
     operation.guard();
-    transport = new (sharedPortTransport(TransportCtor))(port);
-    transport.onOpened = () => { if (!operation.cancelled && operation.foreground) onOpened(); };
-    loader = new ESPLoaderCtor({
-      transport, baudrate: 115200,
-      terminal: terminalAdapter((text) => { if (!operation.cancelled && operation.foreground) onLog(text); }),
-      debugLogging: false, enableTracing: trace, serialOptions: ESPTOOL_SERIAL_OPTIONS
+    transport = new TransportCtor(port, {
+      bufferSize: SERIAL_OPTIONS.bufferSize,
+      onOpened: () => { if (!operation.cancelled && operation.foreground) onOpened(); },
+      onTrace: trace && onTrace ? (message) => { if (!operation.cancelled && operation.foreground) onTrace(message); } : null
     });
-    await loader.main();
+    flasher = new FlasherCtor({
+      transport,
+      baudRate: DEFAULT_BAUD_RATE,
+      onLog: (text) => { if (!operation.cancelled && operation.foreground) onLog(text); }
+    });
+    const info = await flasher.connect({ signal: operation.signal });
     operation.guard();
-    if (typeof loader.flashId === "function") await loader.flashId();
-    operation.guard();
-    const chipFamily = loader.chip && loader.chip.CHIP_NAME;
+    const chipFamily = info?.chipName || flasher.chip?.chipName;
     if (!chipFamily) throw errorWithName("ChipDetectionError", "The connected ESP chip could not be identified.");
     const build = selectManifestBuild(manifest, chipFamily, port.getInfo());
     if (!build) throw errorWithName("UnsupportedChipError", `${chipFamily} is not supported by this firmware.`);
-    const flashSize = await requireOfficialFlashCapacity(loader);
+    const flashSize = await requireOfficialFlashCapacity(flasher, { flashId: info?.flashId, signal: operation.signal });
     operation.guard();
-    const mac = typeof loader.chip.readMac === "function" ? String(await loader.chip.readMac(loader)) : "";
+    const mac = typeof info?.mac === "string" && info.mac
+      ? info.mac
+      : typeof flasher.readMac === "function" ? String(await flasher.readMac({ signal: operation.signal })) : "";
     operation.guard();
     // Without the offer's partition table there is nothing to compare; only the chip is checked. A
     // failed read leaves the installed firmware unknown instead of failing the connection.
@@ -862,7 +784,9 @@ export async function probeDevice({
     if (expectedPartitionTable) {
       if (operation.foreground) onStep("Reading partition table and app header");
       try {
-        installed = await inspectInstalledFirmware(loader, expectedPartitionTable, flashSize, () => operation.guard());
+        installed = await inspectInstalledFirmware(
+          flasher, expectedPartitionTable, flashSize, () => operation.guard(), operation.signal
+        );
       } catch (error) {
         // A cancelled probe ends in awaitPortOperation regardless of this result.
         installed = { error: errorMessage(error) };
@@ -870,7 +794,7 @@ export async function probeDevice({
     }
     probed = true;
     return { chipFamily, flashSize, build, mac: MAC_PATTERN.test(mac) ? mac.toLowerCase() : "", installed };
-  }, (operation) => settleTransport(port, transport, loader,
+  }, (operation) => settleTransport(port, transport, flasher,
     probed && keepOpen && !operation.cancelled ? { keepOpen: true } : { reset: "hard_reset" }), onOwnership);
   return awaitPortOperation(state, timeoutMs, errorWithName(
     "DeviceProbeTimeoutError",
@@ -881,7 +805,9 @@ export async function probeDevice({
 // With `keepOpen`, a successful install leaves the port open for the live log, which starts the new
 // firmware; otherwise the install resets the chip itself and closes the port.
 export async function flashDevice({
-  port, offer, eraseFirst, TransportCtor, ESPLoaderCtor, fetchImpl = fetch, trace = false, keepOpen = false,
+  port, offer, eraseFirst,
+  TransportCtor = WebSerialTransport, FlasherCtor = EspSerialFlasher,
+  fetchImpl = fetch, onTrace = null, trace = false, keepOpen = false,
   expectedMac, boardConfirmed, onState = () => {}, onLog = () => {}, onOwnership
 }) {
   requireOffer(offer);
@@ -889,28 +815,31 @@ export async function flashDevice({
   if (!boardConfirmed || !MAC_PATTERN.test(expectedMac || ""))
     throw errorWithName("UnconfirmedBoardError", "Confirm the physical AtomS3 Lite + A131 and its USB identity.");
   let transport;
-  let loader;
+  let flasher;
   let completed = false;
   const state = ownPortOperation(port, "flash", async (operation) => {
     operation.guard();
-    transport = new (sharedPortTransport(TransportCtor))(port);
-    loader = new ESPLoaderCtor({
-      transport, baudrate: 115200,
-      terminal: terminalAdapter((text) => { if (!operation.cancelled && operation.foreground) onLog(text); }),
-      debugLogging: false, enableTracing: trace, serialOptions: ESPTOOL_SERIAL_OPTIONS
+    transport = new TransportCtor(port, {
+      bufferSize: SERIAL_OPTIONS.bufferSize,
+      onTrace: trace && onTrace ? (message) => { if (!operation.cancelled && operation.foreground) onTrace(message); } : null
+    });
+    flasher = new FlasherCtor({
+      transport,
+      baudRate: DEFAULT_BAUD_RATE,
+      onLog: (text) => { if (!operation.cancelled && operation.foreground) onLog(text); }
     });
     const report = (value) => { operation.guard(); onState(value); };
     report({ stage: "connecting", percentage: 0, message: "Checking device" });
-    await loader.main();
+    const info = await flasher.connect({ signal: operation.signal });
     operation.guard();
-    if (typeof loader.flashId === "function") await loader.flashId();
-    operation.guard();
-    const chipFamily = loader.chip && loader.chip.CHIP_NAME;
+    const chipFamily = info?.chipName || flasher.chip?.chipName;
     const build = selectManifestBuild(manifest, chipFamily, port.getInfo());
     if (!build) throw errorWithName("UnsupportedChipError",
       chipFamily ? `${chipFamily} is not supported by this firmware.` : "The ESP chip could not be identified.");
-    const flashSize = await requireOfficialFlashCapacity(loader);
-    const mac = typeof loader.chip.readMac === "function" ? String(await loader.chip.readMac(loader)).toLowerCase() : "";
+    const flashSize = await requireOfficialFlashCapacity(flasher, { flashId: info?.flashId, signal: operation.signal });
+    const mac = String(
+      info?.mac || (typeof flasher.readMac === "function" ? await flasher.readMac({ signal: operation.signal }) : "")
+    ).toLowerCase();
     if (mac !== expectedMac) throw errorWithName("DeviceChangedError", "The USB device changed after inspection.");
     operation.guard();
     report({ stage: "preparing", percentage: 0, message: "Loading firmware" });
@@ -918,20 +847,23 @@ export async function flashDevice({
     operation.guard();
     if (!eraseFirst) {
       const table = fileArray.find((part) => part.address === 0x8000).data;
-      const installed = await inspectInstalledFirmware(loader, table, flashSize, () => operation.guard());
+      const installed = await inspectInstalledFirmware(
+        flasher, table, flashSize, () => operation.guard(), operation.signal
+      );
       if (!installed.layoutMatches || installed.firmware?.project !== manifest.name)
         throw errorWithName("IncompatibleLayoutError", "Installed firmware and partition layout must match for Flash.");
     }
     if (eraseFirst) {
       report({ stage: "erasing", percentage: 0, message: "Erasing flash" });
-      await loader.eraseFlash();
+      await flasher.eraseFlash({ signal: operation.signal });
       operation.guard();
     }
     report({ stage: "writing", percentage: 0, message: "Writing firmware" });
-    await loader.writeFlash({
-      fileArray, flashSize: "keep", flashMode: "keep", flashFreq: "keep",
-      eraseAll: false, compress: true,
-      calculateMD5Hash: md5Hex,
+    await flasher.writeFlash({
+      fileArray,
+      eraseAll: false,
+      compress: true,
+      signal: operation.signal,
       reportProgress(fileIndex, written, total) {
         if (!operation.cancelled && operation.foreground) onState({
           stage: "writing", percentage: combinedProgress(fileArray, fileIndex, written, total), message: "Writing firmware"
@@ -940,11 +872,11 @@ export async function flashDevice({
     });
     operation.guard();
     report({ stage: "restarting", percentage: 100, message: "Starting firmware" });
-    if (!keepOpen) await loader.after("hard_reset");
+    if (!keepOpen) await flasher.after("hard_reset", { signal: operation.signal });
     operation.guard();
     completed = true;
     return { chipFamily, build };
-  }, (operation) => settleTransport(port, transport, loader,
+  }, (operation) => settleTransport(port, transport, flasher,
     !completed || (keepOpen && operation.cancelled) ? { reset: "hard_reset" } : { keepOpen }), onOwnership);
   return awaitPortOperation(state, DEVICE_FLASH_TIMEOUT_MS,
     errorWithName("DeviceFlashTimeoutError", "Firmware installation timed out."));
@@ -953,8 +885,8 @@ export async function flashDevice({
 export function attachWebInstaller({
   root,
   serial,
-  TransportCtor,
-  ESPLoaderCtor,
+  TransportCtor = WebSerialTransport,
+  FlasherCtor = EspSerialFlasher,
   fetchImpl = fetch,
   cryptoImpl = globalThis.crypto,
   manifestPath = "manifest.json",
@@ -965,7 +897,7 @@ export function attachWebInstaller({
   renderSerialLine = renderMatterLogLine,
   onSerialLine = () => {},
   onSessionReset = () => {},
-  trace = false // also log esptool-js's packet trace (diagnostics; the page enables it with ?trace)
+  trace = false // also log serial flasher packet trace (diagnostics; the page enables it with ?trace)
 }) {
   if (!root) throw new Error("The installer root is missing.");
 
@@ -993,11 +925,11 @@ export function attachWebInstaller({
     serial && typeof serial.requestPort === "function" && globalThis.isSecureContext
   );
 
-  // With tracing, esptool-js's transport reports every packet; the trace goes to the log, not the console.
+  // With tracing, the transport reports packet activity to the log instead of the console.
   const traceStarted = Date.now();
-  const LoggedTransport = trace ? class extends TransportCtor {
-    trace(message) { appendWholeLines(`TRACE +${Date.now() - traceStarted} ms ${message}`, "info"); }
-  } : TransportCtor;
+  const onTrace = trace
+    ? (message) => appendWholeLines(`TRACE +${Date.now() - traceStarted} ms ${message}`, "info")
+    : null;
 
   const offeredBoard = () =>
     typeof manifest?.board === "string" && /^[a-z0-9_]{1,32}$/.test(manifest.board) ? manifest.board : "";
@@ -1016,7 +948,7 @@ export function attachWebInstaller({
   // Everything the page reports goes to the log; installer lines carry a time stamp and are rendered
   // whole, so a device line that is still incomplete cannot absorb them.
   function appendWholeLines(text, level, { flushPending = true } = {}) {
-    // An unfinished device or esptool line, such as "Connecting....", is shown as it stands first.
+    // An unfinished device or flasher line, such as "Connecting...", is shown as it stands first.
     if (flushPending && monitorPendingLine) {
       appendRenderedMonitorLine({ text: monitorPendingLine.replace(/\r$/, ""), terminated: true });
       monitorPendingLine = "";
@@ -1227,7 +1159,7 @@ export function attachWebInstaller({
       operation = ownPortOperation(port, "monitor", async (owned) => {
         owned.guard();
         // Usually the check or install hands the port over open; the log opens it only on its own.
-        if (!serialPortIsOpen(port)) await port.open({ baudRate: 115200, ...ESPTOOL_SERIAL_OPTIONS });
+        if (!serialPortIsOpen(port)) await port.open({ baudRate: DEFAULT_BAUD_RATE, ...SERIAL_OPTIONS });
         owned.guard();
         if (!isCurrent(session)) throw errorWithName("SerialOperationCancelledError", "Monitor selection changed.");
         if (!port.readable) throw new Error("The serial input stream is unavailable.");
@@ -1325,7 +1257,7 @@ export function attachWebInstaller({
       token.session = session;
       syncControls();
       result = await probeDevice({
-        port, manifest, expectedPartitionTable: expectedTable, TransportCtor: LoggedTransport, ESPLoaderCtor, trace,
+        port, manifest, expectedPartitionTable: expectedTable, TransportCtor, FlasherCtor, onTrace, trace,
         keepOpen: followLog,
         onOpened: () => { if (isCurrent(session)) appendStatusLine(paired ? "Probe (paired port)" : "Probe"); },
         onOwnership: (operation) => { token.operation = operation; captureOwnership(session)(operation); },
@@ -1424,7 +1356,7 @@ export function attachWebInstaller({
       appendStatusLine(eraseFirst ? `Clean flash ${version}: erase all` : `Flash ${version}: NVS kept`);
       onSessionReset();
       await flashDevice({
-        port: session.port, offer: selectedOffer, eraseFirst, TransportCtor: LoggedTransport, ESPLoaderCtor, fetchImpl, trace,
+        port: session.port, offer: selectedOffer, eraseFirst, TransportCtor, FlasherCtor, fetchImpl, onTrace, trace,
         keepOpen: followLog, expectedMac: session.device.mac, boardConfirmed: true,
         onOwnership: (operation) => { token.operation = operation; captureOwnership(session)(operation); },
         onLog: (text) => { if (isCurrent(session)) appendMonitor(text); },

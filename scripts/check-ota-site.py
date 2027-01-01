@@ -22,15 +22,25 @@ BOOTSTRAP_VERSION = VERSIONS["BOOTSTRAP_VERSION"]
 public_version = VERSIONS["public_version"]
 parse_version = VERSIONS["parse_version"]
 app_filename = VERSIONS["app_filename"]
-ESPTOOL_JS_VERSION = INSTALLER["ESPTOOL_JS_VERSION"]
-LEGACY_ESPTOOL_VERSIONS = {"0.7.0", "0.7.1"}
+ESP_FLASHER_STUB_VERSION = INSTALLER["ESP_FLASHER_STUB_VERSION"]
+LEGACY_ESPTOOL_VERSIONS = {"0.7.0", "0.7.1", "0.8.1"}
 ESPTOOL_IMPORT = re.compile(rb'from "\./vendor/esptool-js-([0-9]+\.[0-9]+\.[0-9]+)\.bundle\.js"')
+STUB_IMPORT = re.compile(rb'\./vendor/esp-flasher-stub-([0-9]+\.[0-9]+\.[0-9]+)-esp32s3\.json')
+
+
+def installer_stub_assets(version):
+    return {f"installer/{name}" for name in INSTALLER["stub_assets"](version)}
 
 
 def installer_esptool_assets(version):
-    return {f"installer/{name}" for name in INSTALLER["esptool_assets"](version)}
+    prefix = f"installer/vendor/esptool-js-{version}"
+    return {f"{prefix}.{suffix}" for suffix in ("bundle.js", "LICENSE", "THIRD-PARTY-NOTICES.txt")}
 
 
+CURRENT_FLASHER_FILES = {
+    "installer/esp-serial-flasher.mjs",
+    *installer_stub_assets(ESP_FLASHER_STUB_VERSION),
+}
 RETIRED_ESPTOOL_FILES = {asset for version in LEGACY_ESPTOOL_VERSIONS
                          for asset in installer_esptool_assets(version)}
 INSTALLER_FILES = {
@@ -53,21 +63,37 @@ def ota_files(version):
     return {"ota-artifact.json", "ota-artifact.sig", app_filename(version)}
 
 
-def release_files(version, esptool_version=ESPTOOL_JS_VERSION):
+def release_files(version, legacy_esptool_version=None):
     files = RELEASE_FILES if version == BOOTSTRAP_VERSION else RELEASE_FILES | ota_files(version)
-    if esptool_version == ESPTOOL_JS_VERSION:
+    if legacy_esptool_version is None:
         return files
-    return (files - installer_esptool_assets(ESPTOOL_JS_VERSION)) | installer_esptool_assets(esptool_version)
+    return (files - CURRENT_FLASHER_FILES) | installer_esptool_assets(legacy_esptool_version)
 
 
-def installer_esptool_version(html):
+def installer_legacy_esptool_version(html):
     imports = ESPTOOL_IMPORT.findall(html)
+    if not imports:
+        return None
     if len(imports) != 1:
         raise ValueError("Expected one versioned esptool-js bundle import")
     version = imports[0].decode("ascii")
-    if version != ESPTOOL_JS_VERSION and version not in LEGACY_ESPTOOL_VERSIONS:
-        raise ValueError("Unrecognized esptool-js version in the installer")
+    if version not in LEGACY_ESPTOOL_VERSIONS:
+        raise ValueError("Unrecognized legacy esptool-js version in the installer")
     return version
+
+
+def verify_current_installer_stub(html, flasher_source, stub_bytes):
+    if ESPTOOL_IMPORT.search(html) or b"esptool-js" in html:
+        raise ValueError("New installer payload must not import esptool-js")
+    for suffix in ("LICENSE-APACHE", "LICENSE-MIT"):
+        expected_link = f'href="./vendor/esp-flasher-stub-{ESP_FLASHER_STUB_VERSION}.{suffix}"'.encode("ascii")
+        if expected_link not in html:
+            raise ValueError("New installer payload must link the pinned esp-flasher-stub notices")
+    imports = STUB_IMPORT.findall(flasher_source)
+    if imports != [ESP_FLASHER_STUB_VERSION.encode("ascii")]:
+        raise ValueError("New installer payload must reference the pinned esp-flasher-stub binary")
+    if hashlib.sha256(stub_bytes).hexdigest() != INSTALLER["ESP_FLASHER_STUB_ESP32S3_SHA256"]:
+        raise ValueError("New installer payload stub does not match the pinned SHA-256")
 
 
 def render_installer_index(html, version):
@@ -175,8 +201,12 @@ def validate_payload(folder):
             files.add(relative)
     if files != expected:
         raise ValueError("Incomplete OTA release payload")
-    if installer_esptool_version((folder / "installer/index.html").read_bytes()) != ESPTOOL_JS_VERSION:
-        raise ValueError("New installer payload must import the current esptool-js bundle")
+    stub_rel = f"installer/{INSTALLER['stub_assets'](ESP_FLASHER_STUB_VERSION)[0]}"
+    verify_current_installer_stub(
+        (folder / "installer/index.html").read_bytes(),
+        (folder / "installer/esp-serial-flasher.mjs").read_bytes(),
+        (folder / stub_rel).read_bytes(),
+    )
     validate_release(lambda name: (folder / name).read_bytes(), version)
 
 
@@ -221,13 +251,23 @@ def validate_tree(repository, tree, *, before_prune=False, source_checkout=None)
     for version, files in releases.items():
         if "installer/index.html" not in files:
             raise ValueError("Incomplete OTA Pages archive")
-        installer_release = installer_esptool_version(git("cat-file", "blob", files["installer/index.html"]))
-        expected_files = release_files(version, installer_release)
+        html = git("cat-file", "blob", files["installer/index.html"])
+        legacy_esptool = installer_legacy_esptool_version(html)
+        if not before_prune and legacy_esptool is not None:
+            raise ValueError("Public OTA site must use the current standalone flasher")
+        expected_files = release_files(version, legacy_esptool)
         if before_prune:
             if not expected_files.issubset(files) or not set(files).issubset(expected_files | LEGACY_RELEASE_FILES):
                 raise ValueError("Incomplete or unexpected OTA Pages archive assets")
         elif files.keys() != expected_files:
             raise ValueError("Incomplete or unexpected OTA Pages archive assets")
+        if legacy_esptool is None:
+            stub_rel = f"installer/{INSTALLER['stub_assets'](ESP_FLASHER_STUB_VERSION)[0]}"
+            verify_current_installer_stub(
+                html,
+                git("cat-file", "blob", files["installer/esp-serial-flasher.mjs"]),
+                git("cat-file", "blob", files[stub_rel]),
+            )
 
     latest = max(releases, key=lambda version: parse_version(version)[0])
     public_version(latest)

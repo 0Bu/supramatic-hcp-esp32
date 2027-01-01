@@ -24,13 +24,13 @@
     },
     {
       "customType": "regex",
-      "description": "Notify about a new esptool-js release for the browser installer. The bump fails the vendored-runtime hash gate until the bundle, its notices and their pins are re-vendored and reviewed.",
-      "managerFilePatterns": ["/^scripts\\/verify-vendored-esptool-js\\.sh$/"],
+      "description": "Notify about a new esp-flasher-stub release for the standalone browser flasher. The bump fails the vendored-stub hash gate until the stub JSON, its notices and their pins are re-vendored and reviewed.",
+      "managerFilePatterns": ["/^scripts\\/verify-vendored-stub\\.sh$/"],
       "matchStrings": [
         "\\nversion=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\\n"
       ],
       "datasourceTemplate": "npm",
-      "depNameTemplate": "esptool-js"
+      "depNameTemplate": "esp-flasher-stub"
     },
     {
       "customType": "regex",
@@ -121,7 +121,7 @@
       "prBodyNotes": ["Mirror the bumped ESP-Matter and paired ESP-IDF images to `ghcr.io/0bu/esp-matter` and `ghcr.io/0bu/idf` (`gh workflow run mirror-sdk-images.yml -f idf_pin='<idf_tag>@sha256:<digest>' -f matter_pin='<matter_tag>@sha256:<digest>'`), and update the paired esp-idf-toolchain.txt pin, checked-in locks and both builds together before merging. Retained ULP and OTA contracts must be revalidated."]
     },
     {
-      "matchDepNames": ["esptool-js", "qrcode-generator"],
+      "matchDepNames": ["esp-flasher-stub", "qrcode-generator"],
       "prBodyNotes": ["Re-vendor the upstream bytes and license notices, update all references and hashes, and verify the Installer and embedded firmware as applicable."]
     },
     {

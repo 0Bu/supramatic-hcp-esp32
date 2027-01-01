@@ -32,7 +32,7 @@ make test-runtime SUITE="ota syslog"   # fast single-suite iteration
 1. **Tier 1 (always)**:
    - `git diff --check`
    - Publication privacy (`scripts/check-publication.py --index` plus `--history HEAD --exclude origin/main` when commits exist ahead of base) and merge-conflict scan (`pr_gate_lib.py --check-hygiene`)
-   - Pinned component verification (`scripts/fetch-components.py --check`, auto-fetching or offline-seeding from the main worktree into `.cache/vendor` when missing, plus `scripts/verify-vendored-esptool-js.sh --source`)
+   - Pinned component verification (`scripts/fetch-components.py --check`, auto-fetching or offline-seeding from the main worktree into `.cache/vendor` when missing, plus `scripts/verify-vendored-stub.sh --source`)
    - Contract tests (`scripts/run-contract-tests.sh`)
    - Antigravity hook selftests (`tools/agent-hooks/selftest.sh`)
 2. **Tier 2 (automatic on host C++/JS/UI or firmware changes, or with `--firmware` / `--full`)**:

@@ -25,20 +25,24 @@ PARTS = {
     "partition_table/partition-table.bin": "supramatic-hcp-esp32-web-partition-table.bin",
     "ota_data_initial.bin": "supramatic-hcp-esp32-web-ota_data_initial.bin",
 }
-ESPTOOL_JS_VERSION = "0.8.1"
-ESPTOOL_JS_BUNDLE_SHA256 = "a19b9baeb7a29aeb497f60aa547c207a975d60d0f6360a3f1d5644d9beec14df"
+ESP_FLASHER_STUB_VERSION = "1.5.0"
+ESP_FLASHER_STUB_ESP32S3_SHA256 = "7b414c1efb473c724e5b62e8fa0785370111c407a7b1f70b3afe747a47390403"
 FLASH_ORDER = {0x0: 0, 0x8000: 1, 0x80000: 2, 0x20000: 3}
 
 
-def esptool_assets(version):
-    prefix = f"vendor/esptool-js-{version}"
-    return tuple(f"{prefix}.{suffix}" for suffix in ("bundle.js", "LICENSE", "THIRD-PARTY-NOTICES.txt"))
+def stub_assets(version):
+    prefix = f"vendor/esp-flasher-stub-{version}"
+    return (
+        f"{prefix}-esp32s3.json",
+        f"{prefix}.LICENSE-APACHE",
+        f"{prefix}.LICENSE-MIT",
+    )
 
 
 STATIC_ASSETS = (
     "index.html", "garage-icon.svg",
-    "web-installer.mjs", "serial-port-release.mjs", "matter-setup.mjs", "setup-card.mjs",
-    *esptool_assets(ESPTOOL_JS_VERSION),
+    "esp-serial-flasher.mjs", "web-installer.mjs", "serial-port-release.mjs", "matter-setup.mjs", "setup-card.mjs",
+    *stub_assets(ESP_FLASHER_STUB_VERSION),
     "vendor/qrcode-generator-2.0.4.mjs", "vendor/qrcode-generator-MIT.txt",
 )
 
@@ -128,9 +132,9 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
                            for name, data in sorted(files.items())]}
     if public:
         copy_static_installer(site)
-        esptool_bundle = site / esptool_assets(ESPTOOL_JS_VERSION)[0]
-        if hashlib.sha256(esptool_bundle.read_bytes()).hexdigest() != ESPTOOL_JS_BUNDLE_SHA256:
-            raise ValueError("Installer bundle does not match the pinned esptool-js distribution")
+        stub_json = site / stub_assets(ESP_FLASHER_STUB_VERSION)[0]
+        if hashlib.sha256(stub_json.read_bytes()).hexdigest() != ESP_FLASHER_STUB_ESP32S3_SHA256:
+            raise ValueError("Installer stub does not match the pinned esp-flasher-stub distribution")
         shutil.copyfile(ROOT / "LICENSE", site / "LICENSE")
         for name, data in files.items():
             (site / name).write_bytes(data)
@@ -143,9 +147,9 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
     with tempfile.TemporaryDirectory(prefix=".installer-stage-", dir=site.parent) as folder:
         staged = Path(folder) / "installer"
         shutil.copytree(ROOT / "installer", staged)
-        esptool_bundle = staged / esptool_assets(ESPTOOL_JS_VERSION)[0]
-        if hashlib.sha256(esptool_bundle.read_bytes()).hexdigest() != ESPTOOL_JS_BUNDLE_SHA256:
-            raise ValueError("Installer bundle does not match the pinned esptool-js distribution")
+        stub_json = staged / stub_assets(ESP_FLASHER_STUB_VERSION)[0]
+        if hashlib.sha256(stub_json.read_bytes()).hexdigest() != ESP_FLASHER_STUB_ESP32S3_SHA256:
+            raise ValueError("Installer stub does not match the pinned esp-flasher-stub distribution")
         shutil.copyfile(ROOT / "LICENSE", staged / "LICENSE")
         for name, data in files.items():
             (staged / name).write_bytes(data)
