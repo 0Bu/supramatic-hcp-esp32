@@ -23,7 +23,7 @@ public_version = VERSIONS["public_version"]
 parse_version = VERSIONS["parse_version"]
 app_filename = VERSIONS["app_filename"]
 ESPTOOL_JS_VERSION = INSTALLER["ESPTOOL_JS_VERSION"]
-LEGACY_ESPTOOL_VERSIONS = {"0.7.0"}
+LEGACY_ESPTOOL_VERSIONS = {"0.7.0", "0.7.1"}
 ESPTOOL_IMPORT = re.compile(rb'from "\./vendor/esptool-js-([0-9]+\.[0-9]+\.[0-9]+)\.bundle\.js"')
 
 

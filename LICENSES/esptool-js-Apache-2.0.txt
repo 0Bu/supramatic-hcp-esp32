@@ -1,7 +1,7 @@
-esptool-js 0.7.1 (npm), bundle.js, unmodified.
-Source: https://registry.npmjs.org/esptool-js/-/esptool-js-0.7.1.tgz
-Tarball integrity: sha512-vw1isT5ROHgpRmMG3y6B81dceeZ7O1WhF1x05qFbAlH8N0N/pOQqODzJLA+36lCbOXCw06iA4CWctyrQQ7VeSA==
-Bundle SHA-256: d6a4b0b7c9b747a7370cfa976164a962f56332d5faa7c3b45cdb95a2a8b1d456
+esptool-js 0.8.1 (npm), bundle.js, unmodified.
+Source: https://registry.npmjs.org/esptool-js/-/esptool-js-0.8.1.tgz
+Tarball integrity: sha512-pr+CruYIBWisdrM+BkmG7RY67Torfp3dXzjUvmFdbg1Wga5n8KkH062JoFf/YOO/Gx4MRPHYyG5uejMXwSunrQ==
+Bundle SHA-256: a19b9baeb7a29aeb497f60aa547c207a975d60d0f6360a3f1d5644d9beec14df
 
 
                                  Apache License

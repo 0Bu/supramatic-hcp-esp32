@@ -125,7 +125,7 @@ class RenovateConfiguration(unittest.TestCase):
     def test_custom_managers_extract_the_actual_pins(self):
         expected = {
             "espressif/esp-matter": ("esp-matter-toolchain.txt", 1),
-            "esptool-js": ("installer/index.html", 1),
+            "esptool-js": ("scripts/verify-vendored-esptool-js.sh", 1),
             "qrcode-generator": ("main/www/ui.html", 1),
             "mcr.microsoft.com/playwright": ("scripts/test-home-browser.sh", 1),
             "playwright": ("scripts/test-home-browser.sh", 2),

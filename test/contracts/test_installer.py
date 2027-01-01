@@ -55,7 +55,7 @@ class InstallerAssemblyTests(unittest.TestCase):
                 data = (site / entry["path"]).read_bytes()
                 self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (entry["size"], entry["sha256"]))
             for asset in ("index.html", "web-installer.mjs", "serial-port-release.mjs", "garage-icon.svg",
-                          "vendor/esptool-js-0.7.1.bundle.js", "vendor/esptool-js-0.7.1.LICENSE"):
+                          "vendor/esptool-js-0.8.1.bundle.js", "vendor/esptool-js-0.8.1.LICENSE"):
                 self.assertTrue((site / asset).is_file(), asset)
             # HomeKit codes and Wi-Fi passwords remain on the device. Matter's physical-USB
             # onboarding code is rendered locally, with the unchanged licensed QR library.
@@ -154,11 +154,12 @@ class InstallerAssemblyTests(unittest.TestCase):
             self.assertEqual((site / "supramatic-hcp-esp32-web-ota_data_initial.bin").read_bytes(), initial)
             self.assertFalse((site / "local-only.txt").exists())
             self.assertTrue((site / "LICENSE").is_file())
-            bundle = (site / "vendor/esptool-js-0.7.1.bundle.js").read_bytes()
+            bundle = (site / "vendor/esptool-js-0.8.1.bundle.js").read_bytes()
             self.assertEqual(hashlib.sha256(bundle).hexdigest(), serve_installer.ESPTOOL_JS_BUNDLE_SHA256)
-            self.assertTrue((site / "vendor/esptool-js-0.7.1.LICENSE").is_file())
-            self.assertTrue((site / "vendor/esptool-js-0.7.1.THIRD-PARTY-NOTICES.txt").is_file())
+            self.assertTrue((site / "vendor/esptool-js-0.8.1.LICENSE").is_file())
+            self.assertTrue((site / "vendor/esptool-js-0.8.1.THIRD-PARTY-NOTICES.txt").is_file())
             self.assertFalse((site / "vendor/esptool-js-0.7.0.bundle.js").exists())
+            self.assertFalse((site / "vendor/esptool-js-0.7.1.bundle.js").exists())
             page = (site / "index.html").read_text()
             self.assertIn('data-install-mode="public"', page)
             self.assertIn('href="./LICENSE"', page)
@@ -209,6 +210,31 @@ class InstallerAssemblyTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(), "previous installer\n")
             leftovers = [p for p in Path(directory).iterdir() if p.name.startswith(".installer-stage-")]
             self.assertEqual(leftovers, [])
+
+    def test_verify_vendored_esptool_js_fails_closed_on_renovate_version_bump(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            shutil.copytree(ROOT / "installer", repo / "installer")
+            (repo / "scripts").mkdir()
+            (repo / "LICENSES").mkdir()
+            script = repo / "scripts/verify-vendored-esptool-js.sh"
+            shutil.copyfile(ROOT / "scripts/verify-vendored-esptool-js.sh", script)
+            script.chmod(0o755)
+            shutil.copyfile(ROOT / "scripts/serve-installer.py", repo / "scripts/serve-installer.py")
+            shutil.copyfile(ROOT / "LICENSES/esptool-js-Apache-2.0.txt", repo / "LICENSES/esptool-js-Apache-2.0.txt")
+
+            ok = subprocess.run(["bash", str(script)], capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            bumped = script.read_text().replace(
+                f"\nversion={serve_installer.ESPTOOL_JS_VERSION}\n",
+                "\nversion=9.9.9\n",
+                1,
+            )
+            self.assertIn("\nversion=9.9.9\n", bumped)
+            script.write_text(bumped)
+            failed = subprocess.run(["bash", str(script)], capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
 
 
 if __name__ == "__main__":

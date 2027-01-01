@@ -117,6 +117,7 @@ if [ ! -f "$root/.cache/vendor/esp-homekit-sdk/components/homekit/esp_hap_core/C
     python3 scripts/fetch-components.py
 fi
 python3 scripts/fetch-components.py --check
+scripts/verify-vendored-esptool-js.sh --source
 suites+=("vendor-pins")
 
 echo "==> [Tier 1: 4/5] Contract tests"
