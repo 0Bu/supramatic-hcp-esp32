@@ -181,7 +181,15 @@ function formatMac(bytes) {
 }
 
 function decodeBase64(encoded) {
-  const binary = atob(encoded);
+  if (typeof encoded !== "string" || !encoded.length) {
+    throw namedError("StubLoadError", "Stub segment base64 data must be a non-empty string.");
+  }
+  let binary;
+  try {
+    binary = atob(encoded);
+  } catch (error) {
+    throw namedError("StubLoadError", "Stub segment contains invalid base64 data.", { cause: error });
+  }
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
   return out;
@@ -452,6 +460,12 @@ export async function fetchStubPayload(chip, {
   if (typeof fetchImpl !== "function") {
     throw namedError("StubLoadError", "fetch() is unavailable to load the flasher stub.");
   }
+  if (typeof chip?.stubSha256 !== "string" || !/^[0-9a-f]{64}$/.test(chip.stubSha256)) {
+    throw namedError("StubLoadError", `Missing pinned SHA-256 digest for ${chip?.chipName || "unknown chip"} stub.`);
+  }
+  if (!cryptoImpl?.subtle || typeof cryptoImpl.subtle.digest !== "function") {
+    throw namedError("StubLoadError", "Web Crypto SHA-256 is required to verify the flasher stub.");
+  }
   const url = new URL(chip.stubPath, baseUrl).href;
   const response = await fetchImpl(url, { signal, redirect: "error" });
   throwIfAborted(signal);
@@ -461,19 +475,41 @@ export async function fetchStubPayload(chip, {
   if (response.redirected) {
     throw namedError("StubLoadError", `Unexpected redirect while fetching flasher stub for ${chip.chipName}.`);
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (typeof response.url === "string" && response.url.length > 0 && response.url !== url) {
+    throw namedError("StubLoadError", `Unexpected response URL while fetching flasher stub for ${chip.chipName}.`);
+  }
+  let bytes;
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        throwIfAborted(signal);
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value?.length) continue;
+        total += value.length;
+        if (total > MAX_STUB_JSON_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw namedError("StubLoadError", `Invalid flasher stub size for ${chip.chipName}: >${MAX_STUB_JSON_BYTES} bytes.`);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch (_error) {}
+    }
+    bytes = concatBytes(chunks);
+  } else {
+    bytes = new Uint8Array(await response.arrayBuffer());
+  }
   throwIfAborted(signal);
   if (bytes.length === 0 || bytes.length > MAX_STUB_JSON_BYTES) {
     throw namedError("StubLoadError", `Invalid flasher stub size for ${chip.chipName}: ${bytes.length} bytes.`);
   }
-  if (chip.stubSha256) {
-    if (!cryptoImpl?.subtle || typeof cryptoImpl.subtle.digest !== "function") {
-      throw namedError("StubLoadError", "Web Crypto SHA-256 is required to verify the flasher stub.");
-    }
-    const digest = new Uint8Array(await cryptoImpl.subtle.digest("SHA-256", bytes));
-    if (bytesToHex(digest) !== chip.stubSha256) {
-      throw namedError("StubLoadError", `Flasher stub SHA-256 mismatch for ${chip.chipName}.`);
-    }
+  const digest = new Uint8Array(await cryptoImpl.subtle.digest("SHA-256", bytes));
+  if (bytesToHex(digest) !== chip.stubSha256) {
+    throw namedError("StubLoadError", `Flasher stub SHA-256 mismatch for ${chip.chipName}.`);
   }
   let parsed;
   try {
@@ -929,23 +965,41 @@ export class WebSerialTransport {
 // Keeps the exact (0,0) -> (1,0) -> (1,1) -> (0,1) -> (0,0) edge sequence required by the chip's
 // auto-download state machine.
 export async function usbJtagSerialReset(transport, { signal, delay = abortableDelay } = {}) {
-  await transport.setSignals({ dataTerminalReady: false, requestToSend: false }, { signal });
-  await delay(100, signal);
-  await transport.setSignals({ dataTerminalReady: true, requestToSend: false }, { signal });
-  await delay(100, signal);
-  await transport.setSignals({ dataTerminalReady: true, requestToSend: true }, { signal });
-  await transport.setSignals({ dataTerminalReady: false, requestToSend: true }, { signal });
-  await delay(100, signal);
-  await transport.setSignals({ dataTerminalReady: false, requestToSend: false }, { signal });
+  let rtsAsserted = false;
+  try {
+    await transport.setSignals({ dataTerminalReady: false, requestToSend: false }, { signal });
+    await delay(100, signal);
+    await transport.setSignals({ dataTerminalReady: true, requestToSend: false }, { signal });
+    await delay(100, signal);
+    await transport.setSignals({ dataTerminalReady: true, requestToSend: true }, { signal });
+    rtsAsserted = true;
+    await transport.setSignals({ dataTerminalReady: false, requestToSend: true }, { signal });
+    await delay(100, signal);
+    await transport.setSignals({ dataTerminalReady: false, requestToSend: false }, { signal });
+    rtsAsserted = false;
+  } finally {
+    if (rtsAsserted) {
+      try { await transport.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (_error) {}
+    }
+  }
 }
 
 // Classic DTR/RTS transistor auto-reset sequence for USB-UART bridges.
 export async function classicReset(transport, resetDelayMs = 50, { signal, delay = abortableDelay } = {}) {
-  await transport.setSignals({ dataTerminalReady: false, requestToSend: true }, { signal });
-  await delay(100, signal);
-  await transport.setSignals({ dataTerminalReady: true, requestToSend: false }, { signal });
-  await delay(resetDelayMs, signal);
-  await transport.setSignals({ dataTerminalReady: false, requestToSend: false }, { signal });
+  let rtsAsserted = false;
+  try {
+    await transport.setSignals({ dataTerminalReady: false, requestToSend: true }, { signal });
+    rtsAsserted = true;
+    await delay(100, signal);
+    await transport.setSignals({ dataTerminalReady: true, requestToSend: false }, { signal });
+    rtsAsserted = false;
+    await delay(resetDelayMs, signal);
+    await transport.setSignals({ dataTerminalReady: false, requestToSend: false }, { signal });
+  } finally {
+    if (rtsAsserted) {
+      try { await transport.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (_error) {}
+    }
+  }
 }
 
 // Hardware EN reset pulse into user firmware. Always releases EN best-effort if aborted after
@@ -1348,7 +1402,12 @@ export class EspSerialFlasher {
         signal
       });
     } catch (error) {
-      if (signal?.aborted || error?.name === "RomInvalidCommandError" || error?.code === ROM_INVALID_RECV_MSG) {
+      if (
+        signal?.aborted ||
+        error?.name === "RomInvalidCommandError" ||
+        error?.code === ROM_INVALID_RECV_MSG ||
+        error?.code === 0xff
+      ) {
         throw error;
       }
       raw = await this.checkCommand("get security info", ESP_GET_SECURITY_INFO, new Uint8Array(0), {
@@ -1484,8 +1543,8 @@ export class EspSerialFlasher {
     this.syncStubDetected = false;
     this.isStub = false;
     this.usingUsbOtg = null;
-    this.log("Connecting...", false);
     await this.transport.connect(this.baudRate, { signal, allowNoise: true });
+    this.log("Connecting...");
     const steps = this.buildResetSteps(resetMode);
     let lastError = "Failed to connect with the device.";
     let synced = false;
@@ -1504,7 +1563,6 @@ export class EspSerialFlasher {
       this.transport.setNoiseAllowed(false);
     }
     if (!synced) throw namedError("SerialConnectError", lastError);
-    this.log("");
     this.log("Detecting chip type...");
     this.chip = await this.identifyChip({ signal });
     this.log(`Chip is ${this.chip.chipName}`);
@@ -1778,8 +1836,12 @@ export class EspSerialFlasher {
       if (!part || !(part.data instanceof Uint8Array)) {
         throw new TypeError(`fileArray[${i}].data must be a Uint8Array.`);
       }
-      if (!Number.isInteger(part.address) || part.address < 0) {
-        throw new TypeError(`fileArray[${i}].address must be a non-negative integer.`);
+      if (!isUint32(part.address)) {
+        throw new TypeError(`fileArray[${i}].address must be a 32-bit unsigned integer.`);
+      }
+      const paddedLength = part.data.length === 0 ? 0 : Math.ceil(part.data.length / 4) * 4;
+      if (part.address + paddedLength > 0x100000000) {
+        throw new RangeError(`fileArray[${i}] exceeds 32-bit flash address space.`);
       }
     }
     if (eraseAll) await this.eraseFlash({ signal });
