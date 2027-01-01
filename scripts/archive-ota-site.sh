@@ -72,7 +72,9 @@ fi
 release="$work/versions/$version"
 
 if [[ "$version" == "$current" ]]; then
-    if [[ "$redeploy" == false ]]; then
+    if [[ "$redeploy" == true ]]; then
+        python3 "$scripts/serve-installer.py" --refresh-static-dir "$release/installer" --source-root "$source"
+    else
         # A retry or resume keeps the original signed bytes for the exact same revision
         # (or a firmware-unchanged ancestor when resuming after a maintenance commit).
         archived_sha=$(jq -er '.git_commit' "$release/release.json")
@@ -106,8 +108,12 @@ tree=$(git -C "$work" write-tree)
 python3 "$scripts/check-ota-site.py" "$work" "$tree" --source-checkout "$source"
 require_current_main
 if ! git -C "$work" diff --cached --quiet; then
+    commit_message="Publish current Stable OTA release $version"
+    if [[ "$redeploy" == true ]]; then
+        commit_message="Redeploy current Stable OTA site $version"
+    fi
     git -C "$work" -c user.name=github-actions -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' \
-        commit --quiet -m "Publish current Stable OTA release $version"
+        commit --quiet -m "$commit_message"
     remote_git -C "$work" push "$remote" HEAD:refs/heads/gh-pages
 fi
 mkdir "$site"

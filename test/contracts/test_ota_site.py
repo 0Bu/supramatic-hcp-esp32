@@ -493,6 +493,233 @@ class OtaSiteTests(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0)
 
+    def write_valid_installer_manifests(self, installer_dir, version):
+        binaries = sorted([*checker.INSTALLER["PARTS"].values(), checker.INSTALLER["APP"]])
+        manifest = {
+            "name": "supramatic-hcp-esp32",
+            "version": version,
+            "board": "atoms3_lite_a131",
+            "new_install_prompt_erase": True,
+            "firmware_profile": "homekit_matter",
+            "provenance": {"app_sha256": sha((installer_dir / checker.INSTALLER["APP"]).read_bytes())},
+            "builds": [{"chipFamily": "ESP32-S3", "parts": []}],
+        }
+        raw_manifest = (json.dumps(manifest, separators=(",", ":")) + "\n").encode("utf-8")
+        (installer_dir / "manifest.json").write_bytes(raw_manifest)
+        index = {
+            "schema_version": 1,
+            "manifest_sha256": sha(raw_manifest),
+            "artifacts": [
+                {
+                    "path": name,
+                    "size": len((installer_dir / name).read_bytes()),
+                    "sha256": sha((installer_dir / name).read_bytes()),
+                }
+                for name in binaries
+            ],
+        }
+        (installer_dir / "artifacts.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+
+    def test_archive_redeploy_current_refreshes_static_installer_and_preserves_signed_firmware(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copytree(ROOT / "scripts", root / "scripts")
+            shutil.copytree(self.fixture / "security", root / "security")
+
+            bare = root / "remote.git"
+            bare.mkdir()
+            git(bare, "init", "--quiet", "--bare", "--template=")
+
+            # Initial release commit on main (STABLE), followed by an installer-only commit.
+            src = root / "source"
+            src.mkdir()
+            git(src, "init", "--quiet", "-b", "main", "--template=")
+            shutil.copyfile(ROOT / "LICENSE", src / "LICENSE")
+            (src / "version.txt").write_text(STABLE)
+            git(src, "add", "LICENSE", "version.txt")
+            git(src, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Release commit")
+            release_sha = git(src, "rev-parse", "HEAD").decode().strip()
+
+            shutil.copytree(ROOT / "installer", src / "installer")
+            git(src, "add", "installer")
+            git(src, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Replace web flasher")
+            head_sha = git(src, "rev-parse", "HEAD").decode().strip()
+            git(src, "push", "--quiet", bare.as_uri(), "HEAD:refs/heads/main")
+
+            # Prepare legacy gh-pages archive (0.7.59 with retired esptool-js-0.7.1).
+            pages = root / "pages"
+            pages.mkdir()
+            git(pages, "init", "--quiet", "-b", "gh-pages", "--template=")
+            create_files(pages, checker.SITE_FILES)
+            release_dir = pages / "versions" / STABLE
+            self.release(release_dir, STABLE, legacy_esptool_version="0.7.1")
+            self.write_valid_installer_manifests(release_dir / "installer", STABLE)
+            rel_meta = json.loads((release_dir / "release.json").read_text())
+            rel_meta["git_commit"] = release_sha
+            (release_dir / "release.json").write_text(json.dumps(rel_meta))
+            (pages / "latest.json").write_bytes((release_dir / "release.json").read_bytes())
+            (pages / "stable.json").write_text(f'{{"version":"{STABLE}"}}\n')
+            (pages / "index.html").write_bytes(
+                checker.render_installer_index((release_dir / "installer/index.html").read_bytes(), STABLE)
+            )
+            preserved_rel_paths = [
+                "ota.zip",
+                "release.json",
+                "ota-artifact.json",
+                "ota-artifact.sig",
+                checker.app_filename(STABLE),
+                *(f"installer/{name}" for name in checker.INSTALLER["PRESERVED_ARTIFACTS"]),
+            ]
+            before_bytes = {rel: (release_dir / rel).read_bytes() for rel in preserved_rel_paths}
+
+            git(pages, "add", "--all")
+            git(pages, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Archive legacy 0.7.59")
+            legacy_pages_sha = git(pages, "rev-parse", "HEAD").decode().strip()
+            git(pages, "push", "--quiet", bare.as_uri(), "HEAD:refs/heads/gh-pages")
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == api && \"$2\" == repos/*/git/ref/heads/main ]]; then\n"
+                f"  printf '%s\\n' \"{head_sha}\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            fake_gh.chmod(0o755)
+            gitconfig = root / "gitconfig"
+            gitconfig.write_text(f'[url "{bare.as_uri()}"]\n\tinsteadOf = https://github.com/owner/project.git\n')
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            gh_output = root / "gh-output.txt"
+            site_out = runner_temp / "ota-site"
+
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "GIT_CONFIG_GLOBAL": str(gitconfig),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": head_sha,
+                "GITHUB_REPOSITORY": "owner/project",
+                "GITHUB_OUTPUT": str(gh_output),
+                "RUNNER_TEMP": str(runner_temp),
+            }
+            subprocess.run(
+                ["bash", str(root / "scripts/archive-ota-site.sh"), "--redeploy-current", str(site_out)],
+                cwd=src, env=env, check=True,
+            )
+            new_pages_sha = git(bare, "rev-parse", "refs/heads/gh-pages").decode().strip()
+            self.assertNotEqual(new_pages_sha, legacy_pages_sha)
+            self.assertEqual(gh_output.read_text().strip(), f"pages_commit={new_pages_sha}")
+
+            out_release = site_out / "versions" / STABLE
+            for rel, expected in before_bytes.items():
+                self.assertEqual((out_release / rel).read_bytes(), expected, f"changed preserved artifact: {rel}")
+
+            # Retired esptool-js assets must be removed and current standalone flasher assets installed.
+            self.assertFalse((out_release / "installer/vendor/esptool-js-0.7.1.bundle.js").exists())
+            self.assertTrue((out_release / "installer/esp-serial-flasher.mjs").is_file())
+            stub_rel = checker.INSTALLER["stub_assets"](checker.ESP_FLASHER_STUB_VERSION)[0]
+            self.assertEqual(
+                sha((out_release / "installer" / stub_rel).read_bytes()),
+                checker.INSTALLER["ESP_FLASHER_STUB_ESP32S3_SHA256"],
+            )
+            installer_page = (out_release / "installer/index.html").read_text(encoding="utf-8")
+            self.assertIn('data-install-mode="public"', installer_page)
+            self.assertNotIn('data-install-mode="local"', installer_page)
+            self.assertNotIn("esptool-js", installer_page)
+            root_index = (site_out / "index.html").read_text(encoding="utf-8")
+            self.assertIn(f'<base href="versions/{STABLE}/installer/">', root_index)
+            self.assertNotIn("esptool-js", root_index)
+
+            # A second --redeploy-current with no changes must be idempotent (no new gh-pages commit).
+            gh_output2 = root / "gh-output2.txt"
+            subprocess.run(
+                ["bash", str(root / "scripts/archive-ota-site.sh"), "--redeploy-current",
+                 str(runner_temp / "ota-site-2")],
+                cwd=src, env={**env, "GITHUB_OUTPUT": str(gh_output2)}, check=True,
+            )
+            self.assertEqual(git(bare, "rev-parse", "refs/heads/gh-pages").decode().strip(), new_pages_sha)
+            self.assertEqual(gh_output2.read_text().strip(), f"pages_commit={new_pages_sha}")
+
+    def test_refresh_static_installer_fails_closed_on_corrupted_artifacts_or_symlinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            site = root / "installer"
+            site.mkdir()
+            for name in checker.INSTALLER["PRESERVED_ARTIFACTS"]:
+                (site / name).write_bytes(b"bin-" + name.encode("ascii"))
+            self.write_valid_installer_manifests(site, STABLE)
+            (site / "index.html").write_text("old-page", encoding="utf-8")
+
+            # Tampered binary must fail and leave existing directory intact.
+            app_path = site / checker.INSTALLER["APP"]
+            original_app = app_path.read_bytes()
+            app_path.write_bytes(original_app + b"tampered")
+            with self.assertRaisesRegex(ValueError, "preserved firmware artifact mismatch"):
+                checker.INSTALLER["refresh_static_installer"](site, source_root=ROOT)
+            self.assertEqual((site / "index.html").read_text(encoding="utf-8"), "old-page")
+            app_path.write_bytes(original_app)
+
+            # Tampered manifest.json must fail.
+            manifest_path = site / "manifest.json"
+            original_manifest = manifest_path.read_bytes()
+            manifest_path.write_bytes(original_manifest + b" ")
+            with self.assertRaisesRegex(ValueError, "preserved manifest.json differs"):
+                checker.INSTALLER["refresh_static_installer"](site, source_root=ROOT)
+            manifest_path.write_bytes(original_manifest)
+
+            # Symlinked static asset in source checkout must fail closed and preserve target directory.
+            fake_src = root / "src"
+            shutil.copytree(ROOT / "installer", fake_src / "installer")
+            shutil.copyfile(ROOT / "LICENSE", fake_src / "LICENSE")
+            linked = fake_src / "installer/web-installer.mjs"
+            outside = root / "outside.mjs"
+            outside.write_text("export {};\n", encoding="utf-8")
+            linked.unlink()
+            linked.symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "missing or linked installer asset"):
+                checker.INSTALLER["refresh_static_installer"](site, source_root=fake_src)
+            self.assertEqual((site / "index.html").read_text(encoding="utf-8"), "old-page")
+
+            # Symlinked target directory must fail closed.
+            site_link = root / "installer-link"
+            site_link.symlink_to(site)
+            with self.assertRaisesRegex(ValueError, "missing or linked installer directory"):
+                checker.INSTALLER["refresh_static_installer"](site_link, source_root=ROOT)
+
+            # Symlinked preserved artifact inside site must fail closed.
+            outside_bin = root / "outside.bin"
+            outside_bin.write_bytes(original_app)
+            app_path.unlink()
+            app_path.symlink_to(outside_bin)
+            with self.assertRaisesRegex(ValueError, "missing or linked preserved installer artifact"):
+                checker.INSTALLER["refresh_static_installer"](site, source_root=ROOT)
+            app_path.unlink()
+            app_path.write_bytes(original_app)
+
+            # Malformed artifacts.json (bool schema_version or non-string path) must fail with ValueError.
+            artifacts_path = site / "artifacts.json"
+            original_artifacts = artifacts_path.read_text(encoding="utf-8")
+            parsed = json.loads(original_artifacts)
+            parsed["schema_version"] = True
+            artifacts_path.write_text(json.dumps(parsed), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "unsupported preserved artifacts.json schema"):
+                checker.INSTALLER["refresh_static_installer"](site, source_root=ROOT)
+
+            parsed = json.loads(original_artifacts)
+            parsed["artifacts"][0]["path"] = None
+            artifacts_path.write_text(json.dumps(parsed), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "expected firmware binaries"):
+                checker.INSTALLER["refresh_static_installer"](site, source_root=ROOT)
+            artifacts_path.write_text(original_artifacts, encoding="utf-8")
+
 
 if __name__ == "__main__":
     unittest.main()

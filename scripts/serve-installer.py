@@ -45,6 +45,7 @@ STATIC_ASSETS = (
     *stub_assets(ESP_FLASHER_STUB_VERSION),
     "vendor/qrcode-generator-2.0.4.mjs", "vendor/qrcode-generator-MIT.txt",
 )
+PRESERVED_ARTIFACTS = ("manifest.json", "artifacts.json", APP, *PARTS.values())
 
 
 def build_dir(board, profile="homekit"):
@@ -163,8 +164,9 @@ def assemble(board, build, site, check_board=True, artifact_dir=None, profile="h
     return manifest
 
 
-def copy_static_installer(site):
-    source = ROOT / "installer"
+def copy_static_installer(site, source_root=ROOT):
+    source_root = Path(source_root).resolve()
+    source = source_root / "installer"
     site.mkdir()
     for name in STATIC_ASSETS:
         asset = source / name
@@ -179,6 +181,64 @@ def copy_static_installer(site):
     if markup.count(local_mode) != 1:
         raise ValueError("installer page has no unique installation mode")
     page.write_text(markup.replace(local_mode, 'data-install-mode="public"'), encoding="utf-8")
+
+
+def verify_preserved_artifacts(site):
+    for name in PRESERVED_ARTIFACTS:
+        path = site / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"missing or linked preserved installer artifact: {name}")
+    raw_manifest = (site / "manifest.json").read_bytes()
+    index = json.loads((site / "artifacts.json").read_text(encoding="utf-8"))
+    if not isinstance(index, dict) or type(index.get("schema_version")) is not int or index["schema_version"] != 1:
+        raise ValueError("unsupported preserved artifacts.json schema")
+    if index.get("manifest_sha256") != hashlib.sha256(raw_manifest).hexdigest():
+        raise ValueError("preserved manifest.json differs from artifacts.json")
+    expected_binaries = sorted([*PARTS.values(), APP])
+    entries = index.get("artifacts")
+    if (
+        not isinstance(entries, list)
+        or not all(isinstance(entry, dict) and isinstance(entry.get("path"), str) for entry in entries)
+        or sorted(entry["path"] for entry in entries) != expected_binaries
+    ):
+        raise ValueError("preserved artifacts.json does not list the expected firmware binaries")
+    for entry in entries:
+        data = (site / entry["path"]).read_bytes()
+        if type(entry.get("size")) is not int or len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry.get("sha256"):
+            raise ValueError(f"preserved firmware artifact mismatch: {entry['path']}")
+
+
+def refresh_static_installer(site, source_root=ROOT):
+    site = Path(site)
+    if site.is_symlink() or not site.is_dir():
+        raise ValueError(f"missing or linked installer directory: {site}")
+    source_root = Path(source_root).resolve()
+    if not source_root.is_dir():
+        raise ValueError(f"missing installer source root: {source_root}")
+    license_file = source_root / "LICENSE"
+    if not license_file.is_file() or license_file.resolve() != license_file:
+        raise ValueError("missing or linked LICENSE")
+    verify_preserved_artifacts(site)
+    with tempfile.TemporaryDirectory(prefix=".installer-refresh-", dir=site.parent) as folder:
+        staged = Path(folder) / "installer"
+        copy_static_installer(staged, source_root=source_root)
+        stub_json = staged / stub_assets(ESP_FLASHER_STUB_VERSION)[0]
+        if hashlib.sha256(stub_json.read_bytes()).hexdigest() != ESP_FLASHER_STUB_ESP32S3_SHA256:
+            raise ValueError("Installer stub does not match the pinned esp-flasher-stub distribution")
+        shutil.copyfile(license_file, staged / "LICENSE")
+        for name in PRESERVED_ARTIFACTS:
+            shutil.copyfile(site / name, staged / name)
+        for path in staged.rglob("*"):
+            if path.is_file():
+                path.chmod(0o644)
+        verify_preserved_artifacts(staged)
+        backup = Path(folder) / "previous"
+        site.rename(backup)
+        try:
+            staged.replace(site)
+        except OSError:
+            backup.rename(site)
+            raise
 
 
 def assemble_public(board, build, site, artifact_dir, profile):
@@ -217,7 +277,28 @@ def main():
     parser.add_argument("--build-dir", type=Path, help="explicit SDK build directory, including a ULP bridge")
     parser.add_argument("--no-serve", action="store_true", help="assemble only")
     parser.add_argument("--output-dir", type=Path, help="new directory for a signed static installer, without serving")
+    parser.add_argument(
+        "--refresh-static-dir",
+        type=Path,
+        help="refresh static installer assets in an existing public installer directory while preserving signed firmware artifacts",
+    )
+    parser.add_argument(
+        "--source-root",
+        type=Path,
+        help="repository checkout root for static installer assets (with --refresh-static-dir)",
+    )
     args = parser.parse_args()
+    if args.refresh_static_dir is not None:
+        if any(value is not None for value in (args.output_dir, args.artifact_dir, args.build_dir)):
+            parser.error("--refresh-static-dir cannot be combined with build or output flags")
+        try:
+            refresh_static_installer(args.refresh_static_dir.absolute(), source_root=args.source_root or ROOT)
+        except (KeyError, OSError, ValueError, json.JSONDecodeError) as error:
+            parser.exit(1, f"Installer refresh failed: {error}\n")
+        print(f"refreshed static installer assets in {args.refresh_static_dir.absolute()}")
+        return
+    if args.source_root is not None:
+        parser.error("--source-root requires --refresh-static-dir")
     build = args.build_dir or build_dir(args.board, args.profile)
     if args.output_dir is not None:
         site = args.output_dir.absolute()
