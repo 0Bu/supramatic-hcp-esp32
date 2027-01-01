@@ -760,6 +760,7 @@ async function requireOfficialFlashCapacity(flasher, { flashId, signal } = {}) {
 export async function probeDevice({
   port, manifest, expectedPartitionTable,
   TransportCtor = WebSerialTransport, FlasherCtor = EspSerialFlasher,
+  fetchImpl = globalThis.fetch, cryptoImpl = globalThis.crypto,
   onLog = () => {}, onStep = () => {}, onOpened = () => {}, onTrace = null,
   trace = false, keepOpen = false,
   timeoutMs = DEVICE_PROBE_TIMEOUT_MS + (expectedPartitionTable ? INSPECTION_TIMEOUT_MS : 0),
@@ -779,6 +780,8 @@ export async function probeDevice({
     flasher = new FlasherCtor({
       transport,
       baudRate: DEFAULT_BAUD_RATE,
+      fetchImpl,
+      cryptoImpl,
       onLog: (text) => { if (!operation.cancelled && operation.foreground) onLog(text); }
     });
     const info = await flasher.connect({ signal: operation.signal });
@@ -822,7 +825,7 @@ export async function probeDevice({
 export async function flashDevice({
   port, offer, eraseFirst,
   TransportCtor = WebSerialTransport, FlasherCtor = EspSerialFlasher,
-  fetchImpl = fetch, onTrace = null, trace = false, keepOpen = false,
+  fetchImpl = fetch, cryptoImpl = globalThis.crypto, onTrace = null, trace = false, keepOpen = false,
   expectedMac, boardConfirmed, onState = () => {}, onLog = () => {}, onOwnership
 }) {
   requireOffer(offer);
@@ -841,6 +844,8 @@ export async function flashDevice({
     flasher = new FlasherCtor({
       transport,
       baudRate: DEFAULT_BAUD_RATE,
+      fetchImpl,
+      cryptoImpl,
       onLog: (text) => { if (!operation.cancelled && operation.foreground) onLog(text); }
     });
     const report = (value) => { operation.guard(); onState(value); };
@@ -1272,7 +1277,7 @@ export function attachWebInstaller({
       token.session = session;
       syncControls();
       result = await probeDevice({
-        port, manifest, expectedPartitionTable: expectedTable, TransportCtor, FlasherCtor, onTrace, trace,
+        port, manifest, expectedPartitionTable: expectedTable, TransportCtor, FlasherCtor, fetchImpl, cryptoImpl, onTrace, trace,
         keepOpen: followLog,
         onOpened: () => { if (isCurrent(session)) appendStatusLine(paired ? "Probe (paired port)" : "Probe"); },
         onOwnership: (operation) => { token.operation = operation; captureOwnership(session)(operation); },
@@ -1371,7 +1376,7 @@ export function attachWebInstaller({
       appendStatusLine(eraseFirst ? `Clean flash ${version}: erase all` : `Flash ${version}: NVS kept`);
       onSessionReset();
       await flashDevice({
-        port: session.port, offer: selectedOffer, eraseFirst, TransportCtor, FlasherCtor, fetchImpl, onTrace, trace,
+        port: session.port, offer: selectedOffer, eraseFirst, TransportCtor, FlasherCtor, fetchImpl, cryptoImpl, onTrace, trace,
         keepOpen: followLog, expectedMac: session.device.mac, boardConfirmed: true,
         onOwnership: (operation) => { token.operation = operation; captureOwnership(session)(operation); },
         onLog: (text) => { if (isCurrent(session)) appendMonitor(text); },
