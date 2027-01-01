@@ -53,6 +53,9 @@ actual_vendor_files="$(find "$vendor_dir" -maxdepth 1 \( -name 'esp-flasher-stub
 grep -Fq "./vendor/esp-flasher-stub-${version}-esp32s3.json" "$flasher_mjs" || {
   echo "installer/esp-serial-flasher.mjs does not reference esp-flasher-stub ${version}" >&2; exit 1;
 }
+grep -Fq "\"${expected_stub_sha256}\"" "$flasher_mjs" || {
+  echo "installer/esp-serial-flasher.mjs missing pinned esp32s3 stub SHA-256" >&2; exit 1;
+}
 grep -Fq "href=\"./vendor/esp-flasher-stub-${version}.LICENSE-APACHE\"" "$index_html" || {
   echo "installer/index.html does not link esp-flasher-stub-${version}.LICENSE-APACHE" >&2; exit 1;
 }
