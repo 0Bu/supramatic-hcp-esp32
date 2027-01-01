@@ -35,6 +35,17 @@ async function checkBottomFeedback(page,text,dialogId){
  }
 }
 
+async function checkInlineSyslogError(page,text){
+ const alert=page.locator('#syslogError');
+ await page.waitForFunction(expected=>{
+  const node=document.getElementById('syslogError');
+  const dialog=document.getElementById('settingsDialog');
+  return Boolean(dialog?.open&&node&&!node.hidden&&node.textContent.trim()===expected);
+ },text,{timeout:10000});
+ assert.equal(await alert.getAttribute('role'),'alert');
+ assert.equal(await page.locator('#statusToast').getAttribute('data-visible'),null);
+}
+
 async function checkBrowserLanguages(browser,engine){
  const messages={
   en:{door:'Open garage door',title:'Garage door',light:'Light',lightOff:'Off',wifi:'Wi-Fi',
@@ -98,15 +109,15 @@ async function checkBrowserLanguages(browser,engine){
     const save=page.getByRole('button',{name:expected.save,exact:true});
     await target.fill('256.0.2.8');
     await save.click();
-    await checkBottomFeedback(page,expected.ipv4,'settingsDialog');
+    await checkInlineSyslogError(page,expected.ipv4);
     assert.equal(await target.getAttribute('aria-invalid'),'true');
     assert.deepEqual(posts,[]);
     await target.fill('192.0.2.9:1514');
     await save.click();
-    await checkBottomFeedback(page,expected.busy,'settingsDialog');
+    await checkInlineSyslogError(page,expected.busy);
     await target.fill('Syslog.Example.COM:1514');
     await save.click();
-    await checkBottomFeedback(page,expected.busy,'settingsDialog');
+    await checkInlineSyslogError(page,expected.busy);
     assert.deepEqual(posts,[
      {server:'192.0.2.9',port:'1514',confirm:'SYSLOG',token:'a'.repeat(32)},
      {server:'syslog.example.com',port:'1514',confirm:'SYSLOG',token:'a'.repeat(32)}
