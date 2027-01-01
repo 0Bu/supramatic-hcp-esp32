@@ -1544,7 +1544,10 @@ test("attached delayed reset of A cannot signal B or publish a stale success", a
   const before = lifecycleUi(dom);
   a.signalWait.resolve();
   await drainNativeTasks();
-  assert.equal(a.signals.length, 1, "cancellation must prevent the next reset signal");
+  assert.deepEqual(a.signals, [
+    { dataTerminalReady: false, requestToSend: true },
+    { dataTerminalReady: false, requestToSend: false }
+  ], "cancellation releases asserted EN on A without further reset steps");
   assert.equal(b.signals.length, 0);
   assert.equal(a.readable, null);
   assert.equal(lifecycleUi(dom), before);
@@ -2461,4 +2464,40 @@ test("inspectInstalledFirmware aborts per-step readFlash signal on step timeout 
     inspectInstalledFirmware(serialTimeoutFlasher, PARTITION_TABLE, "8MB"),
     { name: "FlashReadTimeoutError" }
   );
+});
+
+test("resetToUserFirmware always releases EN in finally when cancelled after asserting RTS", async () => {
+  const signals = [];
+  let failSecondSignal = false;
+  const port = {
+    async setSignals(sig) {
+      signals.push(sig);
+      if (failSecondSignal && !sig.requestToSend) throw new Error("device unplugged");
+    }
+  };
+  let calls = 0;
+  await assert.rejects(
+    resetToUserFirmware(port, async () => {}, () => {
+      calls++;
+      if (calls === 2) throw new Error("cancelled mid-reset");
+    }),
+    /cancelled mid-reset/
+  );
+  assert.deepEqual(signals, [
+    { dataTerminalReady: false, requestToSend: true },
+    { dataTerminalReady: false, requestToSend: false }
+  ]);
+
+  // Even if releasing EN fails because USB was unplugged, the primary cancellation error is preserved.
+  signals.length = 0;
+  calls = 0;
+  failSecondSignal = true;
+  await assert.rejects(
+    resetToUserFirmware(port, async () => {}, () => {
+      calls++;
+      if (calls === 2) throw new Error("cancelled during unplug");
+    }),
+    /cancelled during unplug/
+  );
+  assert.equal(signals.length, 2);
 });

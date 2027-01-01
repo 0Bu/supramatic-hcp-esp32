@@ -15,6 +15,8 @@ stub_json="$vendor_dir/esp-flasher-stub-${version}-esp32s3.json"
 license_apache="$vendor_dir/esp-flasher-stub-${version}.LICENSE-APACHE"
 license_mit="$vendor_dir/esp-flasher-stub-${version}.LICENSE-MIT"
 flasher_mjs="$repo_root/installer/esp-serial-flasher.mjs"
+web_installer_mjs="$repo_root/installer/web-installer.mjs"
+serial_release_mjs="$repo_root/installer/serial-port-release.mjs"
 index_html="$repo_root/installer/index.html"
 serve_installer="$repo_root/scripts/serve-installer.py"
 repo_license="$repo_root/LICENSES/esp-flasher-stub-Apache-2.0-OR-MIT.txt"
@@ -24,7 +26,9 @@ sha256() {
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
-for path in "$stub_json" "$license_apache" "$license_mit" "$flasher_mjs" "$index_html" "$serve_installer" "$repo_license"; do
+[[ -d "$vendor_dir" && ! -L "$vendor_dir" ]] || { echo "missing/unsafe vendor directory: $vendor_dir" >&2; exit 1; }
+
+for path in "$stub_json" "$license_apache" "$license_mit" "$flasher_mjs" "$web_installer_mjs" "$serial_release_mjs" "$index_html" "$serve_installer" "$repo_license"; do
   [[ -f "$path" && ! -L "$path" ]] || { echo "missing/unsafe vendored file: $path" >&2; exit 1; }
 done
 
@@ -50,11 +54,16 @@ actual_vendor_files="$(find "$vendor_dir" -maxdepth 1 \( -name 'esp-flasher-stub
   exit 1;
 }
 
-grep -Fq "./vendor/esp-flasher-stub-${version}-esp32s3.json" "$flasher_mjs" || {
-  echo "installer/esp-serial-flasher.mjs does not reference esp-flasher-stub ${version}" >&2; exit 1;
-}
-grep -Fq "\"${expected_stub_sha256}\"" "$flasher_mjs" || {
-  echo "installer/esp-serial-flasher.mjs missing pinned esp32s3 stub SHA-256" >&2; exit 1;
+awk -v path="stubPath: \"./vendor/esp-flasher-stub-${version}-esp32s3.json\"," \
+    -v sha="stubSha256: \"${expected_stub_sha256}\"" '
+  index($0, path) { expect_sha = 1; next }
+  expect_sha {
+    if (index($0, sha)) { found = 1; exit 0 }
+    exit 1
+  }
+  END { exit(found ? 0 : 1) }
+' "$flasher_mjs" || {
+  echo "installer/esp-serial-flasher.mjs missing bound (stubPath, stubSha256) pair for esp32s3 ${version}" >&2; exit 1;
 }
 grep -Fq "href=\"./vendor/esp-flasher-stub-${version}.LICENSE-APACHE\"" "$index_html" || {
   echo "installer/index.html does not link esp-flasher-stub-${version}.LICENSE-APACHE" >&2; exit 1;
@@ -81,27 +90,31 @@ grep -Fq "Stub esp32s3.json SHA-256: ${expected_stub_sha256}" "$repo_license" ||
   echo "LICENSES/esp-flasher-stub-Apache-2.0-OR-MIT.txt stub hash header differs from pinned hash" >&2; exit 1;
 }
 
-case "${1:-}" in
-  "") ;;
-  --source)
-    command -v curl >/dev/null 2>&1 || { echo "curl required for --source" >&2; exit 1; }
-    command -v openssl >/dev/null 2>&1 || { echo "openssl required for --source" >&2; exit 1; }
-    command -v python3 >/dev/null 2>&1 || { echo "python3 required for --source" >&2; exit 1; }
-    temp="$(mktemp -d)"
-    trap 'rm -rf "$temp"' EXIT
-    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 45 "$tarball_url" -o "$temp/stub.tgz"
-    got_sri="sha512-$(openssl dgst -sha512 -binary "$temp/stub.tgz" | openssl base64 -A)"
-    [[ "$got_sri" == "$expected_sri" ]] || {
-      echo "esp-flasher-stub tarball SRI mismatch: expected $expected_sri, got $got_sri" >&2; exit 1;
-    }
-    tar -xOf "$temp/stub.tgz" package/stubs/esp32s3.json > "$temp/esp32s3.json"
-    tar -xOf "$temp/stub.tgz" package/LICENSE-APACHE > "$temp/LICENSE-APACHE"
-    tar -xOf "$temp/stub.tgz" package/LICENSE-MIT > "$temp/LICENSE-MIT"
-    cmp "$temp/esp32s3.json" "$stub_json" || { echo "vendored esp32s3.json differs from npm tarball" >&2; exit 1; }
-    cmp "$temp/LICENSE-APACHE" "$license_apache" || { echo "vendored LICENSE-APACHE differs from npm tarball" >&2; exit 1; }
-    cmp "$temp/LICENSE-MIT" "$license_mit" || { echo "vendored LICENSE-MIT differs from npm tarball" >&2; exit 1; }
+if [[ "$#" -gt 1 ]] || { [[ "$#" -eq 1 ]] && [[ "$1" != "--source" ]]; }; then
+  echo "usage: verify-vendored-stub.sh [--source]" >&2; exit 2
+fi
 
-    python3 - "$repo_license" "$temp" <<'PY'
+if [[ "$#" -eq 1 ]]; then
+  command -v curl >/dev/null 2>&1 || { echo "curl required for --source" >&2; exit 1; }
+  command -v openssl >/dev/null 2>&1 || { echo "openssl required for --source" >&2; exit 1; }
+  command -v python3 >/dev/null 2>&1 || { echo "python3 required for --source" >&2; exit 1; }
+  temp="$(mktemp -d)"
+  trap 'rm -rf "$temp"' EXIT
+  curl -fsSL --proto =https --proto-redir =https --max-filesize 2097152 \
+    --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 45 \
+    "$tarball_url" -o "$temp/stub.tgz"
+  got_sri="sha512-$(openssl dgst -sha512 -binary "$temp/stub.tgz" | openssl base64 -A)"
+  [[ "$got_sri" == "$expected_sri" ]] || {
+    echo "esp-flasher-stub tarball SRI mismatch: expected $expected_sri, got $got_sri" >&2; exit 1;
+  }
+  tar -xOf "$temp/stub.tgz" package/stubs/esp32s3.json > "$temp/esp32s3.json"
+  tar -xOf "$temp/stub.tgz" package/LICENSE-APACHE > "$temp/LICENSE-APACHE"
+  tar -xOf "$temp/stub.tgz" package/LICENSE-MIT > "$temp/LICENSE-MIT"
+  cmp "$temp/esp32s3.json" "$stub_json" || { echo "vendored esp32s3.json differs from npm tarball" >&2; exit 1; }
+  cmp "$temp/LICENSE-APACHE" "$license_apache" || { echo "vendored LICENSE-APACHE differs from npm tarball" >&2; exit 1; }
+  cmp "$temp/LICENSE-MIT" "$license_mit" || { echo "vendored LICENSE-MIT differs from npm tarball" >&2; exit 1; }
+
+  python3 - "$repo_license" "$temp" <<'PY'
 import pathlib, sys
 
 repo_license = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -111,8 +124,6 @@ for name in ("LICENSE-MIT", "LICENSE-APACHE"):
     if expected not in repo_license:
         raise SystemExit(f"LICENSES/esp-flasher-stub-Apache-2.0-OR-MIT.txt missing verbatim {name}")
 PY
-    ;;
-  *) echo "usage: verify-vendored-stub.sh [--source]" >&2; exit 2 ;;
-esac
+fi
 
 echo "vendored esp-flasher-stub $version (esp32s3): PASS"

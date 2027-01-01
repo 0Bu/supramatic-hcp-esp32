@@ -25,6 +25,8 @@ const MAX_MONITOR_CHARS = 100000;
 const LOG_END_SLACK_PX = 8;
 const DEVICE_PROBE_TIMEOUT_MS = 10000;
 const TRANSPORT_CLEANUP_TIMEOUT_MS = 2000;
+const TRANSPORT_KEEP_OPEN_RELEASE_MS = 400;
+const TRANSPORT_DISCONNECT_TIMEOUT_MS = 1100;
 const DEVICE_FLASH_TIMEOUT_MS = 180000;
 // Web Serial defaults to a 255-byte buffer unless told otherwise. Chrome then drains USB only as
 // fast as the page reads, and the flasher stub on USB-Serial/JTAG drops data it cannot send in
@@ -131,16 +133,17 @@ async function settleTransport(port, transport, flasher, { reset, keepOpen = fal
       await flasher.after(reset);
     } catch (failure) { error = failure; }
   }
-  if (keepOpen && serialPortIsOpen(port) && typeof transport?.release === "function") {
+  const hasStalledWrites = Number(transport?.activeWrites || 0) > 0;
+  if (keepOpen && !hasStalledWrites && serialPortIsOpen(port) && typeof transport?.release === "function") {
     try {
-      await transport.release({ timeoutMs: TRANSPORT_CLEANUP_TIMEOUT_MS });
+      await transport.release({ timeoutMs: TRANSPORT_KEEP_OPEN_RELEASE_MS });
       return { released: true };
     } catch (failure) { error = failure; }
   }
   let closed = !transport && !serialPortIsOpen(port);
   if (transport && typeof transport.disconnect === "function") {
     try {
-      await transport.disconnect({ timeoutMs: TRANSPORT_CLEANUP_TIMEOUT_MS });
+      await transport.disconnect({ timeoutMs: TRANSPORT_DISCONNECT_TIMEOUT_MS });
     } catch (failure) {
       // A port that never opened, or is already closed, leaves nothing to close.
       if (serialPortIsOpen(port)) error ||= failure;
@@ -252,10 +255,16 @@ export async function resetToUserFirmware(port, delay = sleep, guard = () => {})
   // flasher stub after the compatibility probe.
   guard();
   await port.setSignals({ dataTerminalReady: false, requestToSend: true });
-  guard();
-  await delay(100);
-  guard();
-  await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+  try {
+    guard();
+    await delay(100);
+  } finally {
+    // Once asserted, EN is always released: a cancelled pulse must not hold the chip in reset,
+    // and an unplug racing cancellation must not replace the primary cancellation error.
+    try {
+      await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } catch (_error) {}
+  }
   guard();
   await delay(250);
   guard();
@@ -825,7 +834,7 @@ export async function probeDevice({
 export async function flashDevice({
   port, offer, eraseFirst,
   TransportCtor = WebSerialTransport, FlasherCtor = EspSerialFlasher,
-  fetchImpl = fetch, cryptoImpl = globalThis.crypto, onTrace = null, trace = false, keepOpen = false,
+  fetchImpl = globalThis.fetch, cryptoImpl = globalThis.crypto, onTrace = null, trace = false, keepOpen = false,
   expectedMac, boardConfirmed, onState = () => {}, onLog = () => {}, onOwnership
 }) {
   requireOffer(offer);
@@ -947,9 +956,9 @@ export function attachWebInstaller({
 
   // With tracing, the transport reports packet activity to the log instead of the console.
   const traceStarted = Date.now();
-  const onTrace = trace
-    ? (message) => appendWholeLines(`TRACE +${Date.now() - traceStarted} ms ${message}`, "info")
-    : null;
+  const sessionTrace = (session) => (trace
+    ? (message) => { if (isCurrent(session)) appendWholeLines(`TRACE +${Date.now() - traceStarted} ms ${message}`, "info"); }
+    : null);
 
   const offeredBoard = () =>
     typeof manifest?.board === "string" && /^[a-z0-9_]{1,32}$/.test(manifest.board) ? manifest.board : "";
@@ -1277,7 +1286,8 @@ export function attachWebInstaller({
       token.session = session;
       syncControls();
       result = await probeDevice({
-        port, manifest, expectedPartitionTable: expectedTable, TransportCtor, FlasherCtor, fetchImpl, cryptoImpl, onTrace, trace,
+        port, manifest, expectedPartitionTable: expectedTable, TransportCtor, FlasherCtor, fetchImpl, cryptoImpl,
+        onTrace: sessionTrace(session), trace,
         keepOpen: followLog,
         onOpened: () => { if (isCurrent(session)) appendStatusLine(paired ? "Probe (paired port)" : "Probe"); },
         onOwnership: (operation) => { token.operation = operation; captureOwnership(session)(operation); },
@@ -1376,7 +1386,8 @@ export function attachWebInstaller({
       appendStatusLine(eraseFirst ? `Clean flash ${version}: erase all` : `Flash ${version}: NVS kept`);
       onSessionReset();
       await flashDevice({
-        port: session.port, offer: selectedOffer, eraseFirst, TransportCtor, FlasherCtor, fetchImpl, cryptoImpl, onTrace, trace,
+        port: session.port, offer: selectedOffer, eraseFirst, TransportCtor, FlasherCtor, fetchImpl, cryptoImpl,
+        onTrace: sessionTrace(session), trace,
         keepOpen: followLog, expectedMac: session.device.mac, boardConfirmed: true,
         onOwnership: (operation) => { token.operation = operation; captureOwnership(session)(operation); },
         onLog: (text) => { if (isCurrent(session)) appendMonitor(text); },
