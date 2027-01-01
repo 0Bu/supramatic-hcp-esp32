@@ -168,11 +168,10 @@ button:disabled { cursor:default; opacity:.5; }
       <pre class="installer-monitor-output" id="serial-monitor-output" role="log"></pre>
     </section>
   </section>
-  <p class="installer-footer"><a href="./LICENSE">MIT</a> · <a href="./vendor/esptool-js-0.7.1.LICENSE">esptool-js (Apache-2.0)</a> · <a href="./vendor/esptool-js-0.7.1.THIRD-PARTY-NOTICES.txt">Third-party notices</a> · <a href="./vendor/qrcode-generator-MIT.txt">qrcode-generator (MIT)</a> · <a href="https://github.com/0Bu/supramatic-hcp-esp32">Source</a></p>
+  <p class="installer-footer"><a href="./LICENSE">MIT</a> · <a href="./vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE">esp-flasher-stub (Apache-2.0)</a> · <a href="./vendor/esp-flasher-stub-1.5.0.LICENSE-MIT">MIT</a> · <a href="./vendor/qrcode-generator-MIT.txt">qrcode-generator (MIT)</a> · <a href="https://github.com/0Bu/supramatic-hcp-esp32">Source</a></p>
 </main>
 
 <script type="module">
-  import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.1.bundle.js";
   import { attachWebInstaller } from "./web-installer.mjs";
   import { attachSetupCard } from "./setup-card.mjs";
   const root = document.getElementById("web-installer");
@@ -188,11 +187,9 @@ button:disabled { cursor:default; opacity:.5; }
     root,
     serial: navigator.serial,
     SerialPortCtor: window.SerialPort,
-    ESPLoaderCtor: ESPLoader,
-    TransportCtor: Transport,
     onSerialLine: setup.line,
     onSessionReset: setup.reset,
-    // ?trace adds esptool-js's packet trace to the log.
+    // ?trace adds serial flasher packet trace lines to the log.
     trace: new URLSearchParams(location.search).has("trace")
   });
   controller.ready.then(() => controller.reconnectPaired());
