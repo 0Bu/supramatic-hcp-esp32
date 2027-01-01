@@ -199,7 +199,9 @@ def assemble_public(board, build, site, artifact_dir, profile):
 class Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
                       ".mjs": "text/javascript", ".js": "text/javascript", ".svg": "image/svg+xml",
-                      ".json": "application/json", ".bin": "application/octet-stream"}
+                      ".json": "application/json", ".bin": "application/octet-stream",
+                      ".license-apache": "text/plain; charset=utf-8",
+                      ".license-mit": "text/plain; charset=utf-8"}
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")

@@ -2429,3 +2429,36 @@ test("md5Hex matches RFC 1321 and writeFlash enables per-part flash MD5 verifica
   );
   assert.equal(badFlasher.md5Calls, 1);
 });
+
+test("inspectInstalledFirmware aborts per-step readFlash signal on step timeout and forwards timeoutMs", async () => {
+  let receivedOptions = null;
+  let stepAborted = false;
+  const stallingFlasher = {
+    async readFlash(_offset, _length, options = {}) {
+      receivedOptions = options;
+      options.signal?.addEventListener("abort", () => { stepAborted = true; }, { once: true });
+      return new Promise(() => {});
+    }
+  };
+  await assert.rejects(
+    inspectInstalledFirmware(stallingFlasher, PARTITION_TABLE, "8MB"),
+    { name: "FlashReadTimeoutError" }
+  );
+  assert.ok(receivedOptions?.signal instanceof AbortSignal);
+  assert.equal(receivedOptions?.timeoutMs, 2500);
+  assert.equal(stepAborted, true, "per-step readFlash signal must abort when step times out");
+
+  // If readFlash's own deadline fires first with SerialTimeoutError, inspectInstalledFirmware still
+  // surfaces FlashReadTimeoutError deterministically instead of racing timers.
+  const serialTimeoutFlasher = {
+    async readFlash() {
+      const error = new Error("Timed out reading flash after 2500 ms.");
+      error.name = "SerialTimeoutError";
+      throw error;
+    }
+  };
+  await assert.rejects(
+    inspectInstalledFirmware(serialTimeoutFlasher, PARTITION_TABLE, "8MB"),
+    { name: "FlashReadTimeoutError" }
+  );
+});

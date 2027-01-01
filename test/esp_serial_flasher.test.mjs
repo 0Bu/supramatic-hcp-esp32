@@ -33,10 +33,12 @@ import {
   WebSerialTransport,
   checksum,
   classicReset,
+  computeBlockInflatedBudgets,
   deflateZlib,
   hardReset,
   md5Bytes,
   md5Hex,
+  measureDeflatedBlockSizes,
   padTo,
   slipEncode,
   usbJtagSerialReset
@@ -781,4 +783,426 @@ test("loadStub default loads pinned esp-flasher-stub esp32s3.json and uploads cl
   assert.ok(device.memUploads[0].size > 4000, "official esp32s3 stub text uploaded");
   assert.ok(device.memUploads[1].size > 100, "official esp32s3 stub data uploaded");
   await transport.disconnect();
+});
+
+test("writeFlash scales per-block erase/write timeouts for sparse highly-compressible sections and pipelines stub finish", async () => {
+  // 100 KiB incompressible + 800 KiB zeros + 100 KiB incompressible => one 16 KiB block inflates ~800 KiB.
+  const sparse = new Uint8Array(1_000_000);
+  let lcg = 1;
+  for (let i = 0; i < 100_000; i++) {
+    lcg = (Math.imul(lcg, 1664525) + 1013904223) >>> 0;
+    sparse[i] = lcg >>> 24;
+  }
+  for (let i = 900_000; i < 1_000_000; i++) {
+    lcg = (Math.imul(lcg, 1664525) + 1013904223) >>> 0;
+    sparse[i] = lcg >>> 24;
+  }
+  const compressed = await deflateZlib(sparse);
+  const blockSizes = await measureDeflatedBlockSizes(compressed, 0x4000, sparse.length);
+  assert.equal(blockSizes.reduce((a, b) => a + b, 0), sparse.length);
+  assert.ok(Math.max(...blockSizes) > 500_000, "sparse block expansion must be measured accurately");
+
+  const blockTimeouts = [];
+  let finishTimeout = 0;
+  const flasher = new EspSerialFlasher({ transport: { trace() {} } });
+  flasher.isStub = true;
+  flasher.chip = { chipName: "ESP32-S3" };
+  flasher.flashDeflBegin = async (_u, compLen) => Math.ceil(compLen / flasher.flashWriteSize);
+  flasher.flashDeflBlock = async (_chunk, seq, { timeoutMs }) => { blockTimeouts.push({ seq, timeoutMs }); };
+  flasher.flashDeflFinish = async (_reboot, { timeoutMs }) => { finishTimeout = timeoutMs; };
+  flasher.flashMd5sum = async () => md5Hex(sparse);
+
+  await flasher.writeFlash({ fileArray: [{ address: 0x80000, data: sparse }] });
+  assert.ok(blockTimeouts[0].timeoutMs >= 5000, "stub block 0 starts with at least 5 s budget");
+  assert.ok(
+    Math.max(...blockTimeouts.map((entry) => entry.timeoutMs)) >= 20_000,
+    "sparse block must receive >20 s timeout budget instead of 3 s linear estimate"
+  );
+  assert.ok(finishTimeout >= 3000);
+});
+
+test("connect adopts an already-open port containing buffered firmware logs without spurious framing errors", async () => {
+  const device = makeEsp32S3DeviceHandler({ alreadyStub: true });
+  const port = createMockSerialPort({
+    onPacket: device.onPacket,
+    banner: "I (1234) hcp: live firmware console output before reset\r\n"
+  });
+  await port.open({ baudRate: 115200, bufferSize: DEFAULT_SERIAL_BUFFER_SIZE });
+  const transport = new WebSerialTransport(port);
+  const flasher = new EspSerialFlasher({ transport, delay: async () => {} });
+  const info = await flasher.connect({ resetMode: "default_reset" });
+  assert.equal(info.chipName, "ESP32-S3");
+  assert.equal(transport.getBannerText(), "", "banner cleared after successful sync");
+  assert.equal(transport.allowNoise, false, "noise mode disabled after connect");
+  await transport.disconnect();
+});
+
+test("WebSerialTransport.release honors timeoutMs when reader.cancel hangs and writeRaw keeps lock truthful on abort", async () => {
+  // 1) Hung reader.cancel() must time out promptly with SerialCleanupError.
+  const hungCancelPort = {
+    isOpen: true,
+    readable: new ReadableStream({
+      pull() { return new Promise(() => {}); },
+      cancel() { return new Promise(() => {}); }
+    }),
+    writable: new WritableStream({ write() {} }),
+    getInfo() { return {}; },
+    async close() {}
+  };
+  const hungTransport = new WebSerialTransport(hungCancelPort);
+  await hungTransport.connect(115200);
+  const started = Date.now();
+  await assert.rejects(hungTransport.release({ timeoutMs: 40 }), { name: "SerialCleanupError" });
+  assert.ok(Date.now() - started < 500, "release must not hang indefinitely on reader.cancel()");
+
+  // 2) Aborting writeRaw mid-write keeps activeWrites > 0 and writable locked until the native write settles.
+  let resolveNativeWrite;
+  const blockedWritePort = {
+    isOpen: true,
+    readable: new ReadableStream({ pull() { return new Promise(() => {}); } }),
+    writable: new WritableStream({
+      write() {
+        return new Promise((resolve) => { resolveNativeWrite = resolve; });
+      }
+    }),
+    getInfo() { return {}; },
+    async close() { this.isOpen = false; this.readable = null; this.writable = null; }
+  };
+  const wt = new WebSerialTransport(blockedWritePort);
+  await wt.connect(115200);
+  const ac = new AbortController();
+  const pendingWrite = wt.writeRaw(new Uint8Array([1, 2, 3]), { signal: ac.signal });
+  await new Promise((r) => setTimeout(r, 5));
+  ac.abort(new DOMException("Cancelled", "AbortError"));
+  await assert.rejects(pendingWrite, { name: "AbortError" });
+  assert.equal(wt.activeWrites, 1, "activeWrites stays truthful while native write is pending");
+  assert.equal(blockedWritePort.writable.locked, true, "writable stays locked until native write settles");
+  resolveNativeWrite();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(wt.activeWrites, 0);
+  assert.equal(blockedWritePort.writable.locked, false);
+  await wt.disconnect();
+});
+
+test("recoverable serial errors flush partial SLIP frames without corrupting the next packet", async () => {
+  const validPayload = new Uint8Array([0x01, ESP_SYNC, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  let streamIndex = 0;
+  let currentStream = null;
+  const makeNextStream = () => {
+    if (streamIndex === 0) {
+      streamIndex = 1;
+      let step = 0;
+      return new ReadableStream({
+        pull(controller) {
+          if (step === 0) {
+            step = 1;
+            // Half a SLIP packet followed on next read by a recoverable FramingError.
+            controller.enqueue(new Uint8Array([SLIP_END, 0xaa, 0xbb]));
+          } else {
+            currentStream = null;
+            const err = new Error("Serial framing error");
+            err.name = "FramingError";
+            controller.error(err);
+          }
+        }
+      });
+    }
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue(slipEncode(validPayload));
+      }
+    });
+  };
+  const port = {
+    isOpen: true,
+    writable: new WritableStream({ write() {} }),
+    getInfo() { return {}; },
+    get readable() {
+      if (!this.isOpen) return null;
+      currentStream ||= makeNextStream();
+      return currentStream;
+    },
+    async close() { this.isOpen = false; currentStream = null; this.writable = null; }
+  };
+  const transport = new WebSerialTransport(port);
+  await transport.connect(115200);
+  const frame = await transport.readPacket({ timeoutMs: 500 });
+  assert.deepEqual(frame, validPayload);
+  await transport.disconnect();
+});
+
+test("usesUsbOtg caches detection and skips register reads during hard_reset cleanup and Secure Download Mode", async () => {
+  let regReads = 0;
+  const device = makeEsp32S3DeviceHandler({ alreadyStub: true });
+  const port = createMockSerialPort({
+    info: {}, // undefined VID/PID triggers uartDevBufNoReg check once
+    onPacket(frame) {
+      if (frame[1] === ESP_READ_REG && readU32le(frame, 8) === 0x3fcef14c) regReads++;
+      return device.onPacket(frame);
+    }
+  });
+  const transport = new WebSerialTransport(port);
+  const flasher = new EspSerialFlasher({ transport, delay: async () => {} });
+  await flasher.connect({ resetMode: "no_reset" });
+  assert.equal(regReads, 1, "uartDevBufNoReg queried once and cached");
+  await flasher.after("hard_reset");
+  assert.equal(regReads, 1, "hard_reset uses cached USB-OTG flag without extra register read");
+  await transport.disconnect();
+
+  // In Secure Download Mode, usesUsbOtg must never attempt ESP_READ_REG.
+  let sdmRegReads = 0;
+  const sdmDevice = makeEsp32S3DeviceHandler({ alreadyStub: false, securityFlags: 1 << 2 });
+  const sdmPort = createMockSerialPort({
+    info: {},
+    onPacket(frame) {
+      if (frame[1] === ESP_READ_REG) sdmRegReads++;
+      return sdmDevice.onPacket(frame);
+    }
+  });
+  const sdmTransport = new WebSerialTransport(sdmPort);
+  const sdmFlasher = new EspSerialFlasher({ transport: sdmTransport, delay: async () => {} });
+  const sdmInfo = await sdmFlasher.connect({ resetMode: "no_reset" });
+  assert.equal(sdmInfo.secureDownloadMode, true);
+  assert.equal(sdmRegReads, 0, "Secure Download Mode must never call ESP_READ_REG");
+  await sdmTransport.disconnect();
+});
+
+test("readFlash validates arguments, checks non-zero status, handles length 0, and readFlashId preserves primary error", async () => {
+  const device = makeEsp32S3DeviceHandler({ alreadyStub: true });
+  const port = createMockSerialPort({
+    onPacket(frame) {
+      if (frame[1] === ESP_READ_FLASH) return makeResponse(ESP_READ_FLASH, 0xbad0, new Uint8Array([0, 0]));
+      return device.onPacket(frame);
+    }
+  });
+  const transport = new WebSerialTransport(port);
+  const flasher = new EspSerialFlasher({ transport, delay: async () => {} });
+  await flasher.connect({ resetMode: "no_reset" });
+  assert.deepEqual(await flasher.readFlash(0x8000, 0), new Uint8Array(0));
+  await assert.rejects(flasher.readFlash(-1, 16), TypeError);
+  await assert.rejects(flasher.readFlash(0x8000, 16), { name: "FlashReadError" });
+
+  // Non-stub ROM flashDeflBegin includes 5th word (0 = unencrypted).
+  let capturedBeginLen = 0;
+  const origCheck = flasher.checkCommand.bind(flasher);
+  flasher.isStub = false;
+  flasher.checkCommand = async (_desc, op, payload) => {
+    if (op === ESP_FLASH_DEFL_BEGIN) capturedBeginLen = payload.length;
+    return 0;
+  };
+  await flasher.flashDeflBegin(1024, 512, 0x80000);
+  assert.equal(capturedBeginLen, 20, "ROM ESP_FLASH_DEFL_BEGIN must include 5th encrypted=0 word");
+  flasher.checkCommand = origCheck;
+
+  // readFlashId preserves SpiFlashError even when finally register restore also fails.
+  let writes = 0;
+  flasher.readReg = async (addr) => (addr === 0x60002000 ? (1 << 18) : 0);
+  flasher.writeReg = async () => {
+    writes++;
+    if (writes > 6) throw new Error("restore write failed");
+  };
+  await assert.rejects(flasher.readFlashId(), { name: "SpiFlashError" });
+  await transport.disconnect();
+});
+
+test("computeBlockInflatedBudgets and writeFlash cover multi-block DecompressionStream buffering lag (16 KiB and 2 KiB USB-OTG)", async () => {
+  // 200 KiB incompressible + 3 MiB 0xFF + 200 KiB incompressible:
+  // true streaming inflate expands ~3 MiB on block 12 (200000 / 16384 = 12.2), while buffered
+  // 64 KiB DecompressionStream runtimes defer emission by 3 blocks to block 15.
+  const payload = new Uint8Array(200_000 + 3_000_000 + 200_000);
+  let lcg = 0x12345678;
+  for (let i = 0; i < 200_000; i++) {
+    lcg = (Math.imul(lcg, 1664525) + 1013904223) >>> 0;
+    payload[i] = lcg >>> 24;
+  }
+  payload.fill(0xff, 200_000, 3_200_000);
+  for (let i = 3_200_000; i < payload.length; i++) {
+    lcg = (Math.imul(lcg, 1664525) + 1013904223) >>> 0;
+    payload[i] = lcg >>> 24;
+  }
+  const compressed = await deflateZlib(payload);
+  const blockSizes16k = await measureDeflatedBlockSizes(compressed, 0x4000, payload.length);
+  const budgets16k = computeBlockInflatedBudgets(blockSizes16k, compressed.length, payload.length, 0x4000);
+  assert.ok(budgets16k[12] >= 3_000_000, `block 12 must cover 3 MiB sparse expansion, got ${budgets16k[12]}`);
+
+  const blockSizes2k = await measureDeflatedBlockSizes(compressed, 0x800, payload.length);
+  const budgets2k = computeBlockInflatedBudgets(blockSizes2k, compressed.length, payload.length, 0x800);
+  const usbOtgSparseBlock = Math.floor(200_000 / 0x800);
+  assert.ok(
+    budgets2k[usbOtgSparseBlock] >= 3_000_000,
+    `USB-OTG 2 KiB block ${usbOtgSparseBlock} must cover 3 MiB sparse expansion, got ${budgets2k[usbOtgSparseBlock]}`
+  );
+
+  // Also verify corrupt deflate input rejects cleanly without unhandled rejections.
+  await assert.rejects(
+    measureDeflatedBlockSizes(new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0x01]), 0x4000, 64)
+  );
+
+  // Also verify writeFlash fails closed on eraseAll: true without stub.
+  const noStubFlasher = new EspSerialFlasher({ transport: { trace() {} } });
+  noStubFlasher.isStub = false;
+  await assert.rejects(
+    noStubFlasher.writeFlash({ fileArray: [{ address: 0x80000, data: new Uint8Array([1, 2, 3, 4]) }], eraseAll: true }),
+    { name: "StubRequiredError" }
+  );
+});
+
+test("WebSerialTransport.disconnect aborts a stuck mid-write abort so port.close succeeds cleanly and bounds wedged aborts", async () => {
+  // 1) Realistic Web Serial sink: writer.abort() fires controller.signal, rejecting the pending write
+  // so finishWrite() releases the lock and port.close() succeeds without quarantining the port.
+  let abortSignalFired = false;
+  let closed = false;
+  const port = {
+    isOpen: true,
+    readable: new ReadableStream({ pull() { return new Promise(() => {}); } }),
+    writable: new WritableStream({
+      write(_chunk, controller) {
+        return new Promise((_resolve, reject) => {
+          controller.signal.addEventListener("abort", () => {
+            abortSignalFired = true;
+            reject(controller.signal.reason || new DOMException("Aborted", "AbortError"));
+          }, { once: true });
+        });
+      }
+    }),
+    getInfo() { return {}; },
+    async close() {
+      if (this.readable?.locked || this.writable?.locked) {
+        throw new TypeError("Cannot close a serial port with locked streams");
+      }
+      closed = true;
+      this.isOpen = false;
+      this.readable = null;
+      this.writable = null;
+    }
+  };
+  const transport = new WebSerialTransport(port);
+  await transport.connect(115200);
+  const ac = new AbortController();
+  const pending = transport.writeRaw(new Uint8Array([0xc0, 0x01, 0xc0]), { signal: ac.signal });
+  await new Promise((r) => setTimeout(r, 5));
+  ac.abort(new DOMException("Cancelled", "AbortError"));
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(port.writable.locked, true);
+
+  await transport.disconnect({ timeoutMs: 250 });
+  assert.equal(abortSignalFired, true, "disconnect must abort stuck active writer via controller.signal");
+  assert.equal(closed, true, "port must close cleanly after stuck writer is aborted");
+  assert.equal(transport.activeWrites, 0);
+
+  // 2) Wedged sink ignoring controller.signal: disconnect() must still honor timeoutMs cleanly.
+  const wedgedPort = {
+    isOpen: true,
+    readable: new ReadableStream({ pull() { return new Promise(() => {}); } }),
+    writable: new WritableStream({ write() { return new Promise(() => {}); } }),
+    getInfo() { return {}; },
+    async close() { throw new TypeError("Cannot close a serial port with locked streams"); }
+  };
+  const wedgedTransport = new WebSerialTransport(wedgedPort);
+  await wedgedTransport.connect(115200);
+  const ac2 = new AbortController();
+  const pending2 = wedgedTransport.writeRaw(new Uint8Array([0xc0, 0x01, 0xc0]), { signal: ac2.signal });
+  await new Promise((r) => setTimeout(r, 5));
+  ac2.abort(new DOMException("Cancelled", "AbortError"));
+  await assert.rejects(pending2, { name: "AbortError" });
+  const started = Date.now();
+  await assert.rejects(wedgedTransport.disconnect({ timeoutMs: 40 }), { name: "SerialCleanupError" });
+  assert.ok(Date.now() - started < 500, "wedged writer.abort() must not hang past timeoutMs");
+});
+
+test("SlipDecoder allowNoise recovers from invalid SLIP escapes inside boot/reset noise", () => {
+  const decoder = new SlipDecoder();
+  const validA = new Uint8Array([0x01, ESP_SYNC, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  const validB = new Uint8Array([0x01, ESP_SYNC, 0x02, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  const encA = slipEncode(validA);
+  const encB = slipEncode(validB);
+
+  // Case 1: garbage 0xC0 0xDB 0x00 followed immediately by a valid frame.
+  const noise1 = new Uint8Array(3 + encA.length);
+  noise1.set([SLIP_END, SLIP_ESC, 0x00], 0);
+  noise1.set(encA, 3);
+  const out1 = decoder.push(noise1, { allowNoise: true });
+  assert.deepEqual(out1, [validA]);
+
+  // Case 2: garbage 0xC0 0xDB followed immediately by 0xC0 starting a valid frame.
+  const noise2 = new Uint8Array(2 + encB.length);
+  noise2.set([SLIP_END, SLIP_ESC], 0);
+  noise2.set(encB, 2);
+  const out2 = decoder.push(noise2, { allowNoise: true });
+  assert.deepEqual(out2, [validB]);
+});
+
+test("checkCommand attaches status/code on short error frames and preserves 12-byte security info fallback", async () => {
+  // 1) ROM rejects ESP_GET_SECURITY_INFO with 2-byte [0x01, ROM_INVALID_RECV_MSG] on op=0x14:
+  // getSecurityInfo must stop on the first call (no redundant retry) and identifyChip falls back to magic reg.
+  let secInfoCalls = 0;
+  const device = makeEsp32S3DeviceHandler({ alreadyStub: false });
+  const port = createMockSerialPort({
+    onPacket(frame) {
+      if (frame[1] === ESP_GET_SECURITY_INFO) {
+        secInfoCalls++;
+        return makeResponse(ESP_GET_SECURITY_INFO, 0, new Uint8Array([0x01, ROM_INVALID_RECV_MSG]));
+      }
+      return device.onPacket(frame);
+    }
+  });
+  const transport = new WebSerialTransport(port);
+  const flasher = new EspSerialFlasher({ transport, delay: async () => {} });
+  await flasher.connect({ resetMode: "no_reset" });
+  assert.equal(secInfoCalls, 1, "ROM_INVALID_RECV_MSG must not trigger a redundant 12-byte security info retry");
+  await transport.disconnect();
+
+  // 2) Short 12-byte security info payload + 4-byte ROM status (16 bytes total) with non-zero flags[0..1]
+  // must NOT be misclassified as an error status packet; getSecurityInfo must retry with respLen=12.
+  let shortSecCalls = 0;
+  const shortPayload = new Uint8Array(16);
+  shortPayload[0] = 0x05; // non-zero flags (including secure download bit 2)
+  shortPayload[1] = ROM_INVALID_RECV_MSG; // would fool a naive data[1] === ROM_INVALID_RECV_MSG check!
+  const port2 = createMockSerialPort({
+    onPacket(frame) {
+      if (frame[1] === ESP_GET_SECURITY_INFO) {
+        shortSecCalls++;
+        return makeResponse(ESP_GET_SECURITY_INFO, 0, shortPayload);
+      }
+      return device.onPacket(frame);
+    }
+  });
+  const transport2 = new WebSerialTransport(port2);
+  const flasher2 = new EspSerialFlasher({ transport: transport2, delay: async () => {} });
+  await transport2.connect(115200);
+  const secInfo = await flasher2.getSecurityInfo({ useCache: false });
+  assert.equal(shortSecCalls, 2);
+  assert.equal(secInfo.chipId, null);
+  assert.equal(secInfo.secureDownloadEnable, true);
+  await transport2.disconnect();
+});
+
+test("readFlash enforces a single overall deadline across multiple slow chunks", async () => {
+  const timers = [];
+  const port = createMockSerialPort({
+    onPacket(frame) {
+      if (frame[1] === ESP_READ_FLASH) {
+        // Send ACK immediately, then drip chunks slowly so cumulative time exceeds timeoutMs.
+        const chunk = new Uint8Array(16).fill(0x5a);
+        timers.push(setTimeout(() => port.pushBytes(slipEncode(chunk)), 35));
+        timers.push(setTimeout(() => port.pushBytes(slipEncode(chunk)), 75));
+        timers.push(setTimeout(() => port.pushBytes(slipEncode(chunk)), 115));
+        return makeResponse(ESP_READ_FLASH, 0, new Uint8Array([0, 0]));
+      }
+      return null;
+    }
+  });
+  const transport = new WebSerialTransport(port);
+  await transport.connect(115200);
+  const flasher = new EspSerialFlasher({ transport, delay: async () => {} });
+  flasher.isStub = true;
+  try {
+    await assert.rejects(
+      flasher.readFlash(0x8000, 64, { blockSize: 16, timeoutMs: 80 }),
+      { name: "SerialTimeoutError" }
+    );
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    await transport.disconnect();
+  }
 });
