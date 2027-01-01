@@ -685,13 +685,28 @@ export async function inspectInstalledFirmware(flasher, expectedTable, flashSize
   const limit = Number.parseInt(flashSize, 10) * 0x100000;
   const read = async (offset, length) => {
     if (!(offset + length <= limit)) return null;
-    const bytes = await withTimeout(
-      flasher.readFlash(offset, length, { signal }),
-      FLASH_READ_STEP_TIMEOUT_MS,
-      errorWithName("FlashReadTimeoutError", `Reading flash at 0x${offset.toString(16)} timed out.`)
-    );
-    guard();
-    return bytes instanceof Uint8Array && bytes.length >= length ? bytes.subarray(0, length) : null;
+    const stepAbort = new AbortController();
+    const abortFromParent = () => stepAbort.abort(signal.reason);
+    if (signal) {
+      if (signal.aborted) abortFromParent();
+      else signal.addEventListener("abort", abortFromParent, { once: true });
+    }
+    const timeoutError = errorWithName("FlashReadTimeoutError", `Reading flash at 0x${offset.toString(16)} timed out.`);
+    try {
+      const bytes = await withTimeout(
+        flasher.readFlash(offset, length, { signal: stepAbort.signal, timeoutMs: FLASH_READ_STEP_TIMEOUT_MS }),
+        FLASH_READ_STEP_TIMEOUT_MS,
+        timeoutError
+      );
+      guard();
+      return bytes instanceof Uint8Array && bytes.length >= length ? bytes.subarray(0, length) : null;
+    } catch (error) {
+      stepAbort.abort(error);
+      if (error?.name === "SerialTimeoutError") throw timeoutError;
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", abortFromParent);
+    }
   };
   let table = new Uint8Array(0);
   while (partitionTableLength(table) === undefined && table.length < expectedTable.length) {

@@ -306,6 +306,11 @@ export class SlipDecoder {
     this.error = null;
   }
 
+  flushPartial() {
+    this.current = null;
+    this.escaped = false;
+  }
+
   clearBanner() {
     this.banner = [];
   }
@@ -353,7 +358,9 @@ export class SlipDecoder {
         this.escaped = false;
         if (byte === SLIP_ESC_END) this.current.push(SLIP_END);
         else if (byte === SLIP_ESC_ESC) this.current.push(SLIP_ESC);
-        else {
+        else if (allowNoise) {
+          this.current = byte === SLIP_END ? [] : null;
+        } else {
           const error = namedError(
             "SlipFramingError",
             `Invalid SLIP escape byte (0x${byte.toString(16)}).`
@@ -459,11 +466,12 @@ export class WebSerialTransport {
     this.readError = null;
     this.readDone = false;
     this.allowNoise = false;
+    this.rxActivityCount = 0;
     this.waiters = new Set();
     this.dtr = false;
     this.rts = false;
     this.activeWrites = 0;
-    this.writeIdleWaiters = new Set();
+    this.activeWriters = new Set();
   }
 
   trace(message) {
@@ -498,22 +506,21 @@ export class WebSerialTransport {
     for (const notify of this.waiters) notify();
   }
 
-  notifyWriteIdle() {
-    if (this.activeWrites > 0) return;
-    for (const notify of this.writeIdleWaiters) notify();
-    this.writeIdleWaiters.clear();
-  }
-
   // Opens a closed port with the configured buffer size, or adopts an already-open port without
   // re-opening it (avoiding extra USB-Serial/JTAG open/close cycles).
-  async connect(baudRate = DEFAULT_BAUD_RATE, { signal, bufferSize = this.bufferSize } = {}) {
+  async connect(baudRate = DEFAULT_BAUD_RATE, {
+    signal,
+    bufferSize = this.bufferSize,
+    allowNoise = false
+  } = {}) {
     throwIfAborted(signal);
     this.baudRate = baudRate;
+    this.allowNoise = Boolean(allowNoise);
     if (!isSerialPortOpen(this.port)) {
       await this.port.open({ baudRate, bufferSize });
     }
-    this.onOpened?.();
     throwIfAborted(signal);
+    this.onOpened?.();
     this.decoder.reset();
     this.readError = null;
     this.readDone = false;
@@ -548,7 +555,8 @@ export class WebSerialTransport {
           }
           if (value && value.length > 0) {
             emptyReads = 0;
-            const chunk = Uint8Array.from(value);
+            this.rxActivityCount++;
+            const chunk = value instanceof Uint8Array ? value : Uint8Array.from(value);
             this.trace(`Read ${chunk.length} bytes: ${formatHexTrace(chunk)}`);
             try {
               this.decoder.push(chunk, { allowNoise: this.allowNoise });
@@ -570,6 +578,7 @@ export class WebSerialTransport {
         if (this.reading) {
           if (RECOVERABLE_SERIAL_ERRORS.has(error?.name)) {
             this.trace(`Recoverable serial error: ${error?.message || error}`);
+            this.decoder.flushPartial();
           } else {
             this.readError = error;
             this.trace(`Serial read error: ${error?.message || error}`);
@@ -610,16 +619,32 @@ export class WebSerialTransport {
     if (!this.port?.writable) throw namedError("NetworkError", "Serial output stream is unavailable.");
     const writer = this.port.writable.getWriter();
     this.activeWrites++;
+    this.activeWriters.add(writer);
+    let handedOff = false;
+    const finishWrite = () => {
+      this.activeWriters.delete(writer);
+      try { writer.releaseLock(); } catch (_error) {}
+      this.activeWrites--;
+    };
     try {
       throwIfAborted(signal);
       this.trace(`Write ${bytes.length} bytes: ${formatHexTrace(bytes)}`);
+      throwIfAborted(signal);
       const writePromise = Promise.resolve(writer.write(bytes));
       if (!signal) {
         await writePromise;
         return;
       }
       await new Promise((resolve, reject) => {
-        const onAbort = () => reject(abortError(signal));
+        const onAbort = () => {
+          handedOff = true;
+          writePromise.then(finishWrite, finishWrite);
+          reject(abortError(signal));
+        };
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
         signal.addEventListener("abort", onAbort, { once: true });
         writePromise.then(
           () => { signal.removeEventListener("abort", onAbort); resolve(); },
@@ -627,9 +652,7 @@ export class WebSerialTransport {
         );
       });
     } finally {
-      try { writer.releaseLock(); } catch (_error) {}
-      this.activeWrites--;
-      this.notifyWriteIdle();
+      if (!handedOff) finishWrite();
     }
   }
 
@@ -691,8 +714,7 @@ export class WebSerialTransport {
     const overallDeadline = Date.now() + maxMs;
     while (Date.now() < overallDeadline) {
       throwIfAborted(signal);
-      const frameCount = this.decoder.frames.length;
-      const bannerLength = this.decoder.banner.length;
+      const activityBefore = this.rxActivityCount;
       const waitMs = Math.min(idleMs, overallDeadline - Date.now());
       await new Promise((resolve, reject) => {
         let settled = false;
@@ -710,22 +732,20 @@ export class WebSerialTransport {
         this.waiters.add(onNotify);
         signal?.addEventListener("abort", onAbort, { once: true });
       });
-      if (this.decoder.frames.length === frameCount && this.decoder.banner.length === bannerLength) break;
+      if (this.rxActivityCount === activityBefore) break;
     }
     this.flushInput();
   }
 
   // Stops the read loop and waits until both streams are unlocked, leaving the port open for a
-  // zero-close handover to the live serial monitor.
-  async release({ timeoutMs = DEFAULT_RELEASE_TIMEOUT_MS } = {}) {
+  // zero-close handover to the live serial monitor. When disconnecting, stuck writes are aborted
+  // so port.close() does not fail on a permanently locked writable stream.
+  async release({ timeoutMs = DEFAULT_RELEASE_TIMEOUT_MS, abortWrites = false } = {}) {
     const deadline = Date.now() + timeoutMs;
     this.reading = false;
+    this.allowNoise = false;
     this.notifyWaiters();
     const activeReader = this.reader;
-    let cancelError = null;
-    if (this.port?.readable?.locked && activeReader) {
-      try { await activeReader.cancel(); } catch (error) { cancelError = error; }
-    }
     const awaitWithDeadline = async (promise) => {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw namedError("SerialCleanupError", "The flasher did not release the serial port.");
@@ -744,7 +764,24 @@ export class WebSerialTransport {
         clearTimeout(timer);
       }
     };
+    let cancelError = null;
+    if (this.port?.readable?.locked && activeReader) {
+      try { await awaitWithDeadline(activeReader.cancel()); } catch (error) { cancelError = error; }
+    }
     if (this.readLoopPromise) await awaitWithDeadline(this.readLoopPromise);
+    if (abortWrites && this.activeWriters.size > 0) {
+      for (const writer of Array.from(this.activeWriters)) {
+        if (typeof writer.abort === "function") {
+          try {
+            await awaitWithDeadline(
+              writer.abort(namedError("AbortError", "Serial transport disconnected."))
+            );
+          } catch (error) {
+            if (error?.name === "SerialCleanupError") cancelError ||= error;
+          }
+        }
+      }
+    }
     while (this.activeWrites > 0 || this.port?.readable?.locked || this.port?.writable?.locked) {
       if (Date.now() >= deadline) {
         throw namedError("SerialCleanupError", "The flasher did not release the serial port.");
@@ -758,7 +795,7 @@ export class WebSerialTransport {
   async disconnect({ timeoutMs = DEFAULT_RELEASE_TIMEOUT_MS } = {}) {
     let error = null;
     try {
-      await this.release({ timeoutMs });
+      await this.release({ timeoutMs, abortWrites: true });
     } catch (failure) {
       error = failure;
     }
@@ -850,6 +887,105 @@ export async function deflateZlib(bytes, { signal } = {}) {
   }
 }
 
+// Measures how many uncompressed bytes each compressed flash block expands to using browser-native
+// DecompressionStream, verifying that the stream inflates back to expectedTotal before erasing.
+export async function measureDeflatedBlockSizes(compressed, blockSize, expectedTotal, { signal } = {}) {
+  const numBlocks = Math.ceil(compressed.length / blockSize);
+  const sizes = new Array(numBlocks).fill(0);
+  if (numBlocks === 0) return sizes;
+  if (typeof DecompressionStream !== "function") {
+    // Without DecompressionStream we cannot measure per-block expansion; use expectedTotal as a
+    // conservative upper bound so sparse compressed blocks never under-budget flash erase time.
+    sizes.fill(expectedTotal);
+    return sizes;
+  }
+  throwIfAborted(signal);
+  const stream = new DecompressionStream("deflate");
+  const writer = stream.writable.getWriter();
+  const reader = stream.readable.getReader();
+  let inflated = 0;
+  const abortStream = () => {
+    const reason = abortError(signal);
+    writer.abort(reason).catch(() => {});
+    reader.cancel(reason).catch(() => {});
+  };
+  signal?.addEventListener("abort", abortStream, { once: true });
+  const reading = (async () => {
+    while (true) {
+      throwIfAborted(signal);
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) inflated += value.byteLength;
+    }
+  })();
+  reading.catch(() => {});
+  try {
+    for (let seq = 0; seq < numBlocks; seq++) {
+      throwIfAborted(signal);
+      const before = inflated;
+      const start = seq * blockSize;
+      const end = Math.min(compressed.length, start + blockSize);
+      await writer.write(compressed.subarray(start, end));
+      // Yield microtasks while the readable side drains any chunks emitted by this write.
+      let observed;
+      do {
+        observed = inflated;
+        await Promise.resolve();
+      } while (inflated !== observed);
+      sizes[seq] = inflated - before;
+    }
+    const beforeClose = inflated;
+    await writer.close();
+    await reading;
+    throwIfAborted(signal);
+    sizes[numBlocks - 1] += inflated - beforeClose;
+    if (inflated !== expectedTotal) {
+      throw namedError(
+        "CompressionError",
+        `Compressed stream inflated to ${inflated} bytes, expected ${expectedTotal} bytes.`
+      );
+    }
+    return sizes;
+  } catch (error) {
+    writer.abort(error).catch(() => {});
+    reader.cancel(error).catch(() => {});
+    await reading.catch(() => {});
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", abortStream);
+    try { writer.releaseLock(); } catch (_error) {}
+    try { reader.releaseLock(); } catch (_error) {}
+  }
+}
+
+// Computes conservative per-block uncompressed erase/write budgets from DecompressionStream
+// measurements. Propagates delayed emissions back across preceding zero-output blocks (for
+// runtimes whose DecompressionStream buffers 64 KiB+ before flushing) and widens by +/-2 blocks.
+export function computeBlockInflatedBudgets(blockInflatedSizes, compressedLength, paddedLength, blockSize) {
+  const numBlocks = blockInflatedSizes.length;
+  const propagated = blockInflatedSizes.slice();
+  let lastEmission = 0;
+  for (let seq = 0; seq < numBlocks; seq++) {
+    if (propagated[seq] > 0) {
+      const emitted = propagated[seq];
+      for (let j = lastEmission; j < seq; j++) {
+        if (emitted > propagated[j]) propagated[j] = emitted;
+      }
+      lastEmission = seq;
+    }
+  }
+  const budgets = new Array(numBlocks);
+  for (let seq = 0; seq < numBlocks; seq++) {
+    const chunkLen = Math.min(blockSize, Math.max(0, compressedLength - seq * blockSize));
+    let budget = compressedLength > 0 ? Math.ceil((chunkLen / compressedLength) * paddedLength) : paddedLength;
+    for (let n = Math.max(0, seq - 2); n <= Math.min(numBlocks - 1, seq + 2); n++) {
+      if (propagated[n] > budget) budget = propagated[n];
+    }
+    budgets[seq] = budget;
+  }
+  return budgets;
+}
+
 export class EspSerialFlasher {
   constructor({
     transport,
@@ -871,6 +1007,7 @@ export class EspSerialFlasher {
     this.syncStubDetected = false;
     this.secureDownloadMode = false;
     this.securityInfoCache = null;
+    this.usingUsbOtg = null;
     this.flashWriteSize = ESP_FLASH_WRITE_SIZE;
     this.ramBlockSize = ESP_ROM_RAM_BLOCK;
   }
@@ -884,21 +1021,45 @@ export class EspSerialFlasher {
   }
 
   async usesUsbOtg({ signal } = {}) {
-    if (!this.chip?.usbOtgSupported) return false;
+    if (this.usingUsbOtg !== null) return this.usingUsbOtg;
+    if (!this.chip?.usbOtgSupported) {
+      this.usingUsbOtg = false;
+      return false;
+    }
     const vid = this.transport.getVid();
     const pid = this.transport.getPid();
-    if (vid === USB_VID_ESPRESSIF && pid === this.chip.imageChipId) return true;
-    if (vid === USB_VID_ESPRESSIF && pid === USB_PID_JTAG_SERIAL) return false;
+    if (vid === USB_VID_ESPRESSIF && pid === this.chip.imageChipId) {
+      this.usingUsbOtg = true;
+      return true;
+    }
+    if (vid === USB_VID_ESPRESSIF && pid === USB_PID_JTAG_SERIAL) {
+      this.usingUsbOtg = false;
+      return false;
+    }
+    if (this.secureDownloadMode || this.transport.readDone) {
+      this.usingUsbOtg = false;
+      return false;
+    }
     if ((vid === undefined || vid === USB_VID_ESPRESSIF) && this.chip.uartDevBufNoReg !== undefined) {
       const reg = await this.readReg(this.chip.uartDevBufNoReg, { signal });
-      return (reg & 0xff) === this.chip.uartDevBufNoUsbOtg;
+      this.usingUsbOtg = (reg & 0xff) === this.chip.uartDevBufNoUsbOtg;
+      return this.usingUsbOtg;
     }
+    this.usingUsbOtg = false;
     return false;
   }
 
   async readCommandResponse(expectedOp, { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
+    const deadline = Date.now() + timeoutMs;
     for (let attempt = 0; attempt < 100; attempt++) {
-      const frame = await this.transport.readPacket({ timeoutMs, signal });
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw namedError(
+          "SerialTimeoutError",
+          `Timed out waiting for serial packet after ${timeoutMs} ms.`
+        );
+      }
+      const frame = await this.transport.readPacket({ timeoutMs: remaining, signal });
       if (frame.length < 8) continue;
       if (frame[0] !== 1) continue;
       const op = frame[1];
@@ -944,11 +1105,14 @@ export class EspSerialFlasher {
   } = {}) {
     const response = await this.command(op, data, { chk, timeoutMs, signal });
     if (response.data.length < respLen + 2) {
-      if (response.data.length >= 2 && response.data[0] !== 0) {
-        throw namedError(
+      if ((response.data.length === 2 || response.data.length === 4) && response.data[0] !== 0) {
+        const error = namedError(
           "CommandStatusError",
           `Failed to ${description} (status 0x${response.data[0].toString(16)}, code 0x${response.data[1].toString(16)}).`
         );
+        error.status = response.data[0];
+        error.code = response.data[1];
+        throw error;
       }
       throw namedError(
         "CommandStatusError",
@@ -1030,6 +1194,7 @@ export class EspSerialFlasher {
         this.transport.flushInput();
         try {
           await this.sync({ signal });
+          this.transport.clearBanner();
           return { ok: true };
         } catch (error) {
           if (signal?.aborted) throw error;
@@ -1153,7 +1318,13 @@ export class EspSerialFlasher {
       return this.chip;
     }
     const stub = this.loadStub ? await this.loadStub(this.chip.chipName) : await this.chip.stubLoader();
-    if (!stub?.text || !stub?.data || !Number.isInteger(stub.entry)) {
+    if (
+      !stub?.text ||
+      !stub?.data ||
+      !Number.isInteger(stub.entry) ||
+      !Number.isInteger(stub.text_start) ||
+      !Number.isInteger(stub.data_start)
+    ) {
       throw namedError("StubLoadError", `Invalid stub payload for ${this.chip.chipName}.`);
     }
     const isUsbOtg = await this.usesUsbOtg({ signal });
@@ -1190,20 +1361,25 @@ export class EspSerialFlasher {
     this.secureDownloadMode = false;
     this.syncStubDetected = false;
     this.isStub = false;
+    this.usingUsbOtg = null;
     this.log("Connecting...", false);
-    await this.transport.connect(this.baudRate, { signal });
+    await this.transport.connect(this.baudRate, { signal, allowNoise: true });
     const steps = this.buildResetSteps(resetMode);
     let lastError = "Failed to connect with the device.";
     let synced = false;
-    for (let i = 0; i < attempts; i++) {
-      throwIfAborted(signal);
-      const step = steps.length > 0 ? steps[i % steps.length] : null;
-      const attempt = await this.connectAttempt(step, { signal });
-      if (attempt.ok) {
-        synced = true;
-        break;
+    try {
+      for (let i = 0; i < attempts; i++) {
+        throwIfAborted(signal);
+        const step = steps.length > 0 ? steps[i % steps.length] : null;
+        const attempt = await this.connectAttempt(step, { signal });
+        if (attempt.ok) {
+          synced = true;
+          break;
+        }
+        lastError = attempt.error;
       }
-      lastError = attempt.error;
+    } finally {
+      this.transport.setNoiseAllowed(false);
     }
     if (!synced) throw namedError("SerialConnectError", lastError);
     this.log("");
@@ -1247,6 +1423,7 @@ export class EspSerialFlasher {
 
     const oldUsr = await this.readReg(usrReg, { signal });
     const oldUsr2 = await this.readReg(usr2Reg, { signal });
+    let succeeded = false;
     try {
       await this.writeReg(misoDlenReg, 23, { signal });
       await this.writeReg(usrReg, (SPI_USR_COMMAND | SPI_USR_MISO) >>> 0, { signal });
@@ -1263,10 +1440,18 @@ export class EspSerialFlasher {
         }
       }
       if (!done) throw namedError("SpiFlashError", "SPI flash ID command did not complete in time.");
-      return (await this.readReg(w0Reg, { signal })) & 0xffffff;
+      const id = (await this.readReg(w0Reg, { signal })) & 0xffffff;
+      succeeded = true;
+      return id;
     } finally {
-      await this.writeReg(usrReg, oldUsr, { signal });
-      await this.writeReg(usr2Reg, oldUsr2, { signal });
+      if (!signal?.aborted && !this.transport.readDone) {
+        try {
+          await this.writeReg(usrReg, oldUsr, { signal });
+          await this.writeReg(usr2Reg, oldUsr2, { signal });
+        } catch (restoreError) {
+          if (succeeded) throw restoreError;
+        }
+      }
     }
   }
 
@@ -1286,17 +1471,47 @@ export class EspSerialFlasher {
     onProgress = null
   } = {}) {
     if (!this.isStub) throw namedError("StubRequiredError", "readFlash requires the flasher stub.");
+    if (!Number.isInteger(offset) || offset < 0 || offset > 0xffffffff) {
+      throw new TypeError("readFlash offset must be an unsigned 32-bit integer.");
+    }
+    if (!Number.isInteger(length) || length < 0 || length > 0xffffffff) {
+      throw new TypeError("readFlash length must be an unsigned 32-bit integer.");
+    }
+    if (offset + length > 0xffffffff) {
+      throw new RangeError("readFlash range exceeds 32-bit flash address space.");
+    }
+    if (!Number.isInteger(blockSize) || blockSize <= 0 || blockSize > 0xffffffff) {
+      throw new TypeError("readFlash blockSize must be a positive 32-bit integer.");
+    }
+    if (!Number.isInteger(maxInFlight) || maxInFlight <= 0 || maxInFlight > 0xffffffff) {
+      throw new TypeError("readFlash maxInFlight must be a positive 32-bit integer.");
+    }
+    if (length === 0) return new Uint8Array(0);
     const payload = new Uint8Array([
       ...u32le(offset),
       ...u32le(length),
       ...u32le(blockSize),
       ...u32le(maxInFlight)
     ]);
-    await this.checkCommand("read flash", ESP_READ_FLASH, payload, { signal });
+    const deadline = Date.now() + timeoutMs;
+    const remainingTimeout = () => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw namedError("SerialTimeoutError", `Timed out reading flash after ${timeoutMs} ms.`);
+      }
+      return remaining;
+    };
+    const statusValue = await this.checkCommand("read flash", ESP_READ_FLASH, payload, {
+      timeoutMs: Math.min(remainingTimeout(), DEFAULT_TIMEOUT_MS),
+      signal
+    });
+    if (statusValue !== 0) {
+      throw namedError("FlashReadError", `Failed to read flash: 0x${statusValue.toString(16)}.`);
+    }
     const chunks = [];
     let received = 0;
     while (received < length) {
-      const chunk = await this.transport.readPacket({ timeoutMs, signal });
+      const chunk = await this.transport.readPacket({ timeoutMs: remainingTimeout(), signal });
       if (chunk.length === 0) continue;
       if (chunk.length < blockSize && received + chunk.length < length) {
         throw namedError(
@@ -1312,7 +1527,7 @@ export class EspSerialFlasher {
       await this.transport.writePacket(new Uint8Array(u32le(received)), { signal });
       onProgress?.(chunk, received, length);
     }
-    const digest = await this.transport.readPacket({ timeoutMs, signal });
+    const digest = await this.transport.readPacket({ timeoutMs: remainingTimeout(), signal });
     if (digest.length !== 16) {
       throw namedError("FlashReadError", `Expected 16-byte readFlash digest, got ${digest.length} bytes.`);
     }
@@ -1362,12 +1577,15 @@ export class EspSerialFlasher {
     const timeoutMs = this.isStub
       ? DEFAULT_TIMEOUT_MS
       : timeoutPerMb(ERASE_WRITE_TIMEOUT_PER_MB_MS, eraseSize);
-    const payload = new Uint8Array([
+    const words = [
       ...u32le(eraseSize),
       ...u32le(numBlocks),
       ...u32le(this.flashWriteSize),
       ...u32le(address)
-    ]);
+    ];
+    // ESP32-S3 ROM (non-stub) expects a 5th word (0 = unencrypted) for ESP_FLASH_DEFL_BEGIN.
+    if (!this.isStub) words.push(...u32le(0));
+    const payload = new Uint8Array(words);
     await this.checkCommand("enter compressed flash mode", ESP_FLASH_DEFL_BEGIN, payload, { timeoutMs, signal });
     return numBlocks;
   }
@@ -1387,7 +1605,15 @@ export class EspSerialFlasher {
         });
         return;
       } catch (error) {
-        if (signal?.aborted || attempt === WRITE_BLOCK_ATTEMPTS) throw error;
+        if (
+          signal?.aborted ||
+          attempt === WRITE_BLOCK_ATTEMPTS ||
+          error?.name === "AbortError" ||
+          error?.name === "SerialReadError" ||
+          error?.name === "NetworkError"
+        ) {
+          throw error;
+        }
         this.transport.trace(`Compressed block ${seq} failed (${error?.message || error}); retrying.`);
         await this.delay(WRITE_BLOCK_RETRY_DELAY_MS, signal);
       }
@@ -1421,7 +1647,7 @@ export class EspSerialFlasher {
         throw new TypeError(`fileArray[${i}].address must be a non-negative integer.`);
       }
     }
-    if (this.isStub && eraseAll) await this.eraseFlash({ signal });
+    if (eraseAll) await this.eraseFlash({ signal });
 
     for (let fileIndex = 0; fileIndex < fileArray.length; fileIndex++) {
       throwIfAborted(signal);
@@ -1431,21 +1657,33 @@ export class EspSerialFlasher {
       const padded = padTo(data, 4, 0xff);
       const expectedMd5 = md5Hex(padded);
       const compressed = await deflateZlib(padded, { signal });
+      const blockInflatedSizes = await measureDeflatedBlockSizes(
+        compressed,
+        this.flashWriteSize,
+        padded.length,
+        { signal }
+      );
+      const blockBudgets = computeBlockInflatedBudgets(
+        blockInflatedSizes,
+        compressed.length,
+        padded.length,
+        this.flashWriteSize
+      );
       const numBlocks = await this.flashDeflBegin(padded.length, compressed.length, address, { signal });
       reportProgress?.(fileIndex, 0, padded.length);
       let compressedWritten = 0;
-      let lastTimeoutMs = DEFAULT_TIMEOUT_MS;
+      // Match esptool stub pipelining: block 0 starts at >=5 s, and each block/finish timeout
+      // covers buffered and neighboring blocks' actual inflated byte counts.
+      let lastTimeoutMs = this.isStub ? Math.max(DEFAULT_TIMEOUT_MS, 5000) : DEFAULT_TIMEOUT_MS;
       for (let seq = 0; seq < numBlocks; seq++) {
         throwIfAborted(signal);
         const start = seq * this.flashWriteSize;
         const end = Math.min(compressed.length, start + this.flashWriteSize);
         const chunk = compressed.subarray(start, end);
-        const estimatedUncompressed = Math.max(
-          1,
-          Math.ceil((chunk.length / compressed.length) * padded.length)
-        );
-        lastTimeoutMs = timeoutPerMb(ERASE_WRITE_TIMEOUT_PER_MB_MS, estimatedUncompressed);
-        await this.flashDeflBlock(chunk, seq, { timeoutMs: lastTimeoutMs, signal });
+        const blockTimeoutMs = timeoutPerMb(ERASE_WRITE_TIMEOUT_PER_MB_MS, blockBudgets[seq]);
+        const callTimeoutMs = this.isStub ? Math.max(lastTimeoutMs, blockTimeoutMs) : blockTimeoutMs;
+        await this.flashDeflBlock(chunk, seq, { timeoutMs: callTimeoutMs, signal });
+        lastTimeoutMs = blockTimeoutMs;
         compressedWritten += chunk.length;
         const reportedWritten = Math.min(
           padded.length,
