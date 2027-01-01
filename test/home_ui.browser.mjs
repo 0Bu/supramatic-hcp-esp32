@@ -708,14 +708,14 @@ for(const [engine,type] of [['chromium',chromium],['webkit',webkit]]){
      const publicMode=requestPath.startsWith(publicPrefix);
      const path=publicMode?requestPath.slice(publicPrefix.length):requestPath;
      if(['manifest.json','artifacts.json','favicon.ico'].includes(path))return route.fulfill({status:404});
-     const contentType=path.endsWith('.svg')?'image/svg+xml':path?'text/javascript':'text/html';
+     const contentType=path.endsWith('.svg')?'image/svg+xml':path.endsWith('.json')?'application/json':path.endsWith('.txt')?'text/plain':path?'text/javascript':'text/html';
      const file=await fs.readFile(new URL(path||'index.html',installer));
      const body=publicMode&&!path?file.toString().replace('data-install-mode="local"','data-install-mode="public"'):file;
      return route.fulfill({contentType,body});
     });
     await flasher.goto('http://flasher.test/');
     const footerLinks=flasher.locator('.installer-footer a:visible');
-    const expectedFooter=['MIT','esptool-js (Apache-2.0)','Third-party notices','qrcode-generator (MIT)','Source'];
+    const expectedFooter=['MIT','esp-flasher-stub (Apache-2.0)','MIT','qrcode-generator (MIT)','Source'];
     assert.deepEqual(await footerLinks.allTextContents(),expectedFooter);
     await flasher.goto('http://flasher.test/'+publicPrefix);
     assert.deepEqual(await footerLinks.allTextContents(),expectedFooter);

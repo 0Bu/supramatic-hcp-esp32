@@ -183,10 +183,10 @@ ota_1,app,ota_1,0x320000,0x300000
             self.assertIn(f"{variable}: ${{{{ needs.{job}.result }}}}", required_job)
             self.assertIn(f'test "${variable}" = success', required_job)
         self.assertLess(text.index("run: python3 scripts/fetch-components.py\n"),
-                        text.index("run: ./scripts/verify-vendored-esptool-js.sh --source\n"))
-        self.assertLess(text.index("run: ./scripts/verify-vendored-esptool-js.sh --source\n"),
+                        text.index("run: ./scripts/verify-vendored-stub.sh --source\n"))
+        self.assertLess(text.index("run: ./scripts/verify-vendored-stub.sh --source\n"),
                         text.index("run: scripts/run-contract-tests.sh"))
-        self.assertIn("./scripts/verify-vendored-esptool-js.sh --source", host_job)
+        self.assertIn("./scripts/verify-vendored-stub.sh --source", host_job)
         self.assertIn("tools/agent-hooks/selftest.sh", host_job)
         self.assertNotIn("if: github.event_name != 'pull_request'", host_job)
         for sdk_job in (idf_job, matter_job, bridge_job):

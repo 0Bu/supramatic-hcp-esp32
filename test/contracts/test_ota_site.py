@@ -29,16 +29,32 @@ def create_files(root, names):
         path.write_text("fixture")
 
 
-def installer_html(version):
-    return f'''<head>
+def installer_html(legacy_esptool_version=None):
+    if legacy_esptool_version is not None:
+        return f'''<head>
 <title>Install supramatic-hcp-esp32</title>
 </head>
 <script type="module">
-  import {{ ESPLoader, Transport }} from "./vendor/esptool-js-{version}.bundle.js";
+  import {{ ESPLoader, Transport }} from "./vendor/esptool-js-{legacy_esptool_version}.bundle.js";
   const controller = attachWebInstaller({{
     root,
   }});
 </script>'''
+    stub = checker.ESP_FLASHER_STUB_VERSION
+    return f'''<head>
+<title>Install supramatic-hcp-esp32</title>
+</head>
+<p><a href="./vendor/esp-flasher-stub-{stub}.LICENSE-APACHE">esp-flasher-stub (Apache-2.0)</a> · <a href="./vendor/esp-flasher-stub-{stub}.LICENSE-MIT">MIT</a></p>
+<script type="module">
+  import {{ attachWebInstaller }} from "./web-installer.mjs";
+  const controller = attachWebInstaller({{
+    root,
+  }});
+</script>'''
+
+
+def flasher_source(stub_version=checker.ESP_FLASHER_STUB_VERSION):
+    return f'import("./vendor/esp-flasher-stub-{stub_version}-esp32s3.json", {{ with: {{ type: "json" }} }});\n'
 
 
 def sha(data):
@@ -106,12 +122,16 @@ class OtaSiteTests(unittest.TestCase):
         )
         return {"ota-artifact.json": index, "ota-artifact.sig": signature, manifest["file"]: bytes(data)}
 
-    def release(self, directory, version, esptool_version=checker.ESPTOOL_JS_VERSION, *, legacy=False):
-        files = checker.release_files(version, esptool_version)
+    def release(self, directory, version, legacy_esptool_version=None, *, legacy=False):
+        files = checker.release_files(version, legacy_esptool_version)
         if legacy:
             files = files | checker.LEGACY_RELEASE_FILES
         create_files(directory, files)
-        (directory / "installer/index.html").write_text(installer_html(esptool_version))
+        (directory / "installer/index.html").write_text(installer_html(legacy_esptool_version))
+        if legacy_esptool_version is None:
+            (directory / "installer/esp-serial-flasher.mjs").write_text(flasher_source())
+            stub_asset = checker.INSTALLER["stub_assets"](checker.ESP_FLASHER_STUB_VERSION)[0]
+            shutil.copyfile(ROOT / "installer" / stub_asset, directory / "installer" / stub_asset)
         package = self.signed_package(version)
         with zipfile.ZipFile(directory / "ota.zip", "w") as archive:
             for name, data in package.items():
@@ -161,11 +181,22 @@ class OtaSiteTests(unittest.TestCase):
                 checker.validate_payload(root)
             (root / "source.tar.gz").unlink()
             index = root / "installer/index.html"
-            for legacy_version in ("0.7.0", "0.7.1"):
+            for legacy_version in ("0.7.0", "0.7.1", "0.8.1"):
                 index.write_text(installer_html(legacy_version))
-                with self.assertRaisesRegex(ValueError, "must import the current esptool-js bundle"):
+                with self.assertRaisesRegex(ValueError, "must not import esptool-js"):
                     checker.validate_payload(root)
-            index.write_text(installer_html(checker.ESPTOOL_JS_VERSION))
+            index.write_text(installer_html())
+            flasher_js = root / "installer/esp-serial-flasher.mjs"
+            flasher_js.write_text(flasher_source("9.9.9"))
+            with self.assertRaisesRegex(ValueError, "pinned esp-flasher-stub binary"):
+                checker.validate_payload(root)
+            flasher_js.write_text(flasher_source())
+            stub_asset = root / "installer" / checker.INSTALLER["stub_assets"](checker.ESP_FLASHER_STUB_VERSION)[0]
+            original_stub = stub_asset.read_bytes()
+            stub_asset.write_bytes(b"altered")
+            with self.assertRaisesRegex(ValueError, "pinned SHA-256"):
+                checker.validate_payload(root)
+            stub_asset.write_bytes(original_stub)
             app = root / checker.app_filename(STABLE)
             app.write_bytes(b"altered")
             with self.assertRaisesRegex(ValueError, "Stable OTA feed differs"):
@@ -217,11 +248,11 @@ class OtaSiteTests(unittest.TestCase):
                 validate()
             self.assertEqual(validate(before_prune=True)["version"], STABLE)
             legacy_index = bootstrap / "installer/index.html"
-            legacy_index.write_text(installer_html(checker.ESPTOOL_JS_VERSION))
+            legacy_index.write_text(installer_html())
             with self.assertRaisesRegex(ValueError, "Incomplete or unexpected OTA Pages archive assets"):
                 validate(before_prune=True)
             legacy_index.write_text(installer_html("0.7.0"))
-            stray_bundle = next(asset for asset in checker.installer_esptool_assets("0.7.0")
+            stray_bundle = next(asset for asset in checker.installer_esptool_assets("0.8.1")
                                 if asset.endswith(".bundle.js"))
             create_files(stable, [stray_bundle])
             with self.assertRaisesRegex(ValueError, "Incomplete or unexpected OTA Pages archive assets"):
@@ -254,6 +285,12 @@ class OtaSiteTests(unittest.TestCase):
                 (stable / "installer/index.html").read_bytes(), STABLE
             ))
             self.assertEqual(validate()["version"], STABLE)
+            stub_asset = stable / "installer" / checker.INSTALLER["stub_assets"](checker.ESP_FLASHER_STUB_VERSION)[0]
+            original_stub = stub_asset.read_bytes()
+            stub_asset.write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "pinned SHA-256"):
+                validate()
+            stub_asset.write_bytes(original_stub)
             previous = root / "versions" / "0.7.58"
             self.release(previous, "0.7.58", "0.7.1")
             with self.assertRaisesRegex(ValueError, "Unexpected path"):

@@ -6,9 +6,9 @@ import fs from "node:fs";
 import test from "node:test";
 import { createHash, webcrypto } from "node:crypto";
 import {
-  ESPLoader as BundledESPLoader,
-  Transport as BundledTransport
-} from "../installer/vendor/esptool-js-0.8.1.bundle.js";
+  EspSerialFlasher,
+  WebSerialTransport
+} from "../installer/esp-serial-flasher.mjs";
 import {
   acquireSerialPortLease, forgetSerialPort, releaseSerialPortLease, serialPortLease
 } from "../installer/serial-port-release.mjs";
@@ -34,7 +34,6 @@ import {
   selectBootPartition,
   serialLogLevel,
   selectManifestBuild,
-  sharedPortTransport,
   splitSerialChunk,
   stripSerialAnsi
 } from "../installer/web-installer.mjs";
@@ -319,7 +318,7 @@ test("all byte drift fails before explicit erase or sparse write, including a st
         const fake = fakeEsptool();
         await assert.rejects(flashDevice({
           port: { getInfo() { return {}; } }, offer, eraseFirst,
-          TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+          TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
           fetchImpl: async (url, options) => {
             const response = await fixture.fetch(url, options);
             if (mutate.length === 2) mutate(fixture, response);
@@ -341,7 +340,7 @@ test("a raw manifest or forged offer cannot bypass verification", async () => {
     const fake = fakeEsptool();
     await assert.rejects(flashDevice({
       port: { getInfo() { return {}; } }, manifest: fixture.document, offer: candidate,
-      TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, fetchImpl: fixture.fetch
+      TransportCtor: fake.Transport, FlasherCtor: fake.Loader, fetchImpl: fixture.fetch
     }), /verified firmware offer is required/);
     assert.deepEqual(fake.calls, []);
   }
@@ -397,7 +396,7 @@ test("a part exceeding its indexed size by one byte never erases or writes and c
   let signal;
   await assert.rejects(flashDevice({
     port: { getInfo() { return {}; } }, offer, eraseFirst: true,
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
     fetchImpl: async (url, options) => {
       if (!url.endsWith(OFFICIAL_PARTS[0].path)) return fixture.fetch(url, options);
       signal = options.signal;
@@ -471,7 +470,7 @@ test("a hung part body returns at the fixed deadline despite stalled cancellatio
   let signal;
   const flashing = flashDevice({
     port: { getInfo() { return {}; } }, offer, eraseFirst: true,
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
     fetchImpl: async (url, options) => {
       if (!url.endsWith(OFFICIAL_PARTS[0].path)) return fixture.fetch(url, options);
       signal = options.signal;
@@ -501,7 +500,7 @@ test("the first corrupt part aborts and cancels all three pending sibling stream
   const signals = [];
   await assert.rejects(flashDevice({
     port: { getInfo() { return {}; } }, offer, eraseFirst: true,
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
     fetchImpl: async (url, options) => {
       const index = OFFICIAL_PARTS.findIndex((part) => url.endsWith(part.path));
       assert.notEqual(index, -1);
@@ -547,21 +546,31 @@ test("serial log parsing preserves line endings across chunks and classifies IDF
 
 function fakeEsptool(chipFamily = "ESP32-S3", flashSize = "8MB") {
   const calls = [];
+  const transportOptions = [];
   const loaderOptions = [];
   const writes = [];
   class Transport {
-    constructor(port) { this.port = port; calls.push("transport"); }
+    constructor(port, options = {}) {
+      this.port = port;
+      this.options = options;
+      transportOptions.push(options);
+      calls.push("transport");
+    }
     async disconnect() { calls.push("disconnect"); }
+    async release() { calls.push("release"); }
   }
   class Loader {
     constructor(options) {
       this.options = options;
-      this.chip = { CHIP_NAME: chipFamily, readMac: async () => TEST_MAC };
+      this.chip = { chipName: chipFamily };
       calls.push("loader");
       loaderOptions.push(options);
     }
-    async main() { calls.push("main"); }
-    async flashId() { calls.push("flashId"); }
+    async connect() {
+      calls.push("connect");
+      return { chipName: chipFamily, mac: TEST_MAC, flashId: 0x001740ef };
+    }
+    async readMac() { return TEST_MAC; }
     async detectFlashSize() { calls.push("detectFlashSize"); return flashSize; }
     async eraseFlash() { calls.push("erase"); }
     async readFlash(offset, length) { return INSTALLED_FLASH(offset, length); }
@@ -577,7 +586,7 @@ function fakeEsptool(chipFamily = "ESP32-S3", flashSize = "8MB") {
       }
     }
   }
-  return { calls, writes, loaderOptions, Transport, Loader };
+  return { calls, writes, transportOptions, loaderOptions, Transport, Loader };
 }
 
 test("device probing validates the manifest and always resets and closes the port", async () => {
@@ -587,12 +596,12 @@ test("device probing validates the manifest and always resets and closes the por
     port,
     manifest,
     TransportCtor: fake.Transport,
-    ESPLoaderCtor: fake.Loader
+    FlasherCtor: fake.Loader
   });
 
   assert.equal(result.chipFamily, "ESP32-S3");
   assert.equal(result.flashSize, "8MB");
-  assert.deepEqual(fake.calls, ["transport", "loader", "main", "flashId", "detectFlashSize", "reset:hard_reset", "disconnect"]);
+  assert.deepEqual(fake.calls, ["transport", "loader", "connect", "detectFlashSize", "reset:hard_reset", "disconnect"]);
 });
 
 test("unsupported ESP families cannot download or write firmware", async (t) => {
@@ -602,7 +611,7 @@ test("unsupported ESP families cannot download or write firmware", async (t) => 
     await t.test(chipFamily, async () => {
       const fake = fakeEsptool(chipFamily);
       const port = { getInfo() { return {}; } };
-      const options = { port, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader };
+      const options = { port, TransportCtor: fake.Transport, FlasherCtor: fake.Loader };
       await assert.rejects(probeDevice({ ...options, manifest: offer.manifest }), {
         name: "UnsupportedChipError"
       });
@@ -628,11 +637,11 @@ test("probe and install require known flash capacity of at least 8 MB before dow
       else fake.Loader.prototype.detectFlashSize = async () => capacity;
       const accepted = capacity === "8MB" || capacity === "16MB";
       const port = { getInfo() { return {}; } };
-      const probing = probeDevice({ port, manifest: offer.manifest, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader });
+      const probing = probeDevice({ port, manifest: offer.manifest, TransportCtor: fake.Transport, FlasherCtor: fake.Loader });
       if (accepted) assert.equal((await probing).flashSize, capacity);
       else await assert.rejects(probing, { name: "UnsupportedFlashSizeError" });
       const flashing = flashDevice({
-        port, offer, eraseFirst: true, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+        port, offer, eraseFirst: true, TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
         fetchImpl: fixture.fetch
       });
       if (accepted) await flashing;
@@ -640,7 +649,7 @@ test("probe and install require known flash capacity of at least 8 MB before dow
       assert.equal(fake.calls.includes("erase"), accepted);
       assert.equal(fake.calls.includes("write"), accepted);
       assert.equal(fixture.seen.length, accepted ? 6 : 2);
-      if (accepted) assert.equal(fake.writes[0].flashSize, "keep", "signed image headers must stay unchanged");
+      if (accepted) assert.equal(fake.writes[0].compress, true, "compressed writes keep image headers unchanged");
     });
   }
 });
@@ -691,7 +700,7 @@ test("the attached installer freezes the displayed offer and reports drift witho
   const controller = attachWebInstaller({
     root: dom.root, confirmBoard: () => true,
     serial: { async requestPort() { return { getInfo() { return {}; } }; }, addEventListener() {} },
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, fetchImpl: fixture.fetch, cryptoImpl: webcrypto,
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader, fetchImpl: fixture.fetch, cryptoImpl: webcrypto,
     followLog: false
   });
   await controller.ready;
@@ -718,7 +727,7 @@ test("the attached installer disables installation when WebCrypto verification i
   const fake = fakeEsptool();
   const controller = attachWebInstaller({
     root: dom.root, serial: { async requestPort() { throw new Error("must stay disabled"); } },
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, fetchImpl: fixture.fetch, cryptoImpl: {}
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader, fetchImpl: fixture.fetch, cryptoImpl: {}
   });
   await controller.ready;
   assert.match(logLines(dom, "error").join("\n"), /Firmware verification is unavailable/);
@@ -741,9 +750,9 @@ test("device probing resets when loader startup fails after the flasher stub sta
   }
   class Loader {
     constructor() { calls.push("loader"); }
-    async main() {
-      calls.push("main:stub-running");
-      this.chip = { CHIP_NAME: "ESP32-S3", readMac: async () => TEST_MAC };
+    async connect() {
+      calls.push("connect:stub-running");
+      this.chip = { chipName: "ESP32-S3" };
       throw startupError;
     }
     async after(mode) { calls.push(`reset:${mode}`); }
@@ -753,13 +762,13 @@ test("device probing resets when loader startup fails after the flasher stub sta
     port: { getInfo() { return { usbVendorId: 0x303a, usbProductId: 0x1001 }; } },
     manifest,
     TransportCtor: Transport,
-    ESPLoaderCtor: Loader
+    FlasherCtor: Loader
   }), (error) => error === startupError);
 
   assert.deepEqual(calls, [
     "transport",
     "loader",
-    "main:stub-running",
+    "connect:stub-running",
     "reset:hard_reset",
     "disconnect"
   ]);
@@ -773,8 +782,8 @@ test("device probing times out without closing or releasing a still-running nati
   }
   class Loader {
     constructor() { calls.push("loader"); }
-    async main() {
-      calls.push("main");
+    async connect() {
+      calls.push("connect");
       return new Promise(() => {});
     }
     async after() { calls.push("reset"); }
@@ -785,14 +794,14 @@ test("device probing times out without closing or releasing a still-running nati
       port: { getInfo() { return { usbVendorId: 0x303a, usbProductId: 0x1001 }; } },
       manifest,
       TransportCtor: Transport,
-      ESPLoaderCtor: Loader,
+      FlasherCtor: Loader,
       timeoutMs: 10,
       cleanupTimeoutMs: 10
     }),
     (error) => error.name === "DeviceProbeTimeoutError" && /did not answer in flashing mode/.test(error.message)
   );
 
-  assert.deepEqual(calls, ["transport", "loader", "main"]);
+  assert.deepEqual(calls, ["transport", "loader", "connect"]);
 });
 
 test("a stuck transport cleanup cannot leave the compatibility page busy forever", async () => {
@@ -804,7 +813,10 @@ test("a stuck transport cleanup cannot leave the compatibility page busy forever
     }
   }
   class Loader {
-    async main() { this.chip = { CHIP_NAME: "ESP32-S3", readMac: async () => TEST_MAC }; }
+    async connect() {
+      this.chip = { chipName: "ESP32-S3" };
+      return { chipName: "ESP32-S3", mac: TEST_MAC, flashId: 0x001740ef };
+    }
     async detectFlashSize() { return "8MB"; }
   }
 
@@ -813,7 +825,7 @@ test("a stuck transport cleanup cannot leave the compatibility page busy forever
     port: { getInfo() { return {}; } },
     manifest,
     TransportCtor: Transport,
-    ESPLoaderCtor: Loader,
+    FlasherCtor: Loader,
     timeoutMs: 10,
     cleanupTimeoutMs: 10
   }), { name: "SerialCleanupTimeoutError" });
@@ -830,7 +842,7 @@ test("flash writes the sparse manifest parts and only erases when explicitly sel
     const states = [];
     const result = await flashDevice({
       port: { getInfo() { return {}; } }, offer, eraseFirst,
-      TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, fetchImpl: fixture.fetch,
+      TransportCtor: fake.Transport, FlasherCtor: fake.Loader, fetchImpl: fixture.fetch,
       onState(state) {
         states.push(state);
         if (["erasing", "writing"].includes(state.stage)) assert.equal(fixture.seen.length, 6);
@@ -865,7 +877,7 @@ test("a flash write failure is preserved after hard-reset cleanup closes the por
     offer,
     eraseFirst: false,
     TransportCtor: fake.Transport,
-    ESPLoaderCtor: fake.Loader,
+    FlasherCtor: fake.Loader,
     fetchImpl: fixture.fetch
   }), (error) => error === writeError);
 
@@ -888,7 +900,7 @@ test("a post-write reset failure is preserved while cleanup still disconnects", 
     offer,
     eraseFirst: false,
     TransportCtor: fake.Transport,
-    ESPLoaderCtor: fake.Loader,
+    FlasherCtor: fake.Loader,
     fetchImpl: fixture.fetch
   }), (error) => {
     assert.notEqual(error, resetError);
@@ -927,7 +939,7 @@ test("cleanup composition preserves DOMException and frozen primary errors witho
       // The write failed on an open port, so the failed close leaves it open and reserved.
       const port = { readable: {}, writable: {}, getInfo() { return {}; } };
       await assert.rejects(flashDevice({
-        port, offer, eraseFirst: false, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+        port, offer, eraseFirst: false, TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
         fetchImpl: fixture.fetch
       }), (error) => {
         assert.notEqual(error, primary);
@@ -1025,10 +1037,10 @@ test("the published page checks the device first and keeps a compact framed log 
   }
   assert.match(html, /onSerialLine: setup.line/);
   assert.match(html, /onSessionReset: setup.reset/);
-  // Local installer: the pinned esptool-js bundle is vendored, never loaded from a CDN.
-  assert.match(html, /from "\.\/vendor\/esptool-js-0\.8\.1\.bundle\.js"/);
-  assert.match(html, /href="\.\/vendor\/esptool-js-0\.8\.1\.LICENSE"/);
-  assert.match(html, /href="\.\/vendor\/esptool-js-0\.8\.1\.THIRD-PARTY-NOTICES\.txt"/);
+  // Local installer: the pinned esp-flasher-stub notices are vendored, never loaded from a CDN.
+  assert.doesNotMatch(html, /esptool-js/);
+  assert.match(html, /href="\.\/vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-APACHE"/);
+  assert.match(html, /href="\.\/vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-MIT"/);
   assert.doesNotMatch(html, /https:\/\/cdn\./);
   assert.doesNotMatch(html, /esp-web-install-button/);
 });
@@ -1090,29 +1102,47 @@ function lifecyclePort(name) {
   return port;
 }
 
-// Like esptool-js 0.8.1: the loader opens the port through Transport.connect(device.open) and the
-// transport closes it in disconnect().
+// Mirrors WebSerialTransport + EspSerialFlasher lifecycle: opens once, releases without closing on
+// keepOpen handover, and closes in disconnect().
 function lifecycleEsptool() {
   class Transport {
-    constructor(port) { this.port = port; this.device = port; }
-    async connect(baudRate, options) { await this.device.open({ baudRate, ...options }); }
+    constructor(port, options = {}) {
+      this.port = port;
+      this.device = port;
+      this.options = options;
+    }
+    async connect(baudRate, options = {}) {
+      if (!this.device.isOpen) await this.device.open({ baudRate, bufferSize: options.bufferSize ?? this.options.bufferSize });
+      this.options.onOpened?.();
+    }
+    async release({ timeoutMs = 2000 } = {}) {
+      const deadline = Date.now() + timeoutMs;
+      while (this.port.readable?.locked || this.port.writable?.locked) {
+        if (Date.now() >= deadline) throw new Error("The flasher did not release the serial port.");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
     async disconnect() { await this.port.close(); }
+    trace(message) { this.options.onTrace?.(message); }
   }
   class Loader {
     constructor(options) { this.options = options; this.port = options.transport.port; }
-    async main() {
-      await this.options.transport.connect(115200, this.options.serialOptions);
+    async connect({ signal } = {}) {
+      await this.options.transport.connect(115200, { bufferSize: this.options.transport.options.bufferSize });
+      if (signal?.aborted) throw signal.reason;
       if (this.port.mainError) throw this.port.mainError;
-      if (this.options.enableTracing) {
-        this.options.terminal.write(`native ${this.port.name}`);
+      if (this.options.transport.options.onTrace) {
+        this.options.onLog(`native ${this.port.name}`);
         this.options.transport.trace(`main packet ${this.port.name}`);
       }
       this.port.mainEntered?.resolve();
       if (this.port.mainWait) await this.port.mainWait.promise;
-      this.chip = { CHIP_NAME: "ESP32-S3", readMac: async () => TEST_MAC };
-      this.options.terminal.writeLine(`native ${this.port.name}`);
+      this.chip = { chipName: "ESP32-S3" };
+      this.port.flashIds++;
+      this.options.onLog(`native ${this.port.name}\n`);
+      return { chipName: "ESP32-S3", mac: TEST_MAC, flashId: 0x001740ef };
     }
-    async flashId() { this.port.flashIds++; }
+    async readMac() { return TEST_MAC; }
     async detectFlashSize() { return "8MB"; }
     async readFlash(offset, length) { return (this.port.flash || INSTALLED_FLASH)(offset, length); }
     async eraseFlash() { this.port.erases = (this.port.erases || 0) + 1; }
@@ -1121,7 +1151,7 @@ function lifecycleEsptool() {
       this.port.writeEntered?.resolve();
       if (this.port.writeWait) await this.port.writeWait.promise;
       options.reportProgress(0, 1, 1);
-      this.options.terminal.writeLine(`late write ${this.port.name}`);
+      this.options.onLog(`late write ${this.port.name}\n`);
       if (this.port.writeError) throw this.port.writeError;
     }
     async after() {
@@ -1158,7 +1188,7 @@ async function attachedLifecycle(t, ports, { followLog = false, allowCleanFlash 
   };
   for (const port of ports) port.onForget = () => { serial.grants = serial.grants.filter((granted) => granted !== port); };
   const controller = attachWebInstaller({
-    root: dom.root, serial, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+    root: dom.root, serial, TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
     fetchImpl: fixture.fetch, cryptoImpl: webcrypto, followLog, allowCleanFlash, trace, onSerialLine, onSessionReset,
     confirmBoard: () => true,
     SerialPortCtor: forget ? { prototype: { forget() {} } } : undefined
@@ -1562,7 +1592,7 @@ test("connect follows the firmware log, reset restarts it and an update hands it
   const portUse = () => ({ opens: a.opens, closes: a.closes, hardResets: a.resets });
   assert.deepEqual(portUse(), { opens: 1, closes: 0, hardResets: 0 },
     "the check hands its open port to the log, which resets the chip itself");
-  assert.equal(a.openOptions.bufferSize, 0x10000, "the one open uses esptool-js's large buffer");
+  assert.equal(a.openOptions.bufferSize, 0x10000, "the one open uses the large read buffer");
   assert.deepEqual(logLines(dom, "warning"), []);
   assert.equal(dom.element("connect-button").hidden, true);
   assert.equal(dom.element("disconnect-button").hidden, false);
@@ -1755,7 +1785,7 @@ test("Flash rechecks device identity and layout immediately before writing", asy
   await assert.rejects(flashDevice({
     port: { getInfo() { return {}; } }, offer, eraseFirst: true,
     expectedMac: "02:00:00:00:00:02",
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, fetchImpl: fixture.fetch
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader, fetchImpl: fixture.fetch
   }), { name: "DeviceChangedError" });
   assert.equal(fake.writes.length, 0);
   assert.ok(!fake.calls.includes("erase"));
@@ -1818,7 +1848,7 @@ test("Disconnect during a check waits for the port before unpairing it", async (
   t.mock.timers.tick(2000);
   await drainNativeTasks();
   assert.equal(controller.getSelectedPort(), null);
-  assert.ok(serialPortLease(a), "esptool-js is still trying to connect");
+  assert.ok(serialPortLease(a), "the flasher is still trying to connect");
   assert.equal(a.forgets, 0, "not while the cancelled probe owns the port");
   a.mainWait.resolve();
   await probing;
@@ -1856,12 +1886,12 @@ test("Disconnect stops a live log before unpairing; unplugging and older browser
   assert.deepEqual(logLines(plain.dom, "error"), []);
 });
 
-test("?trace adds esptool-js's packet trace to the log as whole lines, and only then", async (t) => {
+test("?trace adds packet trace lines to the log as whole lines, and only then", async (t) => {
   const a = lifecyclePort("A");
   const traced = await attachedLifecycle(t, [a], { trace: true });
   await traced.controller.connect();
   assert.ok(logLines(traced.dom).some((line) => /^TRACE \+\d+ ms main packet A$/.test(line)));
-  assert.ok(logLines(traced.dom).some((line) => line === "native A"), "esptool's own line stays apart from the trace");
+  assert.ok(logLines(traced.dom).some((line) => line === "native A"), "flasher's own line stays apart from the trace");
   const b = lifecyclePort("B");
   const plain = await attachedLifecycle(t, [b]);
   await plain.controller.connect();
@@ -2103,7 +2133,7 @@ test("installed firmware inspection follows the ESP-IDF partition, otadata and a
     }
     await assert.rejects(flashDevice({
       port: { getInfo() { return {}; } }, offer, eraseFirst: false,
-      TransportCtor: fake.Transport, ESPLoaderCtor: ShortOtaLoader, fetchImpl: fixture.fetch
+      TransportCtor: fake.Transport, FlasherCtor: ShortOtaLoader, fetchImpl: fixture.fetch
     }), { name: "FlashReadError" });
     assert.equal(fake.calls.includes("write"), false);
     assert.equal(fake.calls.includes("erase"), false);
@@ -2120,28 +2150,28 @@ test("the probe compares the installed layout only with the verified offer's par
   await assert.rejects(fetchOfferPart(offer, OFFICIAL_PARTS[1].path, fixture.fetch), /no longer matches/);
   const fake = fakeEsptool();
   const result = await probeDevice({ port: { getInfo() { return {}; } }, manifest: offer.manifest,
-    expectedPartitionTable: PARTITION_TABLE, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader });
+    expectedPartitionTable: PARTITION_TABLE, TransportCtor: fake.Transport, FlasherCtor: fake.Loader });
   assert.deepEqual(result.installed, { layoutMatches: true, firmware: { version: "1.2.3", project: "supramatic-hcp-esp32" }, slot: "ota_0" });
   assert.equal(result.mac, TEST_MAC);
   assert.equal(fake.calls.at(-2), "reset:hard_reset", "the probe still leaves the stub with a hard reset");
 });
 
-test("esptool-js opens the port with a buffer far above a 4-KiB flash read block", async () => {
+test("the standalone transport opens the port with a buffer far above a 4-KiB flash read block", async () => {
   const fixture = firmwareFixture();
   const offer = await fixture.load();
   const fake = fakeEsptool();
   const port = { getInfo() { return {}; } };
   await probeDevice({ port, manifest: offer.manifest, expectedPartitionTable: PARTITION_TABLE,
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader });
-  await flashDevice({ port, offer, eraseFirst: false, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader });
+  await flashDevice({ port, offer, eraseFirst: false, TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
     fetchImpl: fixture.fetch });
   // Web Serial's default is 255 bytes; with it, Chrome received 830 of 3072 bytes from the stub.
-  assert.deepEqual(fake.loaderOptions.map((options) => options.serialOptions?.bufferSize), [0x10000, 0x10000]);
+  assert.deepEqual(fake.transportOptions.map((options) => options.bufferSize), [0x10000, 0x10000]);
 });
 
 test("Disconnect during the check's hand-over still closes the port it handed on", async (t) => {
   const a = lifecyclePort("A");
-  // esptool-js still holds a writer, so the hand-over waits for it.
+  // the flasher still holds a writer, so the hand-over waits for it.
   a.heldWriter = { locked: true };
   const { controller, dom } = await attachedLifecycle(t, [a], { followLog: true });
   const connecting = controller.connect();
@@ -2171,10 +2201,10 @@ test("Disconnect during the check with the live log resets the chip into the fir
   await probing;
   await disconnecting;
   assert.deepEqual([a.isOpen, a.closes, a.resets, a.signals.length], [false, 1, 1, 0],
-    "a cancelled check never hands its port on: esptool-js resets the chip and closes");
+    "a cancelled check never hands its port on: the flasher resets the chip and closes");
 });
 
-test("Disconnect during the last read of the check still resets the chip through esptool-js", async (t) => {
+test("Disconnect during the last read of the check still resets the chip through the flasher", async (t) => {
   const a = lifecyclePort("A");
   // The app header is the last read; the check treats a failed read as unknown and finishes.
   const lastRead = pendingNative();
@@ -2188,7 +2218,7 @@ test("Disconnect during the last read of the check still resets the chip through
   await probing;
   await disconnecting;
   assert.deepEqual([a.isOpen, a.closes, a.resets, a.signals.length], [false, 1, 1, 0],
-    "cancelled while reading: not handed on, reset by esptool-js and closed");
+    "cancelled while reading: not handed on, reset by the flasher and closed");
 });
 
 test("a check or install with keepOpen hands the open port on without a hard reset or a close", async () => {
@@ -2198,70 +2228,35 @@ test("a check or install with keepOpen hands the open port on without a hard res
   const port = lifecyclePort("A");
   const use = () => [port.opens, port.closes, port.resets, port.isOpen, Boolean(serialPortLease(port))];
   await probeDevice({ port, manifest: offer.manifest, expectedPartitionTable: PARTITION_TABLE,
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, keepOpen: true });
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader, keepOpen: true });
   assert.deepEqual(use(), [1, 0, 0, true, false], "the check leaves the port open and unowned");
-  await flashDevice({ port, offer, eraseFirst: false, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+  await flashDevice({ port, offer, eraseFirst: false, TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
     fetchImpl: fixture.fetch, keepOpen: true });
   assert.deepEqual(use(), [1, 0, 0, true, false], "the install reuses it and leaves it open");
   assert.equal(port.writes, 1);
   await probeDevice({ port, manifest: offer.manifest, expectedPartitionTable: PARTITION_TABLE,
-    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader });
+    TransportCtor: fake.Transport, FlasherCtor: fake.Loader });
   assert.deepEqual(use(), [1, 1, 1, false, false], "without keepOpen the check resets the chip and closes");
   port.mainError = new Error("no answer");
   await assert.rejects(probeDevice({ port, manifest: offer.manifest, TransportCtor: fake.Transport,
-    ESPLoaderCtor: fake.Loader, keepOpen: true }), /no answer/);
+    FlasherCtor: fake.Loader, keepOpen: true }), /no answer/);
   assert.deepEqual(use(), [2, 2, 1, false, false], "a failed check never hands a port on");
 });
 
-test("the shared transport uses an open port and ends esptool-js's read loop without closing", async () => {
+test("WebSerialTransport uses an open port and ends its read loop without closing", async () => {
   const port = lifecyclePort("A");
-  const Shared = sharedPortTransport(lifecycleEsptool().Transport);
-  const transport = new Shared(port);
   let opened = 0;
-  transport.onOpened = () => { opened++; };
+  const transport = new WebSerialTransport(port, { onOpened: () => { opened++; } });
   await transport.connect(115200, { bufferSize: 0x10000 });
   await transport.connect(115200, { bufferSize: 0x10000 });
-  assert.deepEqual([port.opens, opened, transport.baudrate], [1, 2, 115200], "an open port is not opened again");
-  // esptool-js's readLoop holds a reader and releases it once its read ends; release() clears
-  // reading first and waits for readLoopPromise so a retrying loop cannot re-lock readable.
-  const order = [];
-  transport.reading = true;
-  const origReader = port.readable.getReader();
-  transport.reader = {
-    read: () => origReader.read(),
-    releaseLock: () => origReader.releaseLock(),
-    cancel: (...args) => { order.push(["cancel", transport.reading]); return origReader.cancel(...args); }
-  };
-  const loopDone = pendingNative();
-  transport.readLoopPromise = loopDone.promise;
-  const loop = transport.reader.read().finally(() => { transport.reader.releaseLock(); order.push("unlocked"); });
-  let released = false;
-  const releasing = transport.release().then(() => { released = true; });
-  await loop;
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(released, false, "release waits until readLoopPromise settles after unlock");
-  loopDone.resolve();
-  await releasing;
-  assert.deepEqual(order, [["cancel", false], "unlocked"]);
-  assert.deepEqual(await loop, { value: undefined, done: true });
-  assert.deepEqual(
-    [port.isOpen, port.closes, port.readable.locked, transport.reader, transport.reading],
-    [true, 0, false, undefined, false]
-  );
-
-  // Real bundled esptool-js Transport: release() stops its retrying readLoop() without closing.
-  const realPort = lifecyclePort("B");
-  const RealShared = sharedPortTransport(BundledTransport);
-  const realTransport = new RealShared(realPort);
-  await realTransport.connect(115200, { bufferSize: 0x10000 });
-  realTransport.readLoop();
+  assert.deepEqual([port.opens, opened, transport.baudRate], [1, 2, 115200], "an open port is not opened again");
   await drainNativeTasks();
-  assert.equal(realPort.readable.locked, true);
-  assert.equal(realTransport.reading, true);
-  await realTransport.release();
+  assert.equal(port.readable.locked, true);
+  assert.equal(transport.reading, true);
+  await transport.release();
   assert.deepEqual(
-    [realPort.isOpen, realPort.closes, realPort.readable.locked, realTransport.reader, realTransport.reading, realTransport.readLoopActive],
-    [true, 0, false, undefined, false, false]
+    [port.isOpen, port.closes, port.readable.locked, transport.reader, transport.reading, Boolean(transport.readLoopPromise)],
+    [true, 0, false, null, false, false]
   );
 });
 
@@ -2338,7 +2333,7 @@ test("the framed log reports Web Serial errors without changing visibility", asy
   const fake = lifecycleEsptool();
   const fixture = firmwareFixture();
   const controller = attachWebInstaller({ root: dom.root, serial: undefined, TransportCtor: fake.Transport,
-    ESPLoaderCtor: fake.Loader, fetchImpl: fixture.fetch, cryptoImpl: webcrypto });
+    FlasherCtor: fake.Loader, fetchImpl: fixture.fetch, cryptoImpl: webcrypto });
   await controller.ready;
   assert.match(logLines(dom, "error").at(-1), /\] Web Serial unavailable \(Chrome or Edge required\)$/);
   assert.deepEqual([dom.root.dataset.log, dom.element("serial-log").attributes.get("aria-hidden"), dom.element("serial-log").inert],
@@ -2384,23 +2379,17 @@ test("md5Hex matches RFC 1321 and writeFlash enables per-part flash MD5 verifica
   const fake = fakeEsptool();
   const port = { getInfo() { return { usbVendorId: 0x303a, usbProductId: 0x1001 }; } };
   await flashDevice({
-    port, offer, eraseFirst: false, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+    port, offer, eraseFirst: false, TransportCtor: fake.Transport, FlasherCtor: fake.Loader,
     fetchImpl: fixture.fetch
   });
   assert.equal(fake.writes.length, 1);
-  assert.equal(typeof fake.writes[0].calculateMD5Hash, "function");
-  for (const part of fake.writes[0].fileArray) {
-    assert.equal(
-      fake.writes[0].calculateMD5Hash(part.data),
-      createHash("md5").update(part.data).digest("hex")
-    );
-  }
+  assert.equal(fake.writes[0].compress, true);
+  assert.equal(fake.writes[0].eraseAll, false);
 
-  // An MD5 mismatch thrown by esptool-js fails installation and never reports Installed.
+  // An MD5 mismatch thrown by the flasher fails installation and never reports Installed.
   const a = lifecyclePort("A");
   const { controller, dom, fake: failFake } = await attachedLifecycle(t, [a]);
-  failFake.Loader.prototype.writeFlash = async function writeFlash(options) {
-    assert.equal(typeof options.calculateMD5Hash, "function");
+  failFake.Loader.prototype.writeFlash = async function writeFlash() {
     throw new Error("MD5 of file does not match data in flash!");
   };
   await controller.connect();
@@ -2409,48 +2398,34 @@ test("md5Hex matches RFC 1321 and writeFlash enables per-part flash MD5 verifica
   assert.match(logLines(dom, "error").at(-1), /MD5 of file does not match data in flash!/);
   assert.ok(!logLines(dom).some((line) => line.includes("Installed ")));
 
-  // Real bundled esptool-js ESPLoader.writeFlash invokes md5Hex on padded Uint8Array and verifies
-  // against flashMd5sum (both passing and failing on mismatch).
+  // Real EspSerialFlasher.writeFlash pads to 4 bytes with 0xFF and verifies against flashMd5sum
+  // (both passing and failing on mismatch).
   const sample = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05]);
   const padded = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0xff, 0xff, 0xff]);
   const expectedMd5 = createHash("md5").update(padded).digest("hex");
-  const makeBundledLoader = (flashMd5) => {
-    const loader = Object.create(BundledESPLoader.prototype);
-    loader.debugLogging = false;
-    loader.IS_STUB = true;
-    loader.FLASH_WRITE_SIZE = 0x4000;
-    loader.info = () => {};
-    loader.debug = () => {};
-    loader.error = () => {};
-    loader.chip = { CHIP_NAME: "ESP32-S3", FLASH_WRITE_SIZE: 0x4000 };
-    loader._updateImageFlashParams = async (img) => img;
-    loader.flashDeflBegin = async () => 0;
-    loader.flashDeflBlock = async () => {};
-    loader.flashDeflFinish = async () => {};
-    loader.md5Calls = 0;
-    loader.flashMd5sum = async (addr, size) => {
-      loader.md5Calls++;
+  const makeStandaloneFlasher = (flashMd5) => {
+    const flasher = new EspSerialFlasher({ transport: { trace() {} } });
+    flasher.isStub = true;
+    flasher.chip = { chipName: "ESP32-S3" };
+    flasher.flashDeflBegin = async () => 1;
+    flasher.flashDeflBlock = async () => {};
+    flasher.flashDeflFinish = async () => {};
+    flasher.md5Calls = 0;
+    flasher.flashMd5sum = async (addr, size) => {
+      flasher.md5Calls++;
       assert.equal(addr, 0x80000);
       assert.equal(size, 8);
       return flashMd5;
     };
-    return loader;
+    return flasher;
   };
-  const okBundled = makeBundledLoader(expectedMd5);
-  await okBundled.writeFlash({
-    fileArray: [{ data: sample, address: 0x80000 }],
-    flashSize: "keep", flashMode: "keep", flashFreq: "keep",
-    eraseAll: false, compress: true, calculateMD5Hash: md5Hex
-  });
-  assert.equal(okBundled.md5Calls, 1);
-  const badBundled = makeBundledLoader("0".repeat(32));
+  const okFlasher = makeStandaloneFlasher(expectedMd5);
+  await okFlasher.writeFlash({ fileArray: [{ data: sample, address: 0x80000 }] });
+  assert.equal(okFlasher.md5Calls, 1);
+  const badFlasher = makeStandaloneFlasher("0".repeat(32));
   await assert.rejects(
-    badBundled.writeFlash({
-      fileArray: [{ data: sample, address: 0x80000 }],
-      flashSize: "keep", flashMode: "keep", flashFreq: "keep",
-      eraseAll: false, compress: true, calculateMD5Hash: md5Hex
-    }),
+    badFlasher.writeFlash({ fileArray: [{ data: sample, address: 0x80000 }] }),
     /MD5 of file does not match data in flash!/
   );
-  assert.equal(badBundled.md5Calls, 1);
+  assert.equal(badFlasher.md5Calls, 1);
 });

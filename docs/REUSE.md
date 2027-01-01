@@ -33,10 +33,12 @@
   [Espressif MIT License](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) (for use
   on Espressif Systems products only).
 - `qrcode-generator@2.0.4` ([MIT notice](../LICENSES/qrcode-generator-MIT.txt))
-  and `esptool-js@0.8.1` ([Apache-2.0](../LICENSES/esptool-js-Apache-2.0.txt))
-  are bundled with upstream notices. The esptool-js bundle is the unmodified npm
-  `package/bundle.js` with the
-  [upstream Apache-2.0 license](../installer/vendor/esptool-js-0.8.1.LICENSE) and
-  [esp-flasher-stub, pako and atob-lite notices](../installer/vendor/esptool-js-0.8.1.THIRD-PARTY-NOTICES.txt),
-  verified by `scripts/verify-vendored-esptool-js.sh` (`--source` compares exact
-  upstream npm tarballs against pinned SRI digests).
+  and `esp-flasher-stub@1.5.0` ([Apache-2.0 OR MIT](../LICENSES/esp-flasher-stub-Apache-2.0-OR-MIT.txt))
+  are bundled with upstream notices. The standalone browser flasher
+  (`installer/esp-serial-flasher.mjs`) has no third-party JavaScript
+  dependencies, uses the browser-native `CompressionStream('deflate')` API, and
+  loads the unmodified official npm `package/stubs/esp32s3.json` alongside its
+  [Apache-2.0](../installer/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE) and
+  [MIT](../installer/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT) notices,
+  verified by `scripts/verify-vendored-stub.sh` (`--source` compares exact
+  upstream npm tarball bytes against pinned SRI and SHA-256 digests).

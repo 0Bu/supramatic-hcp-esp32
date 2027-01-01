@@ -54,7 +54,7 @@ class RenovateConfiguration(unittest.TestCase):
         self.assertEqual(playwright_rule["groupName"], "Playwright browser test runtime")
         self.assertEqual(playwright_rule["minimumReleaseAge"], "3 days")
         automerge_deps = {dep for deps in allow.values() for dep in deps}
-        for manual_dep in (b"espressif/esp-matter", b"esptool-js", b"qrcode-generator"):
+        for manual_dep in (b"espressif/esp-matter", b"esp-flasher-stub", b"qrcode-generator"):
             self.assertNotIn(manual_dep, automerge_deps)
 
     def test_mcr_playwright_allows_missing_docker_release_timestamp(self):
@@ -125,7 +125,7 @@ class RenovateConfiguration(unittest.TestCase):
     def test_custom_managers_extract_the_actual_pins(self):
         expected = {
             "espressif/esp-matter": ("esp-matter-toolchain.txt", 1),
-            "esptool-js": ("scripts/verify-vendored-esptool-js.sh", 1),
+            "esp-flasher-stub": ("scripts/verify-vendored-stub.sh", 1),
             "qrcode-generator": ("main/www/ui.html", 1),
             "mcr.microsoft.com/playwright": ("scripts/test-home-browser.sh", 1),
             "playwright": ("scripts/test-home-browser.sh", 2),
