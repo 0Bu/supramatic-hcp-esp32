@@ -48,10 +48,10 @@ and verifies the signed index and application under its version path.
 Private signing verification is available with `publish` left off.
 
 Pages serves only the current stable release under `versions/<version>/`.
-Use `redeploy_current` by itself to prune older directories or redeploy the
-current archived bytes without building or signing. The installer requires
-Web Serial and an ESP32-S3 with at least 8 MiB. Confirm AtomS3 Lite and A131
-physically before writing.
+Use `redeploy_current` by itself to prune older directories, refresh static Web
+Installer assets from `main`, and redeploy the current signed firmware release
+without building or signing. The installer requires Web Serial and an ESP32-S3
+with at least 8 MiB. Confirm AtomS3 Lite and A131 physically before writing.
 
 ## Dependency updates
 

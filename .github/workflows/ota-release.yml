@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       redeploy_current:
-        description: Keep only the current Stable release and redeploy without building or signing
+        description: Keep the current signed Stable release, refresh static Web Installer assets from main, and redeploy without building or signing
         type: boolean
         default: false
 
