@@ -33,8 +33,10 @@
   [Espressif MIT License](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) (for use
   on Espressif Systems products only).
 - `qrcode-generator@2.0.4` ([MIT notice](../LICENSES/qrcode-generator-MIT.txt))
-  and `esptool-js@0.7.1` ([Apache-2.0](../LICENSES/esptool-js-Apache-2.0.txt))
+  and `esptool-js@0.8.1` ([Apache-2.0](../LICENSES/esptool-js-Apache-2.0.txt))
   are bundled with upstream notices. The esptool-js bundle is the unmodified npm
-  `package/bundle.js` with
-  [pinned archive integrity](../installer/vendor/esptool-js-0.7.1.LICENSE) and
-  [pako and atob-lite notices](../installer/vendor/esptool-js-0.7.1.THIRD-PARTY-NOTICES.txt).
+  `package/bundle.js` with the
+  [upstream Apache-2.0 license](../installer/vendor/esptool-js-0.8.1.LICENSE) and
+  [esp-flasher-stub, pako and atob-lite notices](../installer/vendor/esptool-js-0.8.1.THIRD-PARTY-NOTICES.txt),
+  verified by `scripts/verify-vendored-esptool-js.sh` (`--source` compares exact
+  upstream npm tarballs against pinned SRI digests).

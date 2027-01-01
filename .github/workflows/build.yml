@@ -29,6 +29,8 @@ jobs:
         run: python3 scripts/check-publication.py --index
       - name: Fetch exact sources for dependency and runtime checks
         run: python3 scripts/fetch-components.py
+      - name: Verify vendored esptool-js bundle and upstream source contract
+        run: ./scripts/verify-vendored-esptool-js.sh --source
       - name: Source, partition and workflow contracts
         run: scripts/run-contract-tests.sh
       - name: Antigravity hooks and PR-gate selftests

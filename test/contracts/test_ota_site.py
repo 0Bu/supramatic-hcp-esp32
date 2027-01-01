@@ -161,9 +161,10 @@ class OtaSiteTests(unittest.TestCase):
                 checker.validate_payload(root)
             (root / "source.tar.gz").unlink()
             index = root / "installer/index.html"
-            index.write_text(installer_html("0.7.0"))
-            with self.assertRaisesRegex(ValueError, "must import the current esptool-js bundle"):
-                checker.validate_payload(root)
+            for legacy_version in ("0.7.0", "0.7.1"):
+                index.write_text(installer_html(legacy_version))
+                with self.assertRaisesRegex(ValueError, "must import the current esptool-js bundle"):
+                    checker.validate_payload(root)
             index.write_text(installer_html(checker.ESPTOOL_JS_VERSION))
             app = root / checker.app_filename(STABLE)
             app.write_bytes(b"altered")
@@ -254,6 +255,11 @@ class OtaSiteTests(unittest.TestCase):
             ))
             self.assertEqual(validate()["version"], STABLE)
             previous = root / "versions" / "0.7.58"
+            self.release(previous, "0.7.58", "0.7.1")
+            with self.assertRaisesRegex(ValueError, "Unexpected path"):
+                validate()
+            self.assertEqual(validate(before_prune=True)["version"], STABLE)
+            shutil.rmtree(previous)
             self.release(previous, "0.7.58")
             with self.assertRaisesRegex(ValueError, "exactly one stable release"):
                 validate()

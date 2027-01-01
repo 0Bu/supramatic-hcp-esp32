@@ -25,8 +25,8 @@ PARTS = {
     "partition_table/partition-table.bin": "supramatic-hcp-esp32-web-partition-table.bin",
     "ota_data_initial.bin": "supramatic-hcp-esp32-web-ota_data_initial.bin",
 }
-ESPTOOL_JS_VERSION = "0.7.1"
-ESPTOOL_JS_BUNDLE_SHA256 = "d6a4b0b7c9b747a7370cfa976164a962f56332d5faa7c3b45cdb95a2a8b1d456"
+ESPTOOL_JS_VERSION = "0.8.1"
+ESPTOOL_JS_BUNDLE_SHA256 = "a19b9baeb7a29aeb497f60aa547c207a975d60d0f6360a3f1d5644d9beec14df"
 FLASH_ORDER = {0x0: 0, 0x8000: 1, 0x80000: 2, 0x20000: 3}
 
 

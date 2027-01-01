@@ -5,7 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { createHash, webcrypto } from "node:crypto";
-import { ESPLoader as BundledESPLoader } from "../installer/vendor/esptool-js-0.7.1.bundle.js";
+import {
+  ESPLoader as BundledESPLoader,
+  Transport as BundledTransport
+} from "../installer/vendor/esptool-js-0.8.1.bundle.js";
 import {
   acquireSerialPortLease, forgetSerialPort, releaseSerialPortLease, serialPortLease
 } from "../installer/serial-port-release.mjs";
@@ -1023,7 +1026,9 @@ test("the published page checks the device first and keeps a compact framed log 
   assert.match(html, /onSerialLine: setup.line/);
   assert.match(html, /onSessionReset: setup.reset/);
   // Local installer: the pinned esptool-js bundle is vendored, never loaded from a CDN.
-  assert.match(html, /from "\.\/vendor\/esptool-js-0\.7\.1\.bundle\.js"/);
+  assert.match(html, /from "\.\/vendor\/esptool-js-0\.8\.1\.bundle\.js"/);
+  assert.match(html, /href="\.\/vendor\/esptool-js-0\.8\.1\.LICENSE"/);
+  assert.match(html, /href="\.\/vendor\/esptool-js-0\.8\.1\.THIRD-PARTY-NOTICES\.txt"/);
   assert.doesNotMatch(html, /https:\/\/cdn\./);
   assert.doesNotMatch(html, /esp-web-install-button/);
 });
@@ -1085,7 +1090,7 @@ function lifecyclePort(name) {
   return port;
 }
 
-// Like esptool-js 0.7.1: the loader opens the port through Transport.connect(device.open) and the
+// Like esptool-js 0.8.1: the loader opens the port through Transport.connect(device.open) and the
 // transport closes it in disconnect().
 function lifecycleEsptool() {
   class Transport {
@@ -2217,12 +2222,47 @@ test("the shared transport uses an open port and ends esptool-js's read loop wit
   await transport.connect(115200, { bufferSize: 0x10000 });
   await transport.connect(115200, { bufferSize: 0x10000 });
   assert.deepEqual([port.opens, opened, transport.baudrate], [1, 2, 115200], "an open port is not opened again");
-  // esptool-js's readLoop holds a reader and releases it once its read ends.
-  transport.reader = port.readable.getReader();
-  const loop = transport.reader.read().finally(() => transport.reader.releaseLock());
-  await transport.release();
+  // esptool-js's readLoop holds a reader and releases it once its read ends; release() clears
+  // reading first and waits for readLoopPromise so a retrying loop cannot re-lock readable.
+  const order = [];
+  transport.reading = true;
+  const origReader = port.readable.getReader();
+  transport.reader = {
+    read: () => origReader.read(),
+    releaseLock: () => origReader.releaseLock(),
+    cancel: (...args) => { order.push(["cancel", transport.reading]); return origReader.cancel(...args); }
+  };
+  const loopDone = pendingNative();
+  transport.readLoopPromise = loopDone.promise;
+  const loop = transport.reader.read().finally(() => { transport.reader.releaseLock(); order.push("unlocked"); });
+  let released = false;
+  const releasing = transport.release().then(() => { released = true; });
+  await loop;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(released, false, "release waits until readLoopPromise settles after unlock");
+  loopDone.resolve();
+  await releasing;
+  assert.deepEqual(order, [["cancel", false], "unlocked"]);
   assert.deepEqual(await loop, { value: undefined, done: true });
-  assert.deepEqual([port.isOpen, port.closes, port.readable.locked, transport.reader], [true, 0, false, undefined]);
+  assert.deepEqual(
+    [port.isOpen, port.closes, port.readable.locked, transport.reader, transport.reading],
+    [true, 0, false, undefined, false]
+  );
+
+  // Real bundled esptool-js Transport: release() stops its retrying readLoop() without closing.
+  const realPort = lifecyclePort("B");
+  const RealShared = sharedPortTransport(BundledTransport);
+  const realTransport = new RealShared(realPort);
+  await realTransport.connect(115200, { bufferSize: 0x10000 });
+  realTransport.readLoop();
+  await drainNativeTasks();
+  assert.equal(realPort.readable.locked, true);
+  assert.equal(realTransport.reading, true);
+  await realTransport.release();
+  assert.deepEqual(
+    [realPort.isOpen, realPort.closes, realPort.readable.locked, realTransport.reader, realTransport.reading, realTransport.readLoopActive],
+    [true, 0, false, undefined, false, false]
+  );
 });
 
 test("the board-profile parser matches the firmware's printf format", () => {
