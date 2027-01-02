@@ -55,9 +55,9 @@ class InstallerAssemblyTests(unittest.TestCase):
                 data = (site / entry["path"]).read_bytes()
                 self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (entry["size"], entry["sha256"]))
             for asset in ("index.html", "esp-serial-flasher.mjs", "web-installer.mjs", "serial-port-release.mjs",
-                          "garage-icon.svg", "vendor/esp-flasher-stub-1.5.0-esp32s3.json",
-                          "vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE",
-                          "vendor/esp-flasher-stub-1.5.0.LICENSE-MIT"):
+                          "garage-icon.svg", "vendor/esp-flasher-stub-2.2.0-esp32s3.json",
+                          "vendor/esp-flasher-stub-2.2.0.LICENSE-APACHE",
+                          "vendor/esp-flasher-stub-2.2.0.LICENSE-MIT"):
                 self.assertTrue((site / asset).is_file(), asset)
             # HomeKit codes and Wi-Fi passwords remain on the device. Matter's physical-USB
             # onboarding code is rendered locally, with the unchanged licensed QR library.
@@ -156,10 +156,10 @@ class InstallerAssemblyTests(unittest.TestCase):
             self.assertEqual((site / "supramatic-hcp-esp32-web-ota_data_initial.bin").read_bytes(), initial)
             self.assertFalse((site / "local-only.txt").exists())
             self.assertTrue((site / "LICENSE").is_file())
-            stub_json = (site / "vendor/esp-flasher-stub-1.5.0-esp32s3.json").read_bytes()
+            stub_json = (site / "vendor/esp-flasher-stub-2.2.0-esp32s3.json").read_bytes()
             self.assertEqual(hashlib.sha256(stub_json).hexdigest(), serve_installer.ESP_FLASHER_STUB_ESP32S3_SHA256)
-            self.assertTrue((site / "vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE").is_file())
-            self.assertTrue((site / "vendor/esp-flasher-stub-1.5.0.LICENSE-MIT").is_file())
+            self.assertTrue((site / "vendor/esp-flasher-stub-2.2.0.LICENSE-APACHE").is_file())
+            self.assertTrue((site / "vendor/esp-flasher-stub-2.2.0.LICENSE-MIT").is_file())
             self.assertFalse((site / "vendor/esptool-js-0.7.0.bundle.js").exists())
             self.assertFalse((site / "vendor/esptool-js-0.7.1.bundle.js").exists())
             self.assertFalse((site / "vendor/esptool-js-0.8.1.bundle.js").exists())

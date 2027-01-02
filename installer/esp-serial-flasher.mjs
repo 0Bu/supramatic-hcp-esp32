@@ -1,5 +1,5 @@
 // Standalone, dependency-free Web Serial ROM/stub flasher for Espressif chips.
-// Currently configured for ESP32-S3 with the pinned official esp-flasher-stub v1.5.0 binary
+// Currently configured for ESP32-S3 with the pinned official esp-flasher-stub v2.2.0 binary
 // (Apache-2.0 OR MIT). The chip table is intentionally structured so ESP32, ESP32-C3, and
 // ESP32-C6 entries can be added later without changing the core SLIP or flash protocol.
 //
@@ -556,8 +556,8 @@ export const CHIP_DEFINITIONS = Object.freeze([
     usbOtgSupported: true,
     usbRamBlock: ESP_USB_OTG_RAM_BLOCK,
     readMac: readMacFromEfuseWords,
-    stubPath: "./vendor/esp-flasher-stub-1.5.0-esp32s3.json",
-    stubSha256: "7b414c1efb473c724e5b62e8fa0785370111c407a7b1f70b3afe747a47390403"
+    stubPath: "./vendor/esp-flasher-stub-2.2.0-esp32s3.json",
+    stubSha256: "02363c2674ee9d8df3d2087ae3e68a3090b6cba14fa85c7c75c78c5d11e97ede"
   })
 ]);
 
