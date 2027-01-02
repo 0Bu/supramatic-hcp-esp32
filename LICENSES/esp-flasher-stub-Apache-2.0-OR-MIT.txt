@@ -1,7 +1,7 @@
-esp-flasher-stub 1.5.0 (npm), stubs/esp32s3.json, unmodified.
-Source: https://registry.npmjs.org/esp-flasher-stub/-/esp-flasher-stub-1.5.0.tgz
-Tarball integrity: sha512-EzT5sZXggqUB+yHeSPhKXKfmpzSaTtND7xbBEO19JTDnIfOhT6LA/yKYDmD12IDd6ZCGBpCb7pp15i3VXgqmNw==
-Stub esp32s3.json SHA-256: 7b414c1efb473c724e5b62e8fa0785370111c407a7b1f70b3afe747a47390403
+esp-flasher-stub 2.2.0 (npm), stubs/esp32s3.json, unmodified.
+Source: https://registry.npmjs.org/esp-flasher-stub/-/esp-flasher-stub-2.2.0.tgz
+Tarball integrity: sha512-bkoFZf/BJV9cYqZdP4T+ktzGlMr6Y0OpMWEHkhL7BCLqrzjA7pve4PXASIRyYWQlMm7RHkKdrULyrEBJB+llaw==
+Stub esp32s3.json SHA-256: 02363c2674ee9d8df3d2087ae3e68a3090b6cba14fa85c7c75c78c5d11e97ede
 License: Apache-2.0 OR MIT
 
 MIT notice from package/LICENSE-MIT:

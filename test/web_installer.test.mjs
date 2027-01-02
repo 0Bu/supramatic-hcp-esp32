@@ -1039,8 +1039,8 @@ test("the published page checks the device first and keeps a compact framed log 
   assert.match(html, /onSessionReset: setup.reset/);
   // Local installer: the pinned esp-flasher-stub notices are vendored, never loaded from a CDN.
   assert.doesNotMatch(html, /esptool-js/);
-  assert.match(html, /href="\.\/vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-APACHE"/);
-  assert.match(html, /href="\.\/vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-MIT"/);
+  assert.match(html, /href="\.\/vendor\/esp-flasher-stub-2\.2\.0\.LICENSE-APACHE"/);
+  assert.match(html, /href="\.\/vendor\/esp-flasher-stub-2\.2\.0\.LICENSE-MIT"/);
   assert.doesNotMatch(html, /https:\/\/cdn\./);
   assert.doesNotMatch(html, /esp-web-install-button/);
 });

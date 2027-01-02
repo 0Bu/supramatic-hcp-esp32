@@ -25,8 +25,8 @@ PARTS = {
     "partition_table/partition-table.bin": "supramatic-hcp-esp32-web-partition-table.bin",
     "ota_data_initial.bin": "supramatic-hcp-esp32-web-ota_data_initial.bin",
 }
-ESP_FLASHER_STUB_VERSION = "1.5.0"
-ESP_FLASHER_STUB_ESP32S3_SHA256 = "7b414c1efb473c724e5b62e8fa0785370111c407a7b1f70b3afe747a47390403"
+ESP_FLASHER_STUB_VERSION = "2.2.0"
+ESP_FLASHER_STUB_ESP32S3_SHA256 = "02363c2674ee9d8df3d2087ae3e68a3090b6cba14fa85c7c75c78c5d11e97ede"
 FLASH_ORDER = {0x0: 0, 0x8000: 1, 0x80000: 2, 0x20000: 3}
 
 

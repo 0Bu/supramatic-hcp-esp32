@@ -777,10 +777,10 @@ test("WebSerialTransport adopts already-open ports and releases streams with zer
 });
 
 test("loadStub default fetches, SHA-256-verifies, and uploads pinned esp-flasher-stub esp32s3.json", async () => {
-  const stubBytes = fs.readFileSync(new URL("../installer/vendor/esp-flasher-stub-1.5.0-esp32s3.json", import.meta.url));
+  const stubBytes = fs.readFileSync(new URL("../installer/vendor/esp-flasher-stub-2.2.0-esp32s3.json", import.meta.url));
   const fetchImpl = async (url, init) => {
     assert.equal(init.redirect, "error");
-    assert.match(url, /\/vendor\/esp-flasher-stub-1\.5\.0-esp32s3\.json$/);
+    assert.match(url, /\/vendor\/esp-flasher-stub-2\.2\.0-esp32s3\.json$/);
     return { ok: true, status: 200, redirected: false, arrayBuffer: async () => stubBytes };
   };
   const device = makeEsp32S3DeviceHandler({ alreadyStub: false });

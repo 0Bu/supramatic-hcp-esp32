@@ -33,12 +33,12 @@
   [Espressif MIT License](../integrations/esp_hap/ESPRESSIF-LICENSE.txt) (for use
   on Espressif Systems products only).
 - `qrcode-generator@2.0.4` ([MIT notice](../LICENSES/qrcode-generator-MIT.txt))
-  and `esp-flasher-stub@1.5.0` ([Apache-2.0 OR MIT](../LICENSES/esp-flasher-stub-Apache-2.0-OR-MIT.txt))
+  and `esp-flasher-stub@2.2.0` ([Apache-2.0 OR MIT](../LICENSES/esp-flasher-stub-Apache-2.0-OR-MIT.txt))
   are bundled with upstream notices. The standalone browser flasher
   (`installer/esp-serial-flasher.mjs`) has no third-party JavaScript
   dependencies, uses the browser-native `CompressionStream('deflate')` API, and
   loads the unmodified official npm `package/stubs/esp32s3.json` alongside its
-  [Apache-2.0](../installer/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE) and
-  [MIT](../installer/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT) notices,
+  [Apache-2.0](../installer/vendor/esp-flasher-stub-2.2.0.LICENSE-APACHE) and
+  [MIT](../installer/vendor/esp-flasher-stub-2.2.0.LICENSE-MIT) notices,
   verified by `scripts/verify-vendored-stub.sh` (`--source` compares exact
   upstream npm tarball bytes against pinned SRI and SHA-256 digests).
