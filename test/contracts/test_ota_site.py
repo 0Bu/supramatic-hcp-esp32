@@ -29,7 +29,7 @@ def create_files(root, names):
         path.write_text("fixture")
 
 
-def installer_html(legacy_esptool_version=None):
+def installer_html(legacy_esptool_version=None, *, stub_version=checker.ESP_FLASHER_STUB_VERSION):
     if legacy_esptool_version is not None:
         return f'''<head>
 <title>Install supramatic-hcp-esp32</title>
@@ -40,7 +40,7 @@ def installer_html(legacy_esptool_version=None):
     root,
   }});
 </script>'''
-    stub = checker.ESP_FLASHER_STUB_VERSION
+    stub = stub_version
     return f'''<head>
 <title>Install supramatic-hcp-esp32</title>
 </head>
@@ -122,16 +122,31 @@ class OtaSiteTests(unittest.TestCase):
         )
         return {"ota-artifact.json": index, "ota-artifact.sig": signature, manifest["file"]: bytes(data)}
 
-    def release(self, directory, version, legacy_esptool_version=None, *, legacy=False):
-        files = checker.release_files(version, legacy_esptool_version)
+    def release(
+        self,
+        directory,
+        version,
+        legacy_esptool_version=None,
+        *,
+        legacy=False,
+        legacy_stub_version=None,
+        legacy_stub_bytes=None,
+    ):
+        files = checker.release_files(version, legacy_esptool_version, legacy_stub_version)
         if legacy:
             files = files | checker.LEGACY_RELEASE_FILES
         create_files(directory, files)
-        (directory / "installer/index.html").write_text(installer_html(legacy_esptool_version))
+        stub_version = legacy_stub_version or checker.ESP_FLASHER_STUB_VERSION
+        (directory / "installer/index.html").write_text(
+            installer_html(legacy_esptool_version, stub_version=stub_version)
+        )
         if legacy_esptool_version is None:
-            (directory / "installer/esp-serial-flasher.mjs").write_text(flasher_source())
-            stub_asset = checker.INSTALLER["stub_assets"](checker.ESP_FLASHER_STUB_VERSION)[0]
-            shutil.copyfile(ROOT / "installer" / stub_asset, directory / "installer" / stub_asset)
+            (directory / "installer/esp-serial-flasher.mjs").write_text(flasher_source(stub_version))
+            stub_asset = checker.INSTALLER["stub_assets"](stub_version)[0]
+            if legacy_stub_version is not None:
+                (directory / "installer" / stub_asset).write_bytes(legacy_stub_bytes)
+            else:
+                shutil.copyfile(ROOT / "installer" / stub_asset, directory / "installer" / stub_asset)
         package = self.signed_package(version)
         with zipfile.ZipFile(directory / "ota.zip", "w") as archive:
             for name, data in package.items():
@@ -647,6 +662,181 @@ class OtaSiteTests(unittest.TestCase):
             )
             self.assertEqual(git(bare, "rev-parse", "refs/heads/gh-pages").decode().strip(), new_pages_sha)
             self.assertEqual(gh_output2.read_text().strip(), f"pages_commit={new_pages_sha}")
+
+    def test_archive_accepts_retired_esp_flasher_stub_only_before_pruning(self):
+        legacy_stub_version = "1.5.0"
+        legacy_stub_bytes = b'{"entry":1,"text":"AA==","text_start":1,"data":"AA==","data_start":2}\n'
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+            checker.LEGACY_STUB_SHA256, {legacy_stub_version: sha(legacy_stub_bytes)}
+        ):
+            root = Path(temporary)
+
+            def validate(*, before_prune=False):
+                git(root, "add", "--all")
+                return checker.validate_tree(
+                    root, git(root, "write-tree").decode().strip(), before_prune=before_prune
+                )
+
+            git(root, "init", "--quiet", "--template=")
+            create_files(root, checker.SITE_FILES)
+            stable = root / "versions" / STABLE
+            self.release(
+                stable,
+                STABLE,
+                legacy_stub_version=legacy_stub_version,
+                legacy_stub_bytes=legacy_stub_bytes,
+            )
+            (root / "latest.json").write_bytes((stable / "release.json").read_bytes())
+            (root / "stable.json").write_text(f'{{"version":"{STABLE}"}}\n')
+            (root / "index.html").write_bytes(
+                checker.render_installer_index((stable / "installer/index.html").read_bytes(), STABLE)
+            )
+
+            # Accepted strictly before pruning so archive-ota-site.sh can migrate gh-pages.
+            self.assertEqual(validate(before_prune=True)["version"], STABLE)
+            # Post-prune validation must still require the current pinned esp-flasher-stub.
+            with self.assertRaisesRegex(ValueError, "Unexpected path"):
+                validate(before_prune=False)
+
+            # Tampered retired stub bytes must fail closed even before pruning.
+            legacy_stub_asset = stable / "installer" / checker.INSTALLER["stub_assets"](legacy_stub_version)[0]
+            legacy_stub_asset.write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "pinned SHA-256"):
+                validate(before_prune=True)
+            legacy_stub_asset.write_bytes(legacy_stub_bytes)
+
+            # Mismatched notice links must fail closed before pruning.
+            index = stable / "installer/index.html"
+            index.write_text(installer_html(stub_version=checker.ESP_FLASHER_STUB_VERSION))
+            with self.assertRaisesRegex(ValueError, "pinned esp-flasher-stub notices"):
+                validate(before_prune=True)
+            index.write_text(installer_html(stub_version=legacy_stub_version))
+
+            # Mixing retired and current stub assets must fail closed before pruning.
+            stray_current = stable / "installer" / checker.INSTALLER["stub_assets"](checker.ESP_FLASHER_STUB_VERSION)[0]
+            stray_current.write_bytes(b"stray")
+            with self.assertRaisesRegex(ValueError, "Incomplete or unexpected OTA Pages archive assets"):
+                validate(before_prune=True)
+            stray_current.unlink()
+
+    def test_archive_redeploy_current_migrates_retired_esp_flasher_stub(self):
+        legacy_stub_version = "1.5.0"
+        legacy_stub_bytes = b'{"entry":1,"text":"AA==","text_start":1,"data":"AA==","data_start":2}\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copytree(ROOT / "scripts", root / "scripts")
+            shutil.copytree(self.fixture / "security", root / "security")
+            # Bind the temp copy's retired 1.5.0 pin to the synthetic fixture bytes so the
+            # real archive-ota-site.sh subprocess exercises the full before/after migration.
+            checker_copy = root / "scripts/check-ota-site.py"
+            checker_text = checker_copy.read_text(encoding="utf-8")
+            old_pin = checker.LEGACY_STUB_SHA256[legacy_stub_version]
+            self.assertIn(old_pin, checker_text)
+            checker_copy.write_text(
+                checker_text.replace(old_pin, sha(legacy_stub_bytes), 1), encoding="utf-8"
+            )
+
+            bare = root / "remote.git"
+            bare.mkdir()
+            git(bare, "init", "--quiet", "--bare", "--template=")
+
+            src = root / "source"
+            src.mkdir()
+            git(src, "init", "--quiet", "-b", "main", "--template=")
+            shutil.copyfile(ROOT / "LICENSE", src / "LICENSE")
+            (src / "version.txt").write_text(STABLE)
+            git(src, "add", "LICENSE", "version.txt")
+            git(src, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Release commit")
+            release_sha = git(src, "rev-parse", "HEAD").decode().strip()
+
+            shutil.copytree(ROOT / "installer", src / "installer")
+            git(src, "add", "installer")
+            git(src, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Re-vendor esp-flasher-stub")
+            head_sha = git(src, "rev-parse", "HEAD").decode().strip()
+            git(src, "push", "--quiet", bare.as_uri(), "HEAD:refs/heads/main")
+
+            pages = root / "pages"
+            pages.mkdir()
+            git(pages, "init", "--quiet", "-b", "gh-pages", "--template=")
+            create_files(pages, checker.SITE_FILES)
+            release_dir = pages / "versions" / STABLE
+            self.release(
+                release_dir,
+                STABLE,
+                legacy_stub_version=legacy_stub_version,
+                legacy_stub_bytes=legacy_stub_bytes,
+            )
+            self.write_valid_installer_manifests(release_dir / "installer", STABLE)
+            rel_meta = json.loads((release_dir / "release.json").read_text())
+            rel_meta["git_commit"] = release_sha
+            (release_dir / "release.json").write_text(json.dumps(rel_meta))
+            (pages / "latest.json").write_bytes((release_dir / "release.json").read_bytes())
+            (pages / "stable.json").write_text(f'{{"version":"{STABLE}"}}\n')
+            (pages / "index.html").write_bytes(
+                checker.render_installer_index((release_dir / "installer/index.html").read_bytes(), STABLE)
+            )
+            preserved_rel_paths = [
+                "ota.zip",
+                "release.json",
+                "ota-artifact.json",
+                "ota-artifact.sig",
+                checker.app_filename(STABLE),
+                *(f"installer/{name}" for name in checker.INSTALLER["PRESERVED_ARTIFACTS"]),
+            ]
+            before_bytes = {rel: (release_dir / rel).read_bytes() for rel in preserved_rel_paths}
+
+            git(pages, "add", "--all")
+            git(pages, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Archive 0.7.59 with 1.5.0 stub")
+            git(pages, "push", "--quiet", bare.as_uri(), "HEAD:refs/heads/gh-pages")
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == api && \"$2\" == repos/*/git/ref/heads/main ]]; then\n"
+                f"  printf '%s\\n' \"{head_sha}\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            fake_gh.chmod(0o755)
+            gitconfig = root / "gitconfig"
+            gitconfig.write_text(f'[url "{bare.as_uri()}"]\n\tinsteadOf = https://github.com/owner/project.git\n')
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            gh_output = root / "gh-output.txt"
+            site_out = runner_temp / "ota-site"
+
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "GIT_CONFIG_GLOBAL": str(gitconfig),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": head_sha,
+                "GITHUB_REPOSITORY": "owner/project",
+                "GITHUB_OUTPUT": str(gh_output),
+                "RUNNER_TEMP": str(runner_temp),
+            }
+            subprocess.run(
+                ["bash", str(root / "scripts/archive-ota-site.sh"), "--redeploy-current", str(site_out)],
+                cwd=src, env=env, check=True,
+            )
+
+            out_release = site_out / "versions" / STABLE
+            for rel, expected in before_bytes.items():
+                self.assertEqual((out_release / rel).read_bytes(), expected, f"changed preserved artifact: {rel}")
+            for retired in checker.INSTALLER["stub_assets"](legacy_stub_version):
+                self.assertFalse((out_release / "installer" / retired).exists(), retired)
+            current_stub = checker.INSTALLER["stub_assets"](checker.ESP_FLASHER_STUB_VERSION)[0]
+            self.assertEqual(
+                sha((out_release / "installer" / current_stub).read_bytes()),
+                checker.INSTALLER["ESP_FLASHER_STUB_ESP32S3_SHA256"],
+            )
 
     def test_refresh_static_installer_fails_closed_on_corrupted_artifacts_or_symlinks(self):
         with tempfile.TemporaryDirectory() as temporary:
